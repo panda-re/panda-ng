@@ -222,6 +222,46 @@
 
           engine = mkEngine { };
 
+          # Stock QEMU, for upstream behavior (docs/design/capabilities.md): the engine's tarball
+          # unpatched, with the engine's stdenv, dependencies, targets and configure line minus
+          # --enable-panda, and none of the engine's extra build steps (libpanda-ng headers, taint
+          # helpers, SDK, library links). Installed plainly: bin/qemu-system-<arch>.
+          qemuStock =
+            let
+              stockSource = pkgs.runCommand "qemu-${engineSource.version}-stock-source" {
+                nativeBuildInputs = [ pkgs.gnutar pkgs.xz ];
+              } ''
+                mkdir $out
+                tar -xf ${engineSource.tarball} --strip-components=1 -C $out
+              '';
+              configure = builtins.replaceStrings [ " --enable-panda " ] [ " " ] engine.configurePhase;
+            in
+            assert lib.assertMsg (configure != engine.configurePhase && !lib.hasInfix "panda" configure)
+              "qemu-stock: the engine's configure line no longer has --enable-panda where expected";
+            engine.overrideAttrs (old: {
+              pname = "qemu-stock";
+              version = engineSource.version;
+              src = stockSource;
+              outputs = [ "out" ];
+              configurePhase = configure;
+              buildPhase = ''
+                runHook preBuild
+                # The engine's `all` without tests/ (QEMU's unit and qtest programs).
+                ninja -C build -j$NIX_BUILD_CORES $(ninja -C build -t query all |
+                  awk '/^  input:/ {f = 1; next} /^  outputs:/ {f = 0} f {print $NF}' | grep -v '^tests/')
+                runHook postBuild
+              '';
+              installPhase = ''
+                runHook preInstall
+                build/pyvenv/bin/meson install -C build --no-rebuild --quiet
+                runHook postInstall
+              '';
+              meta = {
+                description = "Stock QEMU ${engineSource.version}, built as the engine is, without PANDA";
+                mainProgram = "qemu-system-x86_64";
+              };
+            });
+
           # mkBoard: an external board (or device) shared object built with an engine's SDK, for
           # -M <out>/lib/panda-boards/<name>.so[:MACHINE] (or -module). The load check runs the
           # engine on it, so a board built against the wrong SDK fails here, not in a run.
@@ -736,6 +776,7 @@
             deb
             wheel
             enginePortable
+            qemuStock
             mkEngine
             pluginSdk
             buildPandaPlugin
@@ -933,6 +974,8 @@
             ;
           plugin-sdk = p.pluginSdk;
           engine-src = p.engineSrc;
+          # Stock QEMU from the engine's tarball and configure line.
+          qemu-stock = p.qemuStock;
           python = p.pandaPython;
           default = p.plugins;
           # --8<-- [start:board-example]
