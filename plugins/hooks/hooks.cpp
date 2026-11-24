@@ -276,9 +276,12 @@ void disable_hooking() {
     __atomic_store_n(&hooking, false, __ATOMIC_RELAXED);
 }
 
+// The same hook: every field the caller sets but addr and enabled. km and context count: the same
+// function with another mode or context is another hook.
 static bool same_hook(const struct hook *a, const struct hook *b)
 {
-    return a->asid == b->asid && a->type == b->type && a->proc_mask == b->proc_mask &&
+    return a->asid == b->asid && a->type == b->type && a->km == b->km &&
+           a->proc_mask == b->proc_mask && a->context == b->context &&
            a->cb.before_tcg_codegen == b->cb.before_tcg_codegen;
 }
 
@@ -307,9 +310,8 @@ static int64_t hook_add(struct hook *h, bool with_id)
     hook_list *cur = s->list;
     uint32_t n = cur ? cur->n : 0, at = n;
 
-    // The same function at the same address, asid, process mask and type is added once
-    // (syscalls2 adds its return hook on every system call). A hook with a spec gets a filter of
-    // its own: it is always added.
+    // The same hook at the same address is added once (syscalls2 adds its return hook on every
+    // system call). A hook with a spec gets a filter of its own: it is always added.
     for (uint32_t i = 0; !with_id && h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
             return 0;
