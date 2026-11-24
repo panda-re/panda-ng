@@ -56,6 +56,8 @@ struct hook_list {
     uint32_t n;
     bool any_asid;          // a hook filters by asid: on_hit reads the asid
     bool any_mode;          // a hook filters by kernel/user mode
+    bool direct;            // one hook, no asid or mode: on_hit's short path while it has no
+                            // process mask (set_hook_proc_mask can set one at any time)
     struct hook *h[];       // the plugin's copies: hooks with an asid first, then asid 0 ones
 };
 
@@ -112,6 +114,7 @@ static void list_finish(hook_list *l)
         l->any_asid |= l->h[i]->asid != 0;
         l->any_mode |= l->h[i]->km != MODE_ANY;
     }
+    l->direct = l->n == 1 && !l->any_asid && !l->any_mode;
 }
 
 // Free the plugin's copy @h after a grace period (a vCPU may still be in its function), and
@@ -223,6 +226,23 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
     bool drop = false;
 
     if (!l || !__atomic_load_n(&hooking, __ATOMIC_RELAXED)) {
+        return;
+    }
+    if (l->direct && hook_proc_mask(l->h[0]) == 0) {
+        // One hook without a filter, the common case: no loop, no filter, no flags.
+        struct hook *h = l->h[0];
+        if (hook_enabled(h)) {
+            tb = (TranslationBlock *)panda_address_hook_tb(cpu);
+            call_hook(cpu, tb, pc, h);
+            if (panda_event_wanted(hit_event)) {
+                struct panda_hooks_hit_args a = {sizeof(a), cpu, tb, pc, h};
+                panda_event_emit(hit_event, &a);
+            }
+            if (hook_enabled(h)) {
+                return;
+            }
+        }
+        site_drop_disabled(s);
         return;
     }
     target_ulong asid = l->any_asid ? panda_current_asid(cpu) : 0;
