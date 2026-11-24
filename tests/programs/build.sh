@@ -7,7 +7,7 @@
 # sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py,
 # scstress.c for tests/syscall_pressure.py, tests/syscall_unload.py and tests/syscall_skip.py,
 # osifacts.c for tests/osi_isf_facts.py, rename.c for tests/proc_rename.py,
-# hooks_<arch>.S for tests/hooks.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
+# hooks_<arch>.S for tests/hooks.py, hookeng.c for tests/hookeng.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
 # tests/syscall_gaps.py (thumb, oabi: arm; micromips: mipsel; x86_64).
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
 # with gcc -nostdlib for each arch in its list below; a <name>_<arch>.S is assembled for each arch
@@ -15,7 +15,7 @@
 # The ELFs are static, text at 0x400000 (the agent's at 0x10000000, hooks' at 0x20000000), stripped. Arguments: the names to build (default: all).
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename hooks zeroing abigaps}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename hooks hookeng zeroing abigaps}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -23,7 +23,7 @@ for name in $names; do
   # The agent away from the programs (testlib.PROGRAM_BASE), so that its calls are never theirs.
   text=0x400000; [ $name = agent ] && text=0x10000000
   # hooks: away from busybox's own text (static, at 0x401000), which every shell runs
-  [ $name = hooks ] && text=0x20000000
+  [ $name = hooks ] || [ $name = hookeng ] && text=0x20000000
   case $name in
     agent) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64"
       src=${name}.c ;;
@@ -35,6 +35,7 @@ for name in $names; do
     sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
+    hookeng) archs="x86_64 aarch64 arm mips ppc64" src=${name}.c ;;
     hooks) archs="x86_64 aarch64" src="${name}_<arch>.S" ;;
     zeroing) archs=aarch64 src="${name}_<arch>.S" ;;
     fastcov) archs="x86_64 aarch64 riscv64 arm mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64" src="${name}_<arch>.S" ;;
