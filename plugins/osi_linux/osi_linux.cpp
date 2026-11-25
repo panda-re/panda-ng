@@ -6,10 +6,12 @@
  * @copyright This work is licensed under the terms of the GNU GPL, version 2.
  * See the COPYING file in the top-level directory.
  */
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cerrno>
 #include <map>
+#include <mutex>
 #include <unordered_set>
 #include <glib.h>
 
@@ -1293,6 +1295,53 @@ static void watch_exec_task_changes(int subscribers) {
 }
 
 /**
+ * @brief Task change notifications at task switches, from a hook on switch_task_hook_addr. The
+ * hook costs something at every switch, so it is in only while on_task_change has a subscriber:
+ * watch_task_switches adds it at the first subscription, and the hook takes itself out at the
+ * first switch after the last one is removed.
+ */
+static void (*dlsym_add_hook)(struct hook *);
+static std::mutex switch_hook_mu;               // switch_listeners' writes and switch_hook_in
+static std::atomic<int> switch_listeners;
+static bool switch_hook_in;
+
+static void task_switched(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
+    if (switch_listeners.load(std::memory_order_relaxed) == 0) {
+        std::lock_guard<std::mutex> g(switch_hook_mu);
+        if (switch_listeners.load(std::memory_order_relaxed) == 0) {
+            __atomic_store_n(&h->enabled, false, __ATOMIC_RELAXED);    // hooks removes it
+            switch_hook_in = false;
+            return;
+        }
+    }
+    bool** out=0;
+    if (osi_guest_is_ready(cpu, (void**)out)){
+        notify_task_change(cpu);
+    }
+}
+
+static void watch_task_switches(int subscribers) {
+    std::lock_guard<std::mutex> g(switch_hook_mu);
+    switch_listeners.store(subscribers, std::memory_order_relaxed);
+    if (subscribers == 0 || switch_hook_in) return;
+    struct hook h;
+    memset(&h, 0, sizeof(h));
+    h.addr = ki.task.switch_task_hook_addr;
+    h.asid = 0;
+    h.type = PANDA_CB_START_BLOCK_EXEC;
+    h.cb.start_block_exec = task_switched;
+    h.km = MODE_ANY;
+    h.enabled = true;
+    dlsym_add_hook(&h);
+    switch_hook_in = true;
+}
+
+static void watch_task_changes(int subscribers) {
+    if (dlsym_add_hook) watch_task_switches(subscribers);
+    watch_exec_task_changes(subscribers);
+}
+
+/**
  * @brief Initializes plugin.
  */
 bool init_plugin(void *self) {
@@ -1375,39 +1424,28 @@ bool init_plugin(void *self) {
             hooks = panda_get_plugin_by_name("hooks");
         }
         if (hooks != NULL){
-            void (*dlsym_add_hook)(struct hook*) = (void(*)(struct hook*)) dlsym(hooks, "add_hook");
+            dlsym_add_hook = (void(*)(struct hook*)) dlsym(hooks, "add_hook");
             if ((void*)dlsym_add_hook == NULL) {
                 printf("couldn't load add_hook from hooks\n");
                 return false;
             }
-            struct hook h;
-            h.addr = ki.task.switch_task_hook_addr;
-            h.asid = 0;
-            h.type = PANDA_CB_START_BLOCK_EXEC;
-            h.cb.start_block_exec = [](CPUState *cpu, TranslationBlock *tb, hook *){    
-                bool** out=0;
-                if (osi_guest_is_ready(cpu, (void**)out)){
-                    notify_task_change(cpu); 
-                }
-            };
-            h.km = MODE_ANY;
-            h.enabled = true;
-            dlsym_add_hook(&h);
         }
     }
 
-    // An exec changes the current process without a task switch: proc_start_linux reports it, at
-    // a cost to every exec, so it is loaded only once on_task_change has a subscriber.
-    // (An osi without the subscriber watch counts as having a subscriber: loaded now, as before.)
+    // A task switch (the hook above) and an exec (proc_start_linux, at a cost to every exec)
+    // change the current process. Both cost something while the guest runs, so they are put in
+    // when on_task_change gets a subscriber: the switch hook for as long as one is subscribed,
+    // proc_start_linux once and kept. (An osi without the subscriber watch counts as having a
+    // subscriber: both are in from now on, as before.)
     {
         void *osi = panda_get_plugin_by_name("osi");
         auto subscribers = osi ? (int (*)(void))dlsym(osi, "osi_task_change_subscribers") : NULL;
         auto watch = osi ? (void (*)(void (*)(int)))dlsym(osi, "osi_watch_task_change_subscribers") : NULL;
         if (subscribers && watch) {
-            watch(watch_exec_task_changes);
-            watch_exec_task_changes(subscribers());
+            watch(watch_task_changes);
+            watch_task_changes(subscribers());
         } else {
-            watch_exec_task_changes(1);
+            watch_task_changes(1);
         }
     }
 
