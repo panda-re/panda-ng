@@ -1406,8 +1406,7 @@ static void watch_task_switches(int subscribers) {
     memset(&h, 0, sizeof(h));
     h.addr = ki.task.switch_task_hook_addr;
     h.asid = 0;
-    h.type = PANDA_CB_START_BLOCK_EXEC;
-    h.cb.start_block_exec = task_switched;
+    h.cb = task_switched;
     h.km = MODE_ANY;
     h.enabled = true;
     dlsym_add_hook(&h);
