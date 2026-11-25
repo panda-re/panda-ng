@@ -1663,7 +1663,11 @@ hunk_contexts = ["static void rr_ops_set_icount(AccelOpsClass *ops, bool on)", "
 gate_status = "explicit-vanilla-off-path-not-implemented"
 current_gate = "Only under x-tsc-vclock (rr-ready / the record capability): the TSC ticks are scaled to the measured host counter rate, timer/vclock-tsc is saved, and a load keeps the TSC value. Without x-tsc-vclock the rate stays 0, the subsection is not saved and a loaded one is ignored."
 required_action = "Explicit vanilla must reject x-tsc-vclock (as for 0026) so the TSC stays upstream's host-cycle ticks and the timer stream carries no timer/vclock-tsc subsection."
-file = "engine/patches/11.1.2/0111-accel-tcg-target-arm-serve-page-in-requests-between-.patch"
+vanilla_verified = false
+
+[[patch]]
+id = "0121"
+file = "engine/patches/11.1.2/0121-accel-tcg-target-arm-serve-page-in-requests-between-.patch"
 sha256 = "fe1ea214b21437728b6cf9bdbce15547b030e6426b269b2ab1c72efc6bd0030a"
 class = "runtime-gate"
 capability = "analysis-memory-access"
