@@ -107,6 +107,7 @@ void panda_disable_plugin(void *plugin);
 /* Where the guest OS keeps the running task (an OS plugin registers it) */
 #include "panda/task-locator.h"
 #include "panda/pagein.h"
+#include "panda/inject.h"
 
 // Structure to store metadata about a plugin
 typedef struct panda_plugin {

@@ -283,7 +283,7 @@ index 913dc2ad1e5cbb52b55ceb125274a2427478ef24..e75e5538c9d4f661bb83d987f49f5f28
   * arm_rebuild_hflags:
   * Rebuild the cached TBFLAGS for arbitrary changed processor state.
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 245586a836066efea94df1412490ee2d99eeac16..47b6c8c6763aaf3b6155aaa7c3da539586284d09 100644
+index f12c60528f3879f87bada30378eb994129ce40f3..590d443d6954c2d8c9fc41017f1b17bc6cbc326b 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
 @@ -9770,12 +9770,45 @@ void arm_sc_return_aa32(CPUARMState *env)
@@ -332,7 +332,7 @@ index 245586a836066efea94df1412490ee2d99eeac16..47b6c8c6763aaf3b6155aaa7c3da5395
  
      assert(!arm_feature(env, ARM_FEATURE_M));
  
-@@ -9824,13 +9857,24 @@ void arm_cpu_do_interrupt(CPUState *cs)
+@@ -9828,13 +9861,24 @@ void arm_cpu_do_interrupt(CPUState *cs)
      }
  
      /*
@@ -363,7 +363,7 @@ index 245586a836066efea94df1412490ee2d99eeac16..47b6c8c6763aaf3b6155aaa7c3da5395
  
      assert(!excp_is_internal(cs->exception_index));
      if (arm_el_is_aa64(env, new_el)) {
-@@ -9839,7 +9883,12 @@ void arm_cpu_do_interrupt(CPUState *cs)
+@@ -9843,7 +9887,12 @@ void arm_cpu_do_interrupt(CPUState *cs)
          arm_cpu_do_interrupt_aarch32(cs);
      }
  

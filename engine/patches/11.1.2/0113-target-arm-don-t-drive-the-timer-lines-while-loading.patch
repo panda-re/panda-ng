@@ -35,7 +35,7 @@ Origin: new
  3 files changed, 31 insertions(+), 7 deletions(-)
 
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 47b6c8c6763aaf3b6155aaa7c3da539586284d09..adeec5262bf0d84621ee61120dea9cbff819161f 100644
+index 590d443d6954c2d8c9fc41017f1b17bc6cbc326b..a99e7ef27c2b28282911794bd9728c7f97511856 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
 @@ -1517,6 +1517,7 @@ uint64_t gt_direct_access_timer_offset(CPUARMState *env, int timeridx)
