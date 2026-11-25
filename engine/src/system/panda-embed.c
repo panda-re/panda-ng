@@ -15,6 +15,11 @@
 #include "qemu/main-loop.h"
 #include "qemu/aio.h"
 #include "exec/gdbstub.h"
+#include "monitor/monitor-internal.h"
+#include "qapi/qapi-emit-events.h"
+#include "qapi/qmp-event.h"
+#include "qobject/qdict.h"
+#include "qobject/qjson.h"
 
 typedef struct PandaMmioRegion {
     MemoryRegion mr;
@@ -397,4 +402,89 @@ panda_handle_qmp(const char *command, const char *args, char **result)
         return panda_qmp_cb(command, args, result, panda_qmp_opaque);
     }
     return false;
+}
+
+/*
+ * QMP events by name. A host's event has no QAPI schema entry and so no
+ * QAPIEvent ordinal, which qapi_event_emit() is keyed by (for its rate limits).
+ * The main-loop half below walks the monitors itself, as
+ * monitor_qapi_event_emit() does, and hands the event to each QMP monitor's
+ * emit_event, which skips a monitor still negotiating capabilities. These
+ * events are never rate-limited or coalesced.
+ */
+typedef struct PandaQmpEventReq {
+    char *name;
+    char *data_json;
+} PandaQmpEventReq;
+
+static void panda_qmp_emit_event_bh(void *opaque)
+{
+    PandaQmpEventReq *req = opaque;
+    QObject *data = NULL;
+    QDict *event = NULL;
+    Error *err = NULL;
+    Monitor *mon;
+
+    if (req->data_json && req->data_json[0]) {
+        data = qobject_from_json(req->data_json, &err);
+        if (err) {
+            error_reportf_err(err, "panda: dropping QMP event \"%s\": invalid JSON payload: ",
+                              req->name);
+            goto out;
+        }
+        /* An event's "data" member is a json-object (docs/interop/qmp-spec.rst) */
+        if (qobject_type(data) != QTYPE_QDICT) {
+            error_report("panda: dropping QMP event \"%s\": the payload must be a JSON object",
+                         req->name);
+            goto out;
+        }
+    }
+
+    /* The "event" member and the timestamp as for a schema-defined event */
+    event = qmp_event_build_dict(req->name);
+    if (data) {
+        qdict_put_obj(event, "data", data);
+        data = NULL;
+    }
+
+    WITH_QEMU_LOCK_GUARD(&monitor_lock) {
+        QTAILQ_FOREACH(mon, &mon_list, entry) {
+            MonitorClass *cls = MONITOR_GET_CLASS(mon);
+
+            if (object_dynamic_cast(OBJECT(mon), TYPE_MONITOR_QMP) && cls->emit_event) {
+                /* QMP's emit_event sends the dict as is; the ordinal is only traced */
+                cls->emit_event(mon, QAPI_EVENT__MAX, event);
+            }
+        }
+    }
+
+out:
+    qobject_unref(event);
+    qobject_unref(data);
+    g_free(req->name);
+    g_free(req->data_json);
+    g_free(req);
+}
+
+/*
+ * Emit a QMP event named @name to every QMP monitor, with @data_json (a JSON
+ * object, or NULL/"" for none) as its "data". Safe from any thread, a vCPU in a
+ * hypercall handler included: the work runs in a main-loop bottom half, so the
+ * caller needs no BQL and doesn't wait on the parse or the monitor write.
+ * Fire-and-forget: an empty name or a payload that isn't a JSON object is
+ * reported on stderr and dropped. A name can collide with a built-in event.
+ */
+void __attribute__((visibility("default")))
+panda_qmp_emit_event(const char *name, const char *data_json)
+{
+    PandaQmpEventReq *req;
+
+    if (!name || !name[0]) {
+        error_report("panda: dropping a QMP event with no name");
+        return;
+    }
+    req = g_new0(PandaQmpEventReq, 1);
+    req->name = g_strdup(name);
+    req->data_json = g_strdup(data_json);
+    aio_bh_schedule_oneshot(qemu_get_aio_context(), panda_qmp_emit_event_bh, req);
 }

@@ -120,4 +120,15 @@ void panda_set_qmp_callback(panda_qmp_cb_t cb, void *opaque);
  */
 bool panda_handle_qmp(const char *command, const char *args, char **result);
 
+/*
+ * Emit a QMP event of any @name to every connected QMP monitor: the outbound
+ * counterpart to the command callback. @data_json is the event's "data", a
+ * JSON object, or NULL/"" for none; the timestamp is added. Safe from any
+ * thread (it runs in a main-loop bottom half) and fire-and-forget: a bad
+ * payload is reported on stderr and the event dropped. The events have no QAPI
+ * schema entry, so they are never rate-limited, and a name can collide with a
+ * built-in event (STOP, RESET, ...).
+ */
+void panda_qmp_emit_event(const char *name, const char *data_json);
+
 #endif /* QEMU_SYSTEM_PANDA_EMBED_H */

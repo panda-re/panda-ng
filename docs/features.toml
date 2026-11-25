@@ -555,10 +555,10 @@ accel = ["TCG", "KVM"]
 summary = """
 What a host that drives the engine as a library (penguin, the firmware rehosting tool, for one)
 needs from it: the engine as shared libraries, a snapshot ABI with a migratable vhost-user-vsock,
-and reset-request and QMP command callbacks (system/panda-embed.h).
+reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h).
 """
 limits = "Tested by the hosts' own suites, not here."
-api = ["c:panda_handle_qmp"]
+api = ["c:panda_handle_qmp", "c:panda_qmp_emit_event"]
 patches = ["0002", "0010", "0011", "0028"]
 
 [[feature]]

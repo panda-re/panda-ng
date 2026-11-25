@@ -683,11 +683,11 @@ host-side from the kernel's symbols, and redirect the guest from a syscall entry
 
 What a host that drives the engine as a library (penguin, the firmware rehosting tool, for one)
 needs from it: the engine as shared libraries, a snapshot ABI with a migratable vhost-user-vsock,
-and reset-request and QMP command callbacks (system/panda-embed.h).
+reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h).
 
 **Limits.** Tested by the hosts' own suites, not here.
 
-**Use it:** `panda_handle_qmp`
+**Use it:** `panda_handle_qmp`, `panda_qmp_emit_event`
 
 **Tests:** none yet.
 
