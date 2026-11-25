@@ -24,6 +24,7 @@ PANDAENDCOMMENT */
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -582,6 +583,20 @@ std::string pair_method, pair_detail;
 std::string isf_banner;     // the ISF's banner, first line
 
 void choose();              // below
+void install_hooks_if_wanted();
+void *self_ptr;
+panda_cb asid_pcb;
+
+// The task-switch and exec hooks cost something at every switch and every exec, and
+// proc_start_linux (exec without a loader hook) at every exec: they are put in only while
+// something listens, a subscriber to osi's on_task_change or lifecycle=true. osi tells
+// subscriptions and removals (osi_watch_task_change_subscribers); an osi without the watch counts
+// as one subscriber from the start. The hooks go in at the first subscription (once paired) and
+// take themselves out at the first switch or exec after the last one is removed; proc_start_linux
+// is loaded once and kept.
+std::mutex task_hooks_mu;                   // the hooks' state below, and listeners' writes
+std::atomic<int> task_change_listeners;
+bool switch_hook_in, exec_hook_in, exec_watch_loaded;
 
 bool banner_ok(CPUState *cpu, uint64_t addr, std::string *got) {
     static const char lv[] = "Linux version ";
@@ -703,7 +718,19 @@ bool paired(CPUState *cpu) {
 
 uint64_t slid(uint64_t a) { return a && is_kernel_ptr(a) ? a + slide : a; }
 
+// In a task-change hook: whether something still listens; if not, the hook is taken out (*in).
+bool hook_still_wanted(struct hook *h, bool *in) {
+    if (cap.lifecycle || task_change_listeners.load(std::memory_order_relaxed) > 0) return true;
+    std::lock_guard<std::mutex> g(task_hooks_mu);
+    if (task_change_listeners.load(std::memory_order_relaxed) > 0) return true;
+    __atomic_store_n(&h->enabled, false, __ATOMIC_RELAXED);     // hooks removes it
+    *in = false;
+    if (in == &switch_hook_in) current_cache_on = false;
+    return false;
+}
+
 void task_switched(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
+    if (!hook_still_wanted(h, &switch_hook_in)) return;
     current_changed(cpu);
     // Lifecycle first: a task seen for the first time is reported created before it is switched to.
     if (cap.lifecycle) lifecycle_task_change(cpu);
@@ -725,10 +752,9 @@ void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, s
 }
 
 void add_task_switch_hook() {
-    static bool added = false;
-    if (added || !cap.task_change) return;
+    if (switch_hook_in || !cap.task_change) return;
     add_kernel_hook(sym_fts, task_switched);
-    added = true;
+    switch_hook_in = true;
     current_cache_on = true;
 }
 
@@ -740,7 +766,9 @@ void program_started(CPUState *cpu) {
     if (cap.task_change) notify_task_change(cpu);
 }
 
-void exec_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) { program_started(cpu); }
+void exec_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
+    if (hook_still_wanted(h, &exec_hook_in)) program_started(cpu);
+}
 
 // The kernel function program_start hooks, or "" for proc_start_linux.
 std::string exec_hook_symbol() {
@@ -750,11 +778,36 @@ std::string exec_hook_symbol() {
 }
 
 void add_exec_hook() {
-    static bool added = false;
     std::string s = exec_hook_symbol();
-    if (added || s.empty()) return;
+    if (exec_hook_in || s.empty()) return;
     add_kernel_hook(slid(plan.sym(s)), exec_hooked);
-    added = true;
+    exec_hook_in = true;
+}
+
+// Puts in what reports task changes, if something listens (above): proc_start_linux at once, the
+// hooks once paired. Called at every change in subscribers and at pairing.
+void install_hooks_if_wanted() {
+    std::lock_guard<std::mutex> g(task_hooks_mu);
+    bool listening = task_change_listeners.load(std::memory_order_relaxed) > 0;
+    if (!listening && !lifecycle_requested) return;
+    if (!exec_watch_loaded && exec_hook_symbol().empty()) {
+        // An exec changes the process without a switch: without a hook in the kernel's loader
+        // (program_start), proc_start_linux, which watches every block from execve's entry to the
+        // new program's first one.
+        if (!panda_get_plugin_by_name("proc_start_linux")) panda_require("proc_start_linux");
+        PPP_REG_CB("proc_start_linux", on_rec_auxv, [](CPUState *cpu, TranslationBlock *, struct auxv_values *) {
+            program_started(cpu);
+        });
+    }
+    exec_watch_loaded = true;
+    if (pair_state != Pair::Ok || (!listening && !cap.lifecycle)) return;
+    add_task_switch_hook();
+    if (cap.task_change || cap.lifecycle) add_exec_hook();
+}
+
+void task_change_subscribers_changed(int n) {
+    task_change_listeners.store(n, std::memory_order_relaxed);
+    install_hooks_if_wanted();
 }
 
 // Fills off, cap and the symbols from the plan (after pairing: with the slide).
@@ -890,10 +943,7 @@ void choose() {
         }
     }
     facts_choose();
-    if (ok) {
-        add_task_switch_hook();
-        if (cap.task_change || cap.lifecycle) add_exec_hook();
-    }
+    install_hooks_if_wanted();
 }
 
 // Paired and the capability chosen; logs once per capability the first time it is asked for
@@ -1105,6 +1155,10 @@ std::string report_json() {
     }
     if (!pair_detail.empty()) p["detail"] = pair_detail;
     j["pairing"] = p;
+    {
+        std::lock_guard<std::mutex> g(task_hooks_mu);
+        j["task_change_hooks"] = {{"task_switch", switch_hook_in}, {"exec", exec_hook_in}};
+    }
     // The lifecycle capabilities run only when asked for (lifecycle=true).
     for (const char *c : {"lifecycle", "exit_codes", "reparent", "pid_reuse"})
         if (j["capabilities"].contains(c)) j["capabilities"][c]["enabled"] = lifecycle_requested;
@@ -1221,11 +1275,14 @@ bool init_plugin(void *self) {
 
     // Pairing is tried at address-space switches (in the kernel, where the KASLR search works)
     // and at OSI calls, until it is decided.
-    panda_cb pcb = { .asid_changed = [](CPUState *cpu, uint64_t, uint64_t) -> bool {
+    // Once it is decided, the callback is turned off.
+    self_ptr = self;
+    asid_pcb.asid_changed = [](CPUState *cpu, uint64_t, uint64_t) -> bool {
         paired(cpu);
+        if (pair_state != Pair::Pending) panda_disable_callback(self_ptr, PANDA_CB_ASID_CHANGED, asid_pcb);
         return false;
-    } };
-    panda_register_callback_modes(self, PANDA_CB_ASID_CHANGED, pcb,
+    };
+    panda_register_callback_modes(self, PANDA_CB_ASID_CHANGED, asid_pcb,
             panda_callback_supported_modes(PANDA_CB_ASID_CHANGED), true);
 
     // finish_task_switch runs first thing in the task switched to, so current is already the new
@@ -1233,14 +1290,17 @@ bool init_plugin(void *self) {
     bool exec_hook = !exec_hook_symbol().empty();
     if (plan.ok("task_change") || (lifecycle_requested && plan.ok("exit_codes")) || exec_hook)
         panda_require("hooks");
-    // An exec changes the process without a switch: a hook in the kernel's loader (program_start),
-    // else proc_start_linux, which watches every block from execve's entry to the new program's
-    // first one.
-    if (!exec_hook) {
-        panda_require("proc_start_linux");
-        PPP_REG_CB("proc_start_linux", on_rec_auxv, [](CPUState *cpu, TranslationBlock *, struct auxv_values *) {
-            program_started(cpu);
-        });
+    // What reports task changes goes in while something listens (install_hooks_if_wanted).
+    {
+        void *osi = panda_get_plugin_by_name("osi");
+        auto subscribers = osi ? (int (*)(void))dlsym(osi, "osi_task_change_subscribers") : nullptr;
+        auto watch = osi ? (void (*)(void (*)(int)))dlsym(osi, "osi_watch_task_change_subscribers") : nullptr;
+        if (subscribers && watch) {
+            watch(task_change_subscribers_changed);
+            task_change_subscribers_changed(subscribers());
+        } else {
+            task_change_subscribers_changed(1);
+        }
     }
     if (lifecycle_requested) {
         if (!panda_get_plugin_by_name("syscalls2")) panda_require("syscalls2");

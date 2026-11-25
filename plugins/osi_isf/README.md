@@ -77,7 +77,7 @@ Capabilities and strategies
 | `mount_paths` | file paths from the root of the mount tree (else from the file's own filesystem) |
 | `heap_stack` | `[heap]` and `[stack]`, `get_proc_mem` |
 | `modules` | `get_modules` |
-| `task_change` | `on_task_change`, from a hook on `finish_task_switch` and at exec |
+| `task_change` | `on_task_change`, from a hook on `finish_task_switch` and at exec, put in once something subscribes to `on_task_change` (or `lifecycle=true`) |
 | `program_start` | where an exec is seen (`on_task_change` at exec, `EXEC` events): a hook in the kernel's ELF loader, else proc_start_linux |
 | `threads` | a process's threads (`osi_isf_facts`: `threads`) and their address space (`mm`) |
 | `file_paths` | a file's path within its filesystem (for mappings, exe, cwd, root and fds) |
@@ -272,6 +272,20 @@ With `lifecycle=true`, osi_isf calls `on_osi_isf_event(CPUState *cpu, const OsiI
   parent changed.
 - **Pid reuse**: tasks are known by (tid, start time); a new task whose id was another's is
   reported with that one's start time.
+
+Task changes are pay for use
+----------------------------
+
+The `finish_task_switch` and exec hooks cost something at every switch and every exec, and so does
+proc_start_linux where it reports execs, so they are put in only while something listens: a
+subscriber to osi's `on_task_change`, or `lifecycle=true`. osi tells osi_isf at every subscription
+and removal (`osi_watch_task_change_subscribers`, see osi's README). The hooks go in at the first
+subscription (or at pairing, if that comes later) and take themselves out at the first switch or
+exec after the last subscriber is removed; proc_start_linux is loaded at the first subscription and
+kept. With no subscriber, osi_isf costs nothing while the guest runs; its queries still work
+(`get_current_process` keeps the current task's fixed fields while the same task, by pointer and
+start time, has the same mm). The report (`osi_isf_report`) says which hooks are in:
+`"task_change_hooks": {"task_switch": ..., "exec": ...}`.
 
 Exec
 ----
