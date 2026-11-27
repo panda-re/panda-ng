@@ -21,7 +21,7 @@ The trailers are part of each commit message in an `import-series.sh` tree, so
 `export-series.sh` keeps them. Add both to a new patch, and update this table when the series
 changes (the export does not rewrite this file). "Uncertain" in a note marks a judgement call.
 
-Counts: new 76, penguin 25, panda-re/qemu 6, ac88u 2.
+Counts: new 78, penguin 25, panda-re/qemu 6, ac88u 2.
 
 | # | subject | origin | license | note |
 |---|---|---|---|---|
@@ -136,3 +136,4 @@ Counts: new 76, penguin 25, panda-re/qemu 6, ac88u 2.
 | 0109 | target/i386: deliver INT 0x80 from user mode without the BQL | new | LGPL-2.1-or-later | TCGCPUOps.exception_bql_free (0103) on x86: INT 0x80 from CPL 3 in protected mode, outside SVM guest mode and SMM, is delivered without the BQL (own state and guest memory, as the SYSCALL/SYSENTER helpers); every other vector and exception keeps it |
 | 0110 | target: translate for debug as the guest kernel sees an address | new | GPL-2.0-or-later AND LGPL-2.1-or-later | SysemuCPUOps.translate_for_debug_kernel / cpu_translate_for_debug_kernel(): the debug walk in the supervisor's regime without the checks that depend on privilege, changing no CPU state (Arm EL0 regimes, RISC-V S+SUM, MIPS kernel mode, PowerPC Book3S/BookE 2.06, LoongArch PLV0); PowerPC radix and BookE 2.06 take a translation's privilege from its mmu_idx; x86_cpu_translate_for_debug_cr3() walks a given root |
 | 0111 | plugins: report helper-filled memory to memory callbacks | new | GPL-2.0-or-later AND LGPL-2.1-or-later | qemu_plugin_mem_fill(): AArch64 DC ZVA and MOPS SET*, PowerPC dcbz and RISC-V cbo.zero fill guest memory through a host pointer, which plugin memory callbacks did not see. With callbacks on the instruction the range is written in aligned pieces of up to 8 bytes, each reported as a store (before and after phases); without them it is upstream's memset. Not upstream as of 11.1.2 or master (2026-11). |
+| 0112 | replay: stop when the instruction run to raise a recorded exception completes | new | GPL-2.0-or-later AND LGPL-2.1-or-later | the one-instruction TB without CF_USE_ICOUNT that replay runs to raise the exception the log has next must fault; if it completes, replay_exception_missing() reports the divergence (instruction count and pc) through replay_sync_error() instead of running on one instruction past the log |
