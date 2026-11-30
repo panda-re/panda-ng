@@ -135,6 +135,8 @@ typedef void (*on_task_change_t)(CPUState *)
 
 Description: Used to notify a plugin that the current task (thread/process) within the operating system has changed.
 
+A provider can do the work behind these notifications only while someone listens: osi exports `int osi_task_change_subscribers(void)` (the subscribed callbacks, plain and with context) and `void osi_watch_task_change_subscribers(void (*fn)(int))` (`fn(n)` runs at every subscription and removal, with the new count). Both are looked up with `dlsym` on osi's handle; they are not in the generated API. `osi_linux` uses them to load `proc_start_linux` (its exec notifications) at the first subscription.
+
 ---
 
 To implement OS-specific introspection support, an OSI provider should register the following callbacks:

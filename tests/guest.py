@@ -4,7 +4,8 @@ Run: panda-python tests/guest.py <dir>/debian-13-x86_64.json
 
 Reverts to the root snapshot, runs a known command and a hypercall program on the guest, and checks
 what asid_changed, syscalls2, proc_start_linux, osi_linux's task changes (from its hook on the
-kernel's task switch, through the hooks plugin) and hypercaller report.
+kernel's task switch, through the hooks plugin) and hypercaller report, and that osi_linux loads
+proc_start_linux only once something subscribes to on_task_change.
 """
 import struct
 import sys
@@ -60,6 +61,8 @@ panda.load_plugin("hypersyscalls")
 panda.load_plugin("osi", {"disable-autoload": "true"})
 panda.load_plugin("osi_linux")
 # --8<-- [end:plugins]
+# osi_linux loads proc_start_linux (exec task changes) only once on_task_change has a subscriber.
+psl_unsubscribed = panda.libpanda.panda_get_plugin_by_name(b"proc_start_linux") == panda.ffi.NULL
 seen = {"asid": 0, "openat": [], "auxv": [], "hypercall": [], "task_change": 0, "task_names": set()}
 
 
@@ -134,6 +137,7 @@ checks = {
     "osi_linux name and pid": len(cat_starts) > 0 and cat_starts[0][2] == ("cat", seen["pid"]),
     "osi_linux task changes, cat among them": seen["task_change"] > 0
         and ("cat", seen["pid"]) in seen["task_names"],
+    "osi_linux without a task-change subscriber: no proc_start_linux": psl_unsubscribed,
     "hypercaller": seen["hypercall"] == [MAGIC] and seen["hc"].endswith("rc=0"),
     "hypersyscalls loaded": seen.get("hypersyscalls", False),
 }
