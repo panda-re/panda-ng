@@ -96,7 +96,12 @@ Copy this information (without the KERNELINFO-BEGIN and KERNELINFO-END lines) in
 
 The name you give (`my_kernel_info` in this case) should then be passed as the `kconf_group` argument to the plugin.
 
-Task change notifications are an optional feature provided by `osi_linux`. To enable it, you must extract an address that is executed during a context switch from from the `System.map` file for your kernel. To do this, you can simply run the following command in your guest:
+Task change notifications (osi's `on_task_change`) come from two places:
+
+* An exec changes the current process without a task switch. `osi_linux` sees it through `proc_start_linux` (`on_rec_auxv`, at the new program's first user-mode block). `proc_start_linux` watches every block from each `execve`'s entry to that point, which slows down exec-heavy guests, so `osi_linux` loads it only when `on_task_change` gets its first subscriber (osi tells it when the number of subscribers changes), whenever that is: at load, before the guest runs, or during the run. Once loaded it stays loaded. With nothing subscribed to `on_task_change`, `osi_linux` does not load `proc_start_linux`; a plugin that wants `on_rec_auxv` itself loads it (`panda_require("proc_start_linux")`, or pandare2's `@panda.ppp("proc_start_linux", "on_rec_auxv")`, which loads it).
+* A task switch: an optional hook at a kernel address that runs during a context switch.
+
+To enable the task-switch notifications, you must extract an address that is executed during a context switch from from the `System.map` file for your kernel. To do this, you can simply run the following command in your guest:
 
 For Linux 2.6 and later:
 ```
@@ -152,7 +157,7 @@ Arguments
 Dependencies
 ------------
 
-`osi_linux` is an introspection provider for the `osi` plugin. It uses `syscalls2`, `hooks` and `proc_start_linux`, `hw_proc_id` on mips, and `hypercaller` with `hypercall`.
+`osi_linux` is an introspection provider for the `osi` plugin. It uses `syscalls2`, `hooks`, `hw_proc_id` on mips, `hypercaller` with `hypercall`, and `proc_start_linux` once something subscribes to `on_task_change` (below).
 
 APIs and Callbacks
 ------------------

@@ -1276,6 +1276,23 @@ bool parse_args(void){
 }
 
 /**
+ * @brief Task change notifications at exec, from proc_start_linux (on_rec_auxv). Loading it puts a
+ * callback on every block from each execve's entry to the new program's first block, so it is
+ * loaded (once, and kept) when on_task_change gets its first subscriber, not before.
+ */
+static void watch_exec_task_changes(int subscribers) {
+    static bool watching = false;
+    if (watching || subscribers == 0) return;
+    watching = true;
+    if (panda_get_plugin_by_name("proc_start_linux") == NULL) panda_require("proc_start_linux");
+    PPP_REG_CB("proc_start_linux", on_rec_auxv, [](CPUState *cpu, TranslationBlock *tb, struct auxv_values *vals){
+                bool** out=0;
+                if (osi_guest_is_ready(cpu, (void**)out)){
+                    notify_task_change(cpu);
+                } });
+}
+
+/**
  * @brief Initializes plugin.
  */
 bool init_plugin(void *self) {
@@ -1379,13 +1396,20 @@ bool init_plugin(void *self) {
         }
     }
 
-    panda_require("proc_start_linux");
-    // Setup exec task change notifications.
-    PPP_REG_CB("proc_start_linux", on_rec_auxv, [](CPUState *cpu, TranslationBlock *tb, struct auxv_values *vals){
-                bool** out=0;
-                if (osi_guest_is_ready(cpu, (void**)out)){
-                    notify_task_change(cpu); 
-                } });
+    // An exec changes the current process without a task switch: proc_start_linux reports it, at
+    // a cost to every exec, so it is loaded only once on_task_change has a subscriber.
+    // (An osi without the subscriber watch counts as having a subscriber: loaded now, as before.)
+    {
+        void *osi = panda_get_plugin_by_name("osi");
+        auto subscribers = osi ? (int (*)(void))dlsym(osi, "osi_task_change_subscribers") : NULL;
+        auto watch = osi ? (void (*)(void (*)(int)))dlsym(osi, "osi_watch_task_change_subscribers") : NULL;
+        if (subscribers && watch) {
+            watch(watch_exec_task_changes);
+            watch_exec_task_changes(subscribers());
+        } else {
+            watch_exec_task_changes(1);
+        }
+    }
 
 #ifdef TARGET_AARCH64
     if (PROFILE_KVER_GE(ki, 4, 6, 0)){

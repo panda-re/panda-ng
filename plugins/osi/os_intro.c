@@ -76,7 +76,77 @@ PPP_CB_BOILERPLATE(on_get_current_thread)
 PPP_CB_BOILERPLATE(on_get_process_pid)
 PPP_CB_BOILERPLATE(on_get_process_ppid)
 
+// on_task_change's registration functions tell the backend when its subscriber count changes, so
+// that it does the work behind the notifications (such as watching for program starts) only while
+// someone listens. The boilerplate's versions get an _all suffix and are wrapped below.
+#define ppp_add_cb_on_task_change ppp_add_cb_on_task_change_all
+#define ppp_add_cb_on_task_change_slot ppp_add_cb_on_task_change_slot_all
+#define ppp_remove_cb_on_task_change ppp_remove_cb_on_task_change_all
+#define ppp_add_cb_on_task_change_with_context ppp_add_cb_on_task_change_with_context_all
+#define ppp_add_cb_on_task_change_slot_with_context ppp_add_cb_on_task_change_slot_with_context_all
+#define ppp_remove_cb_on_task_change_with_context ppp_remove_cb_on_task_change_with_context_all
 PPP_CB_BOILERPLATE(on_task_change)
+#undef ppp_add_cb_on_task_change
+#undef ppp_add_cb_on_task_change_slot
+#undef ppp_remove_cb_on_task_change
+#undef ppp_add_cb_on_task_change_with_context
+#undef ppp_add_cb_on_task_change_slot_with_context
+#undef ppp_remove_cb_on_task_change_with_context
+
+/*
+ * The callbacks subscribed to on_task_change, and a watch on that count: a backend that does work
+ * only for these notifications (osi_linux: program starts) calls
+ * osi_watch_task_change_subscribers(fn), and fn(n) runs at every subscription and removal with the
+ * new count. Both are looked up by dlsym (not in the generated API, so no binding changes).
+ */
+int osi_task_change_subscribers(void);
+void osi_watch_task_change_subscribers(void (*fn)(int));
+
+#define TASK_CHANGE_WATCHERS 8
+static void (*task_change_watchers[TASK_CHANGE_WATCHERS])(int);
+static int n_task_change_watchers;
+
+int osi_task_change_subscribers(void) {
+    return ppp_on_task_change_num_cb + ppp_on_task_change_num_cb_with_context;
+}
+
+void osi_watch_task_change_subscribers(void (*fn)(int)) {
+    assert(n_task_change_watchers < TASK_CHANGE_WATCHERS);
+    task_change_watchers[n_task_change_watchers++] = fn;
+}
+
+static void task_change_subscribers_changed(void) {
+    int n = osi_task_change_subscribers();
+    for (int i = 0; i < n_task_change_watchers; i++) task_change_watchers[i](n);
+}
+
+void ppp_add_cb_on_task_change(on_task_change_t fptr) {
+    ppp_add_cb_on_task_change_all(fptr);
+    task_change_subscribers_changed();
+}
+void ppp_add_cb_on_task_change_slot(on_task_change_t fptr, int slot_num) {
+    ppp_add_cb_on_task_change_slot_all(fptr, slot_num);
+    task_change_subscribers_changed();
+}
+bool ppp_remove_cb_on_task_change(on_task_change_t fptr) {
+    bool found = ppp_remove_cb_on_task_change_all(fptr);
+    task_change_subscribers_changed();
+    return found;
+}
+void ppp_add_cb_on_task_change_with_context(on_task_change_with_context_t fptr, void *context) {
+    ppp_add_cb_on_task_change_with_context_all(fptr, context);
+    task_change_subscribers_changed();
+}
+void ppp_add_cb_on_task_change_slot_with_context(on_task_change_with_context_t fptr, int slot_num,
+        void *context) {
+    ppp_add_cb_on_task_change_slot_with_context_all(fptr, slot_num, context);
+    task_change_subscribers_changed();
+}
+bool ppp_remove_cb_on_task_change_with_context(on_task_change_with_context_t fptr, void *context) {
+    bool found = ppp_remove_cb_on_task_change_with_context_all(fptr, context);
+    task_change_subscribers_changed();
+    return found;
+}
 
 // The copious use of pointers to pointers in this file is due to
 // the fact that PPP doesn't support return values (since it assumes
