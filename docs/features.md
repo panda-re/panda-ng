@@ -370,7 +370,9 @@ it runs a wanted process.
 
 **Limits.** TCG only. Needs osi_isf. Blocks in mappings without a file (the vDSO, JIT code) count as unmapped. Edges are per vCPU.
 
-**Use it:** `panda_cov_procs_start`, `panda_cov_procs_write`, `panda_cov_procs_reset`, `panda_cov_procs_stop`, `panda_cov_blocks_enable`, `panda_cov_blocks_get`, `panda_proc_provider_register`
+**Use it:** `DrcovCollector`, `Panda.enable_block_coverage`, `Panda.block_coverage`, `panda_cov_procs_start`, `panda_cov_procs_write`, `panda_cov_procs_reset`, `panda_cov_procs_stop`, `panda_cov_blocks_enable`, `panda_cov_blocks_get`, `panda_proc_provider_register`
+
+**Docs:** [docs/guides/snapshots.md#per-process-block-coverage-drcov](guides/snapshots.md#per-process-block-coverage-drcov)
 
 **Tests:** `tests/blockcov.py`, `tests/blockcov_smp.py`
 
