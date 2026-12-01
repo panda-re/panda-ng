@@ -1581,6 +1581,20 @@ current_gate = "Replay only: after the one-instruction TB without CF_USE_ICOUNT 
 required_action = "Explicit vanilla must keep upstream's behavior of running the instruction uncounted (no check in cpu_loop_exec_tb)."
 vanilla_verified = false
 
+[[patch]]
+id = "0113"
+file = "engine/patches/11.1.2/0113-target-arm-don-t-drive-the-timer-lines-while-loading.patch"
+sha256 = "23659393629526180754a1c1a7d04be68c53b14f7327c80f8edf454b1f6048f1"
+class = "startup-gate"
+capability = "accelerator-handoff"
+paths = ["target/arm/helper.c", "target/arm/internals.h", "target/arm/machine.c"]
+functions = ["arm_gt_rearm_el1_timers", "gt_recalc_timer", "gt_recalc_timer_state", "cpu_post_load"]
+hunk_contexts = ["uint64_t gt_direct_access_timer_offset(CPUARMState *env, int timeridx)", "void arm_gt_recalc_el1_timers(ARMCPU *cpu)", "static void gt_recalc_timer(ARMCPU *cpu, int timeridx)", "int delete_gdbstub_hw_watchpoint(vaddr addr, vaddr len, GdbBreakpointType type);", "static int cpu_post_load(void *opaque, int version_id)"]
+gate_status = "runs-when-modes-differ"
+current_gate = "Part of 0023's load path: cpu_post_load() re-arms the EL1 timers without driving their lines, which the VM-start resync drives once the GIC is loaded. Upstream does neither on a TCG load."
+required_action = "Explicit vanilla must keep upstream's load path (no timer recompute in cpu_post_load), together with 0023."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

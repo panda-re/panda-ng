@@ -327,7 +327,7 @@ and a savevm right after a loadvm takes as long as any other.
 """
 api = ["py:Panda.snap", "py:Panda.revert_sync", "py:Panda.delvm"]
 docs = ["docs/guides/snapshots.md"]
-tests = ["tests/reset.py", "tests/api.py"]
+tests = ["tests/reset.py", "tests/api.py", "tests/timer_loadvm.py"]
 patches = ["0060", "0062", "0073", "0074", "0077", "0094", "0095", "0096", "0097", "0098", "0099", "0100"]
 
 [[feature]]
@@ -402,7 +402,7 @@ TCG), and so must the devices: build both engines with the same features or pass
 """
 api = ["qemu:-accel kvm", "qemu:-accel tcg"]
 docs = ["docs/guides/kvm.md#moving-a-guest-between-kvm-and-tcg"]
-patches = ["0021", "0023", "0073"]
+patches = ["0021", "0023", "0073", "0113"]
 
 [[feature]]
 id = "faulting-access"

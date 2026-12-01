@@ -63,6 +63,8 @@ jobs:
         run: nix build -L --out-link result-python .#python
       - name: Smoke (x86_64 firmware, plugins, a Python callback)
         run: ./result-python/bin/python3 tests/smoke.py x86_64
+      - name: aarch64 snapshot with a pending timer interrupt resumes (bare metal, seconds)
+        run: ./result-python/bin/python3 tests/timer_loadvm.py
       # Taint and the record/replay under it on 12 arches (tests/busybox.sh: small busybox guests,
       # about 3 minutes with the download), only when the PR touches what they depend on: the
       # engine (TCG, record/replay, the targets' snapshot state), pandare2's taint and disk set-up,

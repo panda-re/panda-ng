@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 16:14:10 -0500
+Subject: [PATCH] target/arm: don't drive the timer lines while loading the
+ CPU's state
+
+Since the KVM/TCG handoff change, every aarch64 TCG snapshot carries the
+cpu/virt-count subsection, so cpu_post_load() recomputes the EL1 generic
+timers on every TCG load, not only on a handoff. The recompute ended in
+gt_update_irq(), which drives the timer's output line into the GIC. The
+CPU's section loads before the GIC's, so that ran against the GIC's state
+from before the load: with the distributor disabled there (a fresh
+machine, or a guest that changed it since the snapshot), gic_update()
+lowered the CPU's IRQ line and cleared the CPU_INTERRUPT_HARD the
+snapshot had just restored. The GIC section then loaded the timer's input
+as high, and the resync at VM start drove the same level again, which
+gic_set_irq() ignores as no change. Nothing raised the CPU's line again.
+
+A snapshot taken after the guest's virtual timer fired but before the CPU
+took the interrupt (CNTV_CTL = ENABLE | ISTATUS, Linux idle in WFI with
+interrupts masked) therefore resumed in WFI and slept forever.
+
+cpu_post_load() now only recomputes ISTATUS and re-arms the QEMUTimers
+(arm_gt_rearm_el1_timers()); the lines are driven once every device is
+loaded, by the existing resync when the VM starts. A KVM source, whose
+GIC state has the timer lines low, still gets its fired timer's line
+raised then; a TCG source's restored line state is left as saved.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/arm/helper.c    | 18 +++++++++++++++++-
+ target/arm/internals.h |  5 +++++
+ target/arm/machine.c   | 15 +++++++++------
+ 3 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 47b6c8c6763aaf3b6155aaa7c3da539586284d09..adeec5262bf0d84621ee61120dea9cbff819161f 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -1517,6 +1517,7 @@ uint64_t gt_direct_access_timer_offset(CPUARMState *env, int timeridx)
+ }
+ 
+ static void gt_recalc_timer(ARMCPU *cpu, int timeridx);
++static void gt_recalc_timer_state(ARMCPU *cpu, int timeridx);
+ 
+ void arm_gt_recalc_el1_timers(ARMCPU *cpu)
+ {
+@@ -1524,7 +1525,23 @@ void arm_gt_recalc_el1_timers(ARMCPU *cpu)
+     gt_recalc_timer(cpu, GTIMER_VIRT);
+ }
+ 
++void arm_gt_rearm_el1_timers(ARMCPU *cpu)
++{
++    gt_recalc_timer_state(cpu, GTIMER_PHYS);
++    gt_recalc_timer_state(cpu, GTIMER_VIRT);
++}
++
+ static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
++{
++    gt_recalc_timer_state(cpu, timeridx);
++    gt_update_irq(cpu, timeridx);
++}
++
++/*
++ * Recompute ISTATUS and re-arm the QEMUTimer for when it next changes,
++ * without driving the timer's output line.
++ */
++static void gt_recalc_timer_state(ARMCPU *cpu, int timeridx)
+ {
+     ARMGenericTimer *gt = &cpu->env.cp15.c14_timer[timeridx];
+ 
+@@ -1583,7 +1600,6 @@ static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
+         timer_del(cpu->gt_timer[timeridx]);
+         trace_arm_gt_recalc_disabled(timeridx);
+     }
+-    gt_update_irq(cpu, timeridx);
+ }
+ 
+ static void gt_timer_reset(CPUARMState *env, const ARMCPRegInfo *ri,
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index 6663f59295d0f258bb3ee445fcd23a51d28db76d..94a5c6f468c3b24e1661f01e90c78e5cee09d3c2 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -2016,6 +2016,11 @@ int delete_gdbstub_hw_watchpoint(vaddr addr, vaddr len, GdbBreakpointType type);
+ uint64_t gt_get_countervalue(CPUARMState *env);
+ /* TCG: recompute ISTATUS and re-arm the EL1 physical and virtual timers */
+ void arm_gt_recalc_el1_timers(ARMCPU *cpu);
++/*
++ * TCG: the same without driving the timers' output lines, for use while
++ * device state is loading (the interrupt controller may not be loaded yet)
++ */
++void arm_gt_rearm_el1_timers(ARMCPU *cpu);
+ /*
+  * Return the currently applicable offset between the system counter
+  * and the counter for the specified timer, as used for direct register
+diff --git a/target/arm/machine.c b/target/arm/machine.c
+index 63941f9c28a58ad9fbf32a312b5b020ebef55f8e..4adfc6b7aae360b7175afe133a74378417826ad0 100644
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -1520,13 +1520,16 @@ static int cpu_post_load(void *opaque, int version_id)
+             /*
+              * A KVM source leaves TCG's timer QEMUTimers unarmed, and its
+              * GIC state says nothing about the timer lines (KVM drives them
+-             * in the kernel). Recompute the timers, and drive their output
+-             * lines again once every device is loaded: the GIC section
+-             * loads after this one and would overwrite a level set now, so
+-             * a timer that had already fired when the source stopped would
+-             * never interrupt again.
++             * in the kernel). Recompute the timers now, but drive their
++             * output lines only once every device is loaded: the GIC
++             * section loads after this one, so driving a line now acts on
++             * the GIC's state from before the load. That lowers the CPU's
++             * IRQ line the snapshot restored, and the GIC then loads the
++             * timer's input as high already, so the resync below sees no
++             * change and never raises it again: a guest saved in WFI with
++             * its timer fired but not yet taken would sleep forever.
+              */
+-            arm_gt_recalc_el1_timers(cpu);
++            arm_gt_rearm_el1_timers(cpu);
+             cpu->handoff_timer_resync = true;
+             if (!cpu->handoff_vmstate_entry) {
+                 cpu->handoff_vmstate_entry =
+-- 
+2.34.1
+
