@@ -1007,6 +1007,68 @@ class Panda(TaintMixin):
         '''
         self.libpanda.panda_cov_clear()
 
+    def enable_block_coverage(self, filter_lo=0, filter_hi=0, edges=False):
+        '''
+        Record which translated blocks run, each (address space, start address) once, and with
+        edges=True which (address space, from, to) block pairs (C: panda_cov_blocks_enable).
+        Independent of enable_fast_coverage's AFL map. Read with block_coverage() and
+        block_coverage_edges(); pandare2.drcov writes them as drcov files.
+
+        Args:
+            filter_lo (int): instrument only blocks whose virtual address is at least this
+            filter_hi (int): ... and below this; 0 instruments every block (kernel too)
+            edges (bool): also record edges
+
+        TCG only; it flushes the translated code, like enable_fast_coverage.
+        '''
+        self.libpanda.panda_cov_blocks_enable(filter_lo, filter_hi, 1 if edges else 0)
+
+    def disable_block_coverage(self):
+        ''' Stop recording blocks (C: panda_cov_blocks_disable); what was recorded is kept. '''
+        self.libpanda.panda_cov_blocks_disable()
+
+    def block_coverage_filter(self, asid=None):
+        '''
+        Record only blocks run in address space asid (panda.current_asid), or all (None). No flush.
+        '''
+        self.libpanda.panda_cov_blocks_filter_asid(asid is not None, asid or 0)
+
+    def block_coverage(self, asid=None):
+        '''
+        The recorded blocks, of asid or of every address space (None), sorted, as a list of
+        (asid, pc, size). C: panda_cov_blocks_get.
+        '''
+        lib, one, a = self.libpanda, asid is not None, asid or 0
+        n = lib.panda_cov_blocks_get(self.ffi.NULL, 0, one, a)
+        while True:
+            buf = self.ffi.new("PandaCovBlock[]", max(n, 1))
+            m = lib.panda_cov_blocks_get(buf, n, one, a)
+            if m <= n:
+                return [(buf[i].asid, buf[i].pc, buf[i].size) for i in range(m)]
+            n = m
+
+    def block_coverage_edges(self, asid=None):
+        '''
+        The recorded edges, of asid or of all (None), as a list of (asid, from, to).
+        C: panda_cov_edges_get.
+        '''
+        lib, one, a = self.libpanda, asid is not None, asid or 0
+        n = lib.panda_cov_edges_get(self.ffi.NULL, 0, one, a)
+        while True:
+            buf = self.ffi.new("PandaCovEdge[]", max(n, 1))
+            m = lib.panda_cov_edges_get(buf, n, one, a)
+            if m <= n:
+                return [(buf[i].asid, getattr(buf[i], "from"), buf[i].to) for i in range(m)]
+            n = m
+
+    def block_coverage_clear(self, asid=None):
+        ''' Forget the recorded blocks and edges of asid, or all (None). C: panda_cov_blocks_clear. '''
+        self.libpanda.panda_cov_blocks_clear(asid is not None, asid or 0)
+
+    def block_coverage_inserts(self):
+        ''' How many blocks and edges have been recorded so far (only grows). '''
+        return self.libpanda.panda_cov_blocks_inserts()
+
     def _finish_timer(self, start, msg):
         ''' Print how long some (main_loop_wait) task took '''
         t = time() - start
