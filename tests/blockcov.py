@@ -1,4 +1,5 @@
-"""Per-process block coverage as drcov (the engine's panda_cov_procs_*, with osi_isf as the process provider) and the engine's block list.
+"""Per-process block coverage as drcov (pandare2.drcov.DrcovCollector over the engine's
+panda_cov_procs_*, with osi_isf as the process provider) and the engine's block list.
 
 Run: panda-python tests/blockcov.py <dir>/debian-13-<arch>.json check filtered|all <outdir>
      panda-python tests/blockcov.py <dir>/debian-13-<arch>.json bench <config> <n> <outdir>
@@ -36,33 +37,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pandare2 import Panda  # noqa: E402
+from pandare2.drcov import DrcovCollector, USER_TOP  # noqa: E402
 import testlib  # noqa: E402
-
-# The top of user space per architecture: the block list's range for "every process".
-USER_TOP = {"x86_64": 1 << 47, "aarch64": 1 << 48, "riscv64": 1 << 38}
-
-
-class DrcovCollector:
-    """The engine's per-process coverage (panda_cov_procs_*), called directly."""
-
-    def __init__(self, panda, process=None, edges=False):
-        self.panda, self.process, self.edges = panda, process, edges
-
-    def start(self):
-        names = self.process.encode() if self.process else self.panda.ffi.NULL
-        lib = self.panda.libpanda
-        if lib.panda_cov_procs_start(0, USER_TOP[self.panda.arch_name], int(self.edges), names):
-            raise RuntimeError("panda_cov_procs_start: no process provider (load osi_isf first)")
-
-    def reset(self):
-        self.panda.libpanda.panda_cov_procs_reset()
-
-    def write(self, outdir):
-        if self.panda.libpanda.panda_cov_procs_write(outdir.encode()) < 0:
-            raise OSError(f"panda_cov_procs_write({outdir!r}) failed")
-        with open(os.path.join(outdir, "summary.json")) as f:
-            return json.load(f)
-
 
 IMAGE, CMD = sys.argv[1], sys.argv[2]
 panda = Panda(generic=IMAGE)
@@ -112,7 +88,21 @@ def check(label, outdir):
     out = os.path.join(outdir, label)
     load_osi()
     cov = DrcovCollector(panda, process="fastcov" if label.endswith("filtered") else None,
-              edges=label.endswith("filtered"))
+                         edges=label.endswith("filtered"))
+    programs = []
+
+    @panda.ppp("osi_isf", "on_osi_isf_program")
+    def program(cpu, prog):
+        # osi_isf's services from Python: the current process's key and name, and its images
+        api, ffi = panda.plugins["osi_isf"], panda.ffi
+        pid, start, n, name = ffi.new("int32_t *"), ffi.new("uint64_t *"), ffi.new("uint32_t *"), ffi.new("char[64]")
+        if not api.osi_isf_current_process_key(cpu, pid, start) or not api.osi_isf_current_process_name(cpu, name, 64):
+            return
+        imgs = api.osi_isf_get_images(cpu, 0, n)
+        paths = [ffi.string(ffi.cast("OsiIsfImage *", imgs)[i].path).decode() for i in range(n[0])]
+        api.osi_isf_free_images(imgs, n[0])
+        programs.append((ffi.string(prog.name).decode(), prog.pid, pid[0], start[0], prog.start_time,
+                         ffi.string(name).decode(), paths))
 
     @panda.hypercall(testlib.MAGIC)
     def hypercall(cpu):   # the program's hypercalls do nothing here (aarch64's would be UNDEF)
@@ -133,6 +123,10 @@ def check(label, outdir):
     procs = sm["processes"]
     testlib.progress(f"{label}: switches={sm['switches']} snapshots={sm['map_snapshots']} "
                      f"stray={sm['stray_blocks']} {[(p['name'], p['blocks'], p['edges'], p['unmapped'], p['snapshots'][:6]) for p in procs]}")
+    md5 = [p for p in programs if p[0] == "md5sum"]
+    checks.check("on_osi_isf_program from Python, with the current key, name and images",
+                 bool(md5) and md5[0][1] == md5[0][2] and md5[0][3] == md5[0][4] and md5[0][5] == "md5sum"
+                 and any(x.endswith("/md5sum") for x in md5[0][6]), [p[:6] for p in programs])
     if label.endswith("filtered"):
         check_filtered(checks, out, procs)
     else:
@@ -220,9 +214,9 @@ def bench(config, n, outdir):
                 elif config == "afl_user":
                     panda.enable_fast_coverage(1 << 16, 0, USER_TOP[ARCH])
                 elif config == "blocks_text":
-                    panda.libpanda.panda_cov_blocks_enable(PIE_BASE, text_hi, 0)
+                    panda.enable_block_coverage(PIE_BASE, text_hi)
                 elif config == "blocks_raw":
-                    panda.libpanda.panda_cov_blocks_enable(0, USER_TOP[ARCH], 0)
+                    panda.enable_block_coverage(0, USER_TOP[ARCH])
                 elif cov:
                     cov.start()
             t0 = time.monotonic()
@@ -244,8 +238,8 @@ def bench(config, n, outdir):
               f"snapshots={sm['map_snapshots']} stray={sm['stray_blocks']} "
               f"write_s={time.monotonic() - t0:.3f}", flush=True)
     elif config.startswith("blocks_"):
-        print(f"BENCHCOV {ARCH} {config} entries={panda.libpanda.panda_cov_blocks_get(panda.ffi.NULL, 0, False, 0)}",
-              flush=True)
+        print(f"BENCHCOV {ARCH} {config} entries={len(panda.block_coverage())} "
+              f"asids={len({b[0] for b in panda.block_coverage()})}", flush=True)
 
 
 if CMD == "check":

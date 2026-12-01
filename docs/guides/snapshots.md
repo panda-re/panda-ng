@@ -119,6 +119,41 @@ the code (a CF_PCREL block on x86_64 and aarch64 is one block for all of them). 
 QEMU plugin callback (no register sync) while coverage is on; PANDA's own callbacks can be on at the
 same time. `tests/fastcov.py` checks the maps are exact from lap to lap.
 
+### Per-process block coverage (drcov)
+
+For coverage of whole programs rather than a fuzzing map, the engine keeps a block list: which
+blocks ran, per address space, once each (`Panda.enable_block_coverage(lo, hi, edges=False)`,
+read with `Panda.block_coverage()` and `Panda.block_coverage_edges()`, cleared with
+`Panda.block_coverage_clear()`). Only blocks starting in `[lo, hi)` are instrumented.
+
+`pandare2.drcov.DrcovCollector` records it per process and writes DynamoRIO drcov v2 files, which
+Lighthouse, Cartographer and bncov load. osi_isf names the processes and their program files:
+
+```python
+from pandare2.drcov import DrcovCollector
+
+panda.load_plugin("osi", {"disable-autoload": "true"})
+panda.load_plugin("osi_isf")
+cov = DrcovCollector(panda, process="md5sum", edges=True)   # process=None: every process
+
+@panda.queue_blocking
+def drive():
+    panda.revert_sync("root")
+    cov.reset()          # after every snapshot load: the processes seen so far have ended
+    cov.start()
+    panda.run_serial_cmd("md5sum /etc/os-release")
+    panda.end_analysis()
+
+panda.run()
+summary = cov.write("out/")   # out/md5sum-<pid>-0.drcov, .edges.csv, summary.json
+```
+
+A record is one process's program in one address space: a vfork child before its exec and each
+exec are separate records. Tracking and writing are in C; the process filter is per vCPU. Blocks
+in mappings without a file (the vDSO, JIT code) are counted as `unmapped` in the summary.
+osi_isf's services are also there for other analyses: `osi_isf_current_process_key`,
+`osi_isf_current_process_name`, `osi_isf_get_images` and the `on_osi_isf_program` event.
+
 ### Limits
 
 - TCG only, and not while recording or replaying: both calls return -1 there (under
