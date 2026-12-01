@@ -30,6 +30,7 @@ ubuntu-24.04 images (see
 | [Snapshots](#snapshots) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
+| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64 |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
@@ -355,6 +356,23 @@ under CF_PCREL; PANDA's callbacks can be on at the same time.
 **Docs:** [docs/guides/snapshots.md#edge-coverage](guides/snapshots.md#edge-coverage)
 
 **Tests:** `tests/fastcov.py`
+
+
+<a id="process-coverage"></a>
+## Per-process block coverage (drcov)
+
+Which blocks ran, per process, written as drcov v2 files (module table and binary block table,
+which Lighthouse and Cartographer load) with an optional edges CSV. The engine records blocks per
+address space; an OS introspection plugin (osi_isf) is the process provider that names the owner
+and its program files. Owner changes in one address space (a vfork child before its exec, a reused
+page table, a second exec) start a new record. With a process filter, each vCPU records only while
+it runs a wanted process.
+
+**Limits.** TCG only. Needs osi_isf. Blocks in mappings without a file (the vDSO, JIT code) count as unmapped. Edges are per vCPU.
+
+**Use it:** `panda_cov_procs_start`, `panda_cov_procs_write`, `panda_cov_procs_reset`, `panda_cov_procs_stop`, `panda_cov_blocks_enable`, `panda_cov_blocks_get`, `panda_proc_provider_register`
+
+**Tests:** `tests/blockcov.py`, `tests/blockcov_smp.py`
 
 
 <a id="kvm"></a>

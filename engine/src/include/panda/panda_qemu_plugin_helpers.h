@@ -82,3 +82,7 @@ typedef struct PandaCov {
 } PandaCov;
 extern PandaCov panda_cov;
 bool panda_cov_block(uint32_t *cur);
+/* Block-list coverage: instrument this block (its size in *size)? And its exec callback. */
+bool panda_cov_blocks_block(uint32_t *size);
+void panda_cov_blocks_exec(unsigned int cpu_index, void *udata);
+bool panda_cov_blocks_active(void);   /* = panda_cov_blocks_on, for the bridge */

@@ -23,4 +23,18 @@ int osi_isf_capability(const char *name);
 char *osi_isf_facts(CPUState *cpu, int32_t pid, uint64_t start_time, const char *which);
 void osi_isf_free(char *s);
 
+// The current process's key (its pid and start time; ids are reused, start times are not).
+// Cheap: kept per CPU between task switches and execs. false before the ISF is paired or without
+// a current task; *start_time is 0 when start times aren't available.
+bool osi_isf_current_process_key(CPUState *cpu, int32_t *pid, uint64_t *start_time);
+
+// The current process's name (comm) into buf (len bytes, NUL-terminated). false as above.
+bool osi_isf_current_process_name(CPUState *cpu, char *buf, size_t len);
+
+// The program files mapped in the process of task taskd (0: the current task): one entry per
+// file, by lowest address, with the extent of its executable mappings. Sets *count; NULL when
+// there are none or mappings aren't available. Free with osi_isf_free_images.
+OsiIsfImage *osi_isf_get_images(CPUState *cpu, uint64_t taskd, uint32_t *count);
+void osi_isf_free_images(OsiIsfImage *images, uint32_t count);
+
 // END_PYPANDA_NEEDS_THIS -- do not delete this comment!

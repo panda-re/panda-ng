@@ -368,6 +368,25 @@ docs = ["docs/guides/snapshots.md#edge-coverage"]
 tests = ["tests/fastcov.py"]
 
 [[feature]]
+id = "process-coverage"
+name = "Per-process block coverage (drcov)"
+status = "experimental"
+accel = ["TCG"]
+tested_on = ["x86_64", "aarch64"]
+summary = """
+Which blocks ran, per process, written as drcov v2 files (module table and binary block table,
+which Lighthouse and Cartographer load) with an optional edges CSV. The engine records blocks per
+address space; an OS introspection plugin (osi_isf) is the process provider that names the owner
+and its program files. Owner changes in one address space (a vfork child before its exec, a reused
+page table, a second exec) start a new record. With a process filter, each vCPU records only while
+it runs a wanted process.
+"""
+limits = "TCG only. Needs osi_isf. Blocks in mappings without a file (the vDSO, JIT code) count as unmapped. Edges are per vCPU."
+api = ["c:panda_cov_procs_start", "c:panda_cov_procs_write", "c:panda_cov_procs_reset", "c:panda_cov_procs_stop",
+       "c:panda_cov_blocks_enable", "c:panda_cov_blocks_get", "c:panda_proc_provider_register"]
+tests = ["tests/blockcov.py", "tests/blockcov_smp.py"]
+
+[[feature]]
 id = "kvm"
 name = "KVM"
 status = "experimental"

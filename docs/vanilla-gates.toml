@@ -1728,10 +1728,10 @@ vanilla_verified = false
 id = "edge-coverage"
 class = "runtime-gate"
 capability = "coverage"
-paths = ["engine/src/panda/src/panda_cov.c", "engine/src/contrib/plugins/panda_plugin_interface.c"]
-functions = ["panda_cov_enable", "panda_cov_block", "panda_cov_snap", "panda_cov_restore", "cov_exec"]
+paths = ["engine/src/panda/src/panda_cov.c", "engine/src/contrib/plugins/panda_plugin_interface.c", "engine/src/panda/src/panda_qemu_plugin_helpers.c", "engine/src/include/panda/proc-provider.h"]
+functions = ["panda_cov_enable", "panda_cov_block", "panda_cov_snap", "panda_cov_restore", "cov_exec", "panda_cov_blocks_block", "panda_cov_blocks_exec", "panda_cov_blocks_enable", "panda_cov_procs_start", "panda_proc_task_switched", "panda_proc_program_started", "panda_bridge_needs_tb_trans"]
 gate_status = "explicit-vanilla-off-path-not-implemented"
-current_gate = "Explicit map enable and translation callback installation; no vanilla admission policy; alias/icount behavior remains separate conformance concern."
+current_gate = "Explicit map, block-list or per-process enable and translation callback installation (none until enabled); no vanilla admission policy; alias/icount behavior remains separate conformance concern."
 required_action = "Refuse coverage enable in vanilla and avoid translation/map updates; preserve map ownership and restore predecessor reset only in opted-in coverage."
 vanilla_verified = false
 

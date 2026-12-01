@@ -183,6 +183,13 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
         qemu_plugin_register_vcpu_tb_exec_gated_cb(tb, block_start_cb, QEMU_PLUGIN_CB_RW_REGS,
                                                    panda_block_gate_for(real_tb, false), real_tb);
     }
+    // After block_start_cb: a start_block_exec callback (e.g. proc_start_linux's program start,
+    // where a Python filter learns a new process's name) can change the filter for this block.
+    uint32_t cov_size;
+    if (panda_cov_blocks_block(&cov_size)) {
+        qemu_plugin_register_vcpu_tb_exec_cb(tb, panda_cov_blocks_exec, QEMU_PLUGIN_CB_NO_REGS,
+                                             (void *) (uintptr_t) cov_size);
+    }
     if (wants & PANDA_BRIDGE_END) {
         qemu_plugin_register_vcpu_tb_end_gated_cb(tb, block_end_cb, QEMU_PLUGIN_CB_RW_REGS,
                                                   panda_block_gate_for(real_tb, true), real_tb);
