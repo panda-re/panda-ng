@@ -1584,7 +1584,7 @@ vanilla_verified = false
 [[patch]]
 id = "0113"
 file = "engine/patches/11.1.2/0113-target-arm-don-t-drive-the-timer-lines-while-loading.patch"
-sha256 = "23659393629526180754a1c1a7d04be68c53b14f7327c80f8edf454b1f6048f1"
+sha256 = "3da685eee2f9e53b896deecbff8efbb6eadfe10783192737a44408c9676d8787"
 class = "startup-gate"
 capability = "accelerator-handoff"
 paths = ["target/arm/helper.c", "target/arm/internals.h", "target/arm/machine.c"]
