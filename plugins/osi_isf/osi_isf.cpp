@@ -24,8 +24,10 @@ PANDAENDCOMMENT */
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -41,8 +43,13 @@ extern "C" {
 bool init_plugin(void *);
 void uninit_plugin(void *);
 #include "osi/osi_ext.h"
+#include "osi_isf_types.h"
 #include "osi_isf_int_fns.h"
+PPP_PROT_REG_CB(on_osi_isf_program);
+PPP_CB_BOILERPLATE(on_osi_isf_program);
 }
+// osi_isf is the engine's process provider (per-process coverage, panda_cov_procs_*).
+#include "panda/proc-provider.h"
 
 namespace osiisf {
 
@@ -596,6 +603,10 @@ panda_cb asid_pcb;
 // is loaded once and kept.
 std::mutex task_hooks_mu;                   // the hooks' state below, and listeners' writes
 std::atomic<int> task_change_listeners;
+std::atomic<bool> engine_watching;     // the engine's process provider interface (watch)
+bool listening() {
+    return task_change_listeners.load(std::memory_order_relaxed) > 0 || engine_watching.load(std::memory_order_relaxed);
+}
 bool switch_hook_in, exec_hook_in, exec_watch_loaded;
 
 bool banner_ok(CPUState *cpu, uint64_t addr, std::string *got) {
@@ -720,9 +731,9 @@ uint64_t slid(uint64_t a) { return a && is_kernel_ptr(a) ? a + slide : a; }
 
 // In a task-change hook: whether something still listens; if not, the hook is taken out (*in).
 bool hook_still_wanted(struct hook *h, bool *in) {
-    if (cap.lifecycle || task_change_listeners.load(std::memory_order_relaxed) > 0) return true;
+    if (cap.lifecycle || listening()) return true;
     std::lock_guard<std::mutex> g(task_hooks_mu);
-    if (task_change_listeners.load(std::memory_order_relaxed) > 0) return true;
+    if (listening()) return true;
     __atomic_store_n(&h->enabled, false, __ATOMIC_RELAXED);     // hooks removes it
     *in = false;
     if (in == &switch_hook_in) current_cache_on = false;
@@ -732,6 +743,7 @@ bool hook_still_wanted(struct hook *h, bool *in) {
 void task_switched(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
     if (!hook_still_wanted(h, &switch_hook_in)) return;
     current_changed(cpu);
+    if (engine_watching.load(std::memory_order_relaxed)) panda_proc_task_switched(cpu);
     // Lifecycle first: a task seen for the first time is reported created before it is switched to.
     if (cap.lifecycle) lifecycle_task_change(cpu);
     notify_task_change(cpu);
@@ -762,6 +774,16 @@ void add_task_switch_hook() {
 // a switch).
 void program_started(CPUState *cpu) {
     current_changed(cpu);
+    if (cap.pid && cap.name) {
+        uint64_t ts = current_task(cpu);
+        if (ts) {
+            CurrentInfo &k = current_info(cpu, ts);
+            std::string name = read_cstr(cpu, ts + off.task_comm, off.task_comm_size);
+            OsiIsfProgram prog = {k.pid, k.tid, cap.start_time ? start_time(cpu, k.taskd) : 0, k.asid, name.c_str()};
+            PPP_RUN_CB(on_osi_isf_program, cpu, &prog);
+        }
+    }
+    if (engine_watching.load(std::memory_order_relaxed)) panda_proc_program_started(cpu);
     if (cap.lifecycle) lifecycle_program_start(cpu);
     if (cap.task_change) notify_task_change(cpu);
 }
@@ -788,7 +810,7 @@ void add_exec_hook() {
 // hooks once paired. Called at every change in subscribers and at pairing.
 void install_hooks_if_wanted() {
     std::lock_guard<std::mutex> g(task_hooks_mu);
-    bool listening = task_change_listeners.load(std::memory_order_relaxed) > 0;
+    bool listening = osiisf::listening();
     if (!listening && !lifecycle_requested) return;
     if (!exec_watch_loaded && exec_hook_symbol().empty()) {
         // An exec changes the process without a switch: without a hook in the kernel's loader
@@ -1204,6 +1226,119 @@ char *osi_isf_facts(CPUState *cpu, int32_t pid, uint64_t start_time, const char 
 
 void osi_isf_free(char *s) { g_free(s); }
 
+bool osi_isf_current_process_key(CPUState *cpu, int32_t *pid, uint64_t *start) {
+    if (!want(cpu, cap.current, "current") || !cap.pid) return false;
+    uint64_t ts = current_task(cpu);
+    if (!ts) return false;
+    CurrentInfo &k = current_info(cpu, ts);
+    if (pid) *pid = k.pid;
+    // The process's start time (the group leader's), as OsiProc's create_time: a thread's own
+    // start differs. One read for a thread that isn't the leader.
+    if (start) *start = !cap.start_time ? 0 : k.ts == k.taskd ? k.start : start_time(cpu, k.taskd);
+    return true;
+}
+
+bool osi_isf_current_process_name(CPUState *cpu, char *buf, size_t len) {
+    if (!len || !want(cpu, cap.current, "current") || !cap.name) return false;
+    uint64_t ts = current_task(cpu);
+    if (!ts) return false;
+    std::string n = read_cstr(cpu, ts + off.task_comm, off.task_comm_size);
+    snprintf(buf, len, "%s", n.c_str());
+    return true;
+}
+
+namespace osiisf {
+struct Image {
+    std::string path;
+    uint64_t base, end, exec_start, exec_end;
+};
+
+// The file-backed mappings of task ts's process, merged per file (a path walk per struct file),
+// sorted by base.
+std::vector<Image> process_images(CPUState *cpu, uint64_t ts) {
+    std::vector<Image> out;
+    std::unordered_map<uint64_t, size_t> by_file;
+    std::map<std::string, size_t> by_path;
+    for (uint64_t v : process_vmas(cpu, ts)) {
+        uint64_t file = vma_file(cpu, v);
+        if (!file) continue;
+        uint64_t s = field_ptr(cpu, v, off.vma_start), e = field_ptr(cpu, v, off.vma_end);
+        bool x = field_ptr(cpu, v, off.vma_flags) & 0x4;   // VM_EXEC
+        size_t i;
+        auto f = by_file.find(file);
+        if (f != by_file.end()) {
+            i = f->second;
+        } else {
+            std::string p = file_path(cpu, file);
+            auto q = by_path.find(p);
+            if (q != by_path.end()) {
+                i = q->second;
+            } else {
+                i = out.size();
+                out.push_back({p, s, e, 0, 0});
+                by_path[p] = i;
+            }
+            by_file[file] = i;
+        }
+        Image &m = out[i];
+        m.base = std::min(m.base, s);
+        m.end = std::max(m.end, e);
+        if (x) {
+            m.exec_start = m.exec_end ? std::min(m.exec_start, s) : s;
+            m.exec_end = std::max(m.exec_end, e);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Image &a, const Image &b) { return a.base < b.base; });
+    return out;
+}
+
+// The images as a g_new array of T (OsiIsfImage, PandaProcImage: the same fields).
+template <typename T> T *images_array(CPUState *cpu, uint64_t ts, uint32_t *count) {
+    *count = 0;
+    if (!want(cpu, cap.mappings, "mappings") || !cap.mapping_files) return NULL;
+    if (!ts) ts = current_task(cpu);
+    if (!ts) return NULL;
+    std::vector<Image> imgs = process_images(cpu, ts);
+    if (imgs.empty()) return NULL;
+    T *a = g_new(T, imgs.size());
+    for (size_t i = 0; i < imgs.size(); i++)
+        a[i] = {g_strdup(imgs[i].path.c_str()), imgs[i].base, imgs[i].end, imgs[i].exec_start, imgs[i].exec_end};
+    *count = imgs.size();
+    return a;
+}
+
+template <typename T> void free_images_array(T *images, uint32_t count) {
+    for (uint32_t i = 0; images && i < count; i++) g_free(images[i].path);
+    g_free(images);
+}
+
+PandaProcImage *provider_images(CPUState *cpu, uint32_t *count) {
+    return images_array<PandaProcImage>(cpu, 0, count);
+}
+
+void provider_watch(bool on) {
+    engine_watching.store(on, std::memory_order_relaxed);
+    if (on) install_hooks_if_wanted();
+}
+
+const PandaProcProvider provider = {
+    "osi_isf",
+    osi_isf_current_process_key,
+    osi_isf_current_process_name,
+    provider_images,
+    free_images_array<PandaProcImage>,
+    provider_watch,
+};
+}  // namespace osiisf
+
+OsiIsfImage *osi_isf_get_images(CPUState *cpu, uint64_t taskd, uint32_t *count) {
+    return osiisf::images_array<OsiIsfImage>(cpu, taskd, count);
+}
+
+void osi_isf_free_images(OsiIsfImage *images, uint32_t count) {
+    osiisf::free_images_array(images, count);
+}
+
 bool init_plugin(void *self) {
     panda_arg_list *args = panda_get_args(PLUGIN_NAME);
     osicaps::Config cfg;
@@ -1246,6 +1381,7 @@ bool init_plugin(void *self) {
         }
     }
     choose();  // nothing is available until the ISF is paired with the kernel
+    panda_proc_provider_register(&osiisf::provider);
 
     panda_require("osi");
     assert(init_osi_api());
@@ -1309,4 +1445,4 @@ bool init_plugin(void *self) {
     return true;
 }
 
-void uninit_plugin(void *self) {}
+void uninit_plugin(void *self) { panda_proc_provider_unregister(&osiisf::provider); }
