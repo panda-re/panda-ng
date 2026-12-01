@@ -121,6 +121,3 @@ index 63941f9c28a58ad9fbf32a312b5b020ebef55f8e..4adfc6b7aae360b7175afe133a743784
              cpu->handoff_timer_resync = true;
              if (!cpu->handoff_vmstate_entry) {
                  cpu->handoff_vmstate_entry =
--- 
-2.34.1
-
