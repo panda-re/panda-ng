@@ -40,4 +40,23 @@ typedef struct OsiIsfEvent {
 
 PPP_CB_TYPEDEF(void, on_osi_isf_event, CPUState *cpu, const OsiIsfEvent *ev);
 
+// A program file mapped in a process (osi_isf_get_images): all mappings of one file, merged.
+typedef struct OsiIsfImage {
+    char *path;                     // the file's path
+    uint64_t base, end;             // its lowest mapping's start and its highest mapping's end
+    uint64_t exec_start, exec_end;  // the extent of its executable mappings (0, 0: none)
+} OsiIsfImage;
+
+// A process started a new program (on_osi_isf_program), where the kernel has finished loading it
+// (finalize_exec or set_binfmt): the address space, name and images are the new program's.
+// Without lifecycle=true and without syscalls2.
+typedef struct OsiIsfProgram {
+    int32_t pid, tid;
+    uint64_t start_time;            // the process's start time (an exec keeps it)
+    uint64_t asid;                  // the new address space (panda_current_asid's value)
+    const char *name;               // the new name (comm)
+} OsiIsfProgram;
+
+PPP_CB_TYPEDEF(void, on_osi_isf_program, CPUState *cpu, const OsiIsfProgram *prog);
+
 // END_PYPANDA_NEEDS_THIS -- do not delete this comment!

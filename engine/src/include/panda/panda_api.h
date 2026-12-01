@@ -186,6 +186,100 @@ uint32_t panda_cov_map_size(void);
  */
 void panda_cov_clear(void);
 
+/* Block-list coverage (panda/src/panda_cov.c): which blocks ran, per address space, each once. */
+typedef struct PandaCovBlock {
+    uint64_t asid;      /* panda_current_asid when it ran */
+    uint64_t pc;        /* its start, the virtual address it ran at */
+    uint32_t size;      /* bytes of guest code */
+    uint32_t reserved;
+} PandaCovBlock;
+
+typedef struct PandaCovEdge {
+    uint64_t asid;
+    uint64_t from, to;  /* consecutive block starts in one address space on one vCPU */
+} PandaCovEdge;
+
+/* panda_cov_blocks_enable's flags */
+enum { PANDA_COV_BLOCKS_EDGES = 1 };
+
+/**
+ * panda_cov_blocks_enable() - Record which blocks run (and, with PANDA_COV_BLOCKS_EDGES, which
+ * edges between them), each (address space, address) once, instead of or as well as the AFL map.
+ * @lo, @hi: only blocks whose virtual address is in [lo, hi); hi 0: every block (kernel too).
+ * @flags: PANDA_COV_BLOCKS_EDGES or 0.
+ *
+ * Costs nothing until called. Then one call per run of an instrumented block: a set lookup. TCG
+ * only; flushes the translated code like panda_cov_enable. The sets are kept until
+ * panda_cov_blocks_clear (also across disable, snapshot loads and fast restores).
+ * Return: 0.
+ */
+int panda_cov_blocks_enable(uint64_t lo, uint64_t hi, uint32_t flags);
+
+/** panda_cov_blocks_disable() - Stop recording (the sets are kept; flushes the translated code). */
+void panda_cov_blocks_disable(void);
+
+/** panda_cov_blocks_on() - Is block-list coverage on? */
+bool panda_cov_blocks_on(void);
+
+/**
+ * panda_cov_blocks_filter_asid() - Record only blocks run in address space @asid (@on), or in all
+ * (!@on). No flush: a compare at each instrumented block. Any thread, any time.
+ */
+void panda_cov_blocks_filter_asid(bool on, uint64_t asid);
+
+/**
+ * panda_cov_blocks_get() - The recorded blocks (of @asid if @one_asid), sorted by (asid, pc),
+ * into @out (at most @max; @out may be NULL with @max 0). Any thread, while the guest runs too.
+ * Return: how many there are (may exceed @max).
+ */
+size_t panda_cov_blocks_get(PandaCovBlock *out, size_t max, bool one_asid, uint64_t asid);
+
+/** panda_cov_edges_get() - The recorded edges, as panda_cov_blocks_get. */
+size_t panda_cov_edges_get(PandaCovEdge *out, size_t max, bool one_asid, uint64_t asid);
+
+/**
+ * panda_cov_blocks_clear() - Forget the blocks and edges of @asid (@one_asid) or all, e.g. once a
+ * process's coverage is written and before its address space id can be reused.
+ */
+void panda_cov_blocks_clear(bool one_asid, uint64_t asid);
+
+/** panda_cov_blocks_inserts() - Blocks and edges recorded so far (a counter; it never goes back). */
+uint64_t panda_cov_blocks_inserts(void);
+
+/*
+ * Per-process block coverage written as drcov (panda_cov.c), over the block list: the engine
+ * records the blocks, the process provider (panda/proc-provider.h; osi_isf registers itself when
+ * loaded) names the processes and their program files. A record is one process's program in one
+ * address space: (address space, pid, start time). The owner is checked at the first covered block
+ * after the vCPU's address space changes or (while the provider reports them) after a task switch.
+ * When the owner differs, the earlier owner's blocks are taken from the block list into its
+ * record, so a vfork child before its exec and a reused page table are attributed correctly. A
+ * program start (exec) ends the record of the process's address space, so a second exec that gets
+ * a freed page table back starts a new record. When a new block lies outside the process's known
+ * images, the provider's images are read again (snapshots only on demand). With @names, the
+ * filter is per vCPU: a vCPU records only while it runs a wanted process.
+ */
+/**
+ * panda_cov_procs_start() - Record blocks per process: panda_cov_blocks_enable(@lo, @hi, @flags)
+ * plus the process tracking. @names: comma-separated process names to record (a name of more than
+ * 15 characters also matches its first 15), or NULL for every process. From the main loop or a
+ * blocking function (it flushes the translated code). Return: 0, -1 without a provider.
+ */
+int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *names);
+
+/** panda_cov_procs_reset() - After a snapshot load: every process seen so far has ended. */
+void panda_cov_procs_reset(void);
+
+/**
+ * panda_cov_procs_write() - End every record and write <name>-<pid>-<n>.drcov (drcov v2; with
+ * edges also .edges.csv) per process with blocks into @outdir, and summary.json. Then forgets
+ * them. Return: the number of processes written, -1 on an I/O error.
+ */
+int panda_cov_procs_write(const char *outdir);
+
+/** panda_cov_procs_stop() - Stop the tracking and the block list (the records are kept). */
+void panda_cov_procs_stop(void);
+
 
 /* Not an API function: panda_fast_snap/restore save and restore coverage's prev. */
 void panda_cov_snap(void);
