@@ -318,7 +318,7 @@ and a savevm right after a loadvm takes as long as any other.
 
 **Docs:** [docs/guides/snapshots.md](guides/snapshots.md)
 
-**Tests:** `tests/reset.py`, `tests/api.py`
+**Tests:** `tests/reset.py`, `tests/api.py`, `tests/timer_loadvm.py`
 
 **Engine patches:** 0060, 0062, 0073-0074, 0077, 0094-0100 ([series](reference/patches.md))
 
@@ -391,7 +391,7 @@ TCG), and so must the devices: build both engines with the same features or pass
 
 **Tests:** none yet.
 
-**Engine patches:** 0021, 0023, 0073 ([series](reference/patches.md))
+**Engine patches:** 0021, 0023, 0073, 0113 ([series](reference/patches.md))
 
 <a id="faulting-access"></a>
 ## Memory access that pages in
