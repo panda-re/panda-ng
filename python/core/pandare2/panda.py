@@ -2155,15 +2155,20 @@ class Panda(TaintMixin):
 
     def get_id(self, cpu):
         '''
-        Get current hw_proc_id ID
+        Get the current address-space identifier: the same as `current_asid`. It no longer
+        loads the hw_proc_id plugin.
+
+        On mips this is the hardware ASID (EntryHi), which the kernel recycles: it does not
+        identify a process. To identify a process, use the osi process key
+        (osi_isf's `osi_isf_current_process_key`: the pid and the process's start time).
 
         Args:
             cpu (CPUState): CPUState structure
-        
+
         Returns:
-            integer: value of current hw_proc_id
+            integer: the current address-space identifier (`panda_current_asid`)
         '''
-        return self.plugins["hw_proc_id"].get_id(cpu)
+        return self.libpanda.panda_current_asid(cpu)
 
     def disas2(self, code, size):
         '''
