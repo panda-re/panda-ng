@@ -61,6 +61,30 @@ void r28_cache(CPUState*, TranslationBlock*);
 void r28_cache(CPUState *cpu, TranslationBlock *tb) {
     check_cache_r28(cpu);
 }
+
+/*
+ * The cache costs a callback at every block (and the per-block dispatch it brings), so it is
+ * registered at the first get_id() rather than at load: a plugin that loads this one and never
+ * asks (hooks without asid filters, as osi_isf uses it) costs nothing. Until the first kernel
+ * block after that, get_id() returns 0, as it did before any kernel block ran.
+ */
+static void *self_ptr;
+static int r28_watching;
+
+static void r28_watch(void) {
+  if (__atomic_load_n(&r28_watching, __ATOMIC_ACQUIRE) || !self_ptr) {
+    return;
+  }
+  if (__atomic_exchange_n(&r28_watching, 1, __ATOMIC_ACQ_REL)) {
+    return;
+  }
+  panda_cb pcb = { .start_block_exec = r28_cache };
+  /* Observe-only: it reads r28; record/replay refuses mutating callbacks. */
+  if (!panda_register_callback_modes(self_ptr, PANDA_CB_START_BLOCK_EXEC, pcb,
+          panda_callback_supported_modes(PANDA_CB_START_BLOCK_EXEC), true)) {
+    fprintf(stderr, "hw_proc_id: the r28 cache could not be registered\n");
+  }
+}
 #endif
 
 
@@ -71,6 +95,7 @@ void r28_cache(CPUState *cpu, TranslationBlock *tb) {
  */
 bool id_is_initialized(void){
 #ifdef TARGET_MIPS
+  r28_watch();
   return initialized;
 #else
   return true;
@@ -87,6 +112,7 @@ bool id_is_initialized(void){
  */
 target_ulong get_id(CPUState * cpu) {
 #ifdef TARGET_MIPS
+  r28_watch();
   if (!id_is_initialized()) {
     // try to initialize before returning
     check_cache_r28(cpu);
@@ -99,12 +125,7 @@ target_ulong get_id(CPUState * cpu) {
 
 bool init_plugin(void *self) {
 #if defined(TARGET_MIPS)
-    panda_cb pcb = { .start_block_exec = r28_cache };
-    /* Observe-only: it reads r28; record/replay refuses mutating callbacks. */
-    if (!panda_register_callback_modes(self, PANDA_CB_START_BLOCK_EXEC, pcb,
-            panda_callback_supported_modes(PANDA_CB_START_BLOCK_EXEC), true)) {
-        return false;
-    }
+    self_ptr = self;
 #endif
     return true;
 }

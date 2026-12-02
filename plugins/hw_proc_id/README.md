@@ -23,5 +23,7 @@ APIs and Callbacks
 
 `bool id_is_initialized(void)`: Whether `get_id` can answer yet (always true except on MIPS, where the kernel's r28, which points at the current task, has to be seen in kernel mode first).
 
+On MIPS the r28 cache is a callback at every block, so it starts at the first `get_id` or `id_is_initialized` call, not when the plugin loads: loading the plugin costs nothing until it is asked.
+
 Example
 -------
