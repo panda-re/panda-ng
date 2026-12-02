@@ -19,9 +19,9 @@ import json
 import os
 
 # The top of user space per architecture: the default range of DrcovCollector.
-USER_TOP = {"x86_64": 1 << 47, "aarch64": 1 << 48, "riscv64": 1 << 38, "i386": 0xc0000000,
+USER_TOP = {"x86_64": 1 << 47, "aarch64": 1 << 48, "riscv64": 1 << 56, "i386": 0xc0000000,
             "arm": 0xc0000000, "mips": 0x80000000, "mipsel": 0x80000000, "mips64": 1 << 40,
-            "mips64el": 1 << 40, "ppc": 0xc0000000, "ppc64": 1 << 46, "loongarch64": 1 << 47}
+            "mips64el": 1 << 40, "ppc": 0xc0000000, "ppc64": 1 << 52, "loongarch64": 1 << 47}
 
 
 class DrcovCollector:
