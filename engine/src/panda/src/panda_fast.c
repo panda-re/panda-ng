@@ -640,6 +640,7 @@ int panda_fast_restore(void) {
     }
     fast_stats.last_ram_us = t1 - t0;
     fast_stats.last_dev_us = g_get_monotonic_time() - t1;
+    panda_asid_after_restore();
 #ifdef TARGET_ARM
     CPUState *cs;
     /*

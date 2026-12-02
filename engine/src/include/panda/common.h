@@ -69,8 +69,15 @@ target_ulong panda_current_asid(CPUState *env);
 target_ulong panda_current_asid_field(CPUState *env);
 /* Called by panda_asid_reg_write (hooks.h) for each write to a register panda_current_asid reads */
 void panda_asid_note_write(CPUState *cpu, uint64_t old_val, uint64_t new_val);
+/* The identifier after a write of @val to such a register, where it isn't what panda_current_asid
+ * would read with @val in the register (mips): true, and *@id. */
+bool panda_asid_write_id(CPUState *cpu, uint64_t val, uint64_t *id);
+/* Called by panda_asid_reg_write when the write of @val goes ahead */
+void panda_asid_written(CPUState *cpu, uint64_t val);
 /* After a snapshot load: x86 decides again whether the guest uses KPTI */
 void panda_asid_after_loadvm(CPUState *cpu);
+/* After any load of the CPUs' state (panda_fast_restore too): mips's switched-to ASIDs */
+void panda_asid_after_restore(void);
 
 target_ulong panda_current_pc(CPUState *cpu);
 
