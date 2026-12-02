@@ -1519,6 +1519,50 @@ static void cov_proc_end(CovProc *r)
     }
 }
 
+#if defined(TARGET_MIPS)
+/*
+ * mips's identifier (EntryHi.ASID) changes under a running process: Linux gives the current mm a
+ * new ASID whenever it flushes the mm's TLB entries (drop_mmu_context: every fork, for the
+ * parent's copy-on-write), and at each ASID generation rollover. A process seen under another
+ * identifier without an exec is the same record, moved to its new address space.
+ */
+static CovProc *cov_proc_find(int32_t pid, uint64_t start)
+{
+    GHashTableIter it;
+    gpointer k;
+
+    if (!start) {
+        return NULL;    /* no start times: a pid alone is not a process */
+    }
+    g_hash_table_iter_init(&it, cov_live);
+    while (g_hash_table_iter_next(&it, &k, NULL)) {
+        CovProc *r = k;
+        if (r->pid == pid && r->start == start) {
+            return r;
+        }
+    }
+    return NULL;
+}
+
+/* Move @r (live) to @asid: what it ran under its old one is its own. Under the lock. */
+static void cov_proc_move(CovProc *r, uint64_t asid)
+{
+    GArray *all[2] = { r->blocks, r->edges };
+
+    if (g_hash_table_lookup(cov_owner, &r->asid) == r) {
+        cov_proc_flush(r);
+        g_hash_table_remove(cov_owner, &r->asid);
+    }
+    g_hash_table_remove(cov_live, r);
+    r->asid = asid;
+    for (int k = 0; k < 2; k++) {
+        for (guint j = 0; j < all[k]->len; j++) {
+            g_array_index(all[k], CovEntry, j).asid = asid;
+        }
+    }
+    g_hash_table_add(cov_live, r);
+}
+#endif
 
 static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid)
 {
@@ -1560,6 +1604,11 @@ static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid)
         probe.pid = pid;
         probe.start = start;
         r = g_hash_table_lookup(cov_live, &probe);
+#if defined(TARGET_MIPS)
+        if (!r && (r = cov_proc_find(pid, start))) {
+            cov_proc_move(r, asid);
+        }
+#endif
         if (!r) {
             r = g_new0(CovProc, 1);
             r->asid = asid;
@@ -1615,6 +1664,12 @@ void panda_proc_program_started(CPUState *cpu)
     if (r) {
         cov_proc_end(r);
     }
+#if defined(TARGET_MIPS)
+    /* the old program's record, under the old address space: not to be moved to the new one */
+    while ((r = cov_proc_find(pid, start))) {
+        cov_proc_end(r);
+    }
+#endif
     qemu_mutex_unlock(&cov_procs_lock);
     v->proc_pid = -1;       /* enter again at the program's first covered block */
 }
