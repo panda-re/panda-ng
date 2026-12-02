@@ -69,12 +69,8 @@ enum { PANDA_MODE_ANALYSIS = 1, PANDA_MODE_FUZZ = 2, PANDA_MODE_RR = 4, PANDA_MO
 void panda_require(const char *name);
 void panda_enable_precise_pc(void);
 bool panda_in_kernel_external(const CPUState *cpu);
+target_ulong panda_current_asid(CPUState *cpu);
 }
-''',
-"hw_proc_id/hw_proc_id_ext.h": r'''
-#pragma once
-target_ulong get_id(CPUState *cpu);
-bool init_hw_proc_id_api(void);
 ''',
 }
 
@@ -210,8 +206,7 @@ extern "C" void panda_require(const char *name) {}
 extern "C" void panda_enable_precise_pc(void) {}
 extern "C" bool panda_in_kernel_external(const CPUState *cpu) { return cpu->kernel; }
 static int get_ids;
-target_ulong get_id(CPUState *cpu) { get_ids++; return cpu->asid; }
-bool init_hw_proc_id_api(void) { return true; }
+extern "C" target_ulong panda_current_asid(CPUState *cpu) { get_ids++; return cpu->asid; }
 
 /* --- hook functions and a subscriber --------------------------------------------------------- */
 
@@ -372,7 +367,7 @@ int main(void)
     hit(&user, 0x400100, 2);
     CHECK(joined() == "a@4194560", "the hook ran");
     CHECK(got_tb == &tbs[2], "its block");
-    CHECK(get_ids == 0, "no asid filter, no get_id: %d", get_ids);
+    CHECK(get_ids == 0, "no asid filter, no asid read: %d", get_ids);
     a.enabled = false;                      /* the caller's copy: the plugin's is unaffected */
     hit(&user, 0x400100);
     CHECK(joined() == "a@4194560", "add_hook copied the struct");
@@ -429,7 +424,7 @@ int main(void)
     expect_cpu = &other;
     hit(&other, 0x500000);
     CHECK(joined() == "asid2000user@5242880 any@5242880 user@5242880", "user, asid 2000");
-    CHECK(get_ids == 3, "get_id once per hit: %d", get_ids);
+    CHECK(get_ids == 3, "asid read once per hit: %d", get_ids);
     expect_cpu = &user;
     CHECK(panda_sub_enable(sub, true), "loud");
 
