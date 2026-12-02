@@ -906,7 +906,9 @@ int panda_cov_blocks_enable(uint64_t lo, uint64_t hi, uint32_t flags)
     cov_blk.hi = hi;
     cov_blk.edges = flags & PANDA_COV_BLOCKS_EDGES;
     /* edges need the previous block at every block: they keep the callback per block */
-    qatomic_set(&cov_inline, !cov_blk.edges && g_strcmp0(g_getenv("PANDA_COV_INLINE"), "0"));
+    /* the ops are plain TCG (any host), but handle the buffer cursor as a 64-bit host pointer */
+    qatomic_set(&cov_inline, TCG_TARGET_REG_BITS == 64 && !cov_blk.edges &&
+                             g_strcmp0(g_getenv("PANDA_COV_INLINE"), "0"));
     cov_dedup_on = g_strcmp0(g_getenv("PANDA_COV_DEDUP"), "0") || cov_ring_direct();
     if (cov_inline && !cov_vmstate_on) {
         qemu_add_vm_change_state_handler(cov_vm_state, NULL);
