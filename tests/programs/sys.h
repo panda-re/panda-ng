@@ -284,7 +284,8 @@ __asm__(".text\n.globl clone_fn\nclone_fn:\n"
 __asm__(".text\n.globl _start\n_start:\n xor %ebp, %ebp\n mov %esp, %eax\n and $-16, %esp\n"
         " sub $12, %esp\n push %eax\n call _start_c\n hlt\n");
 
-#elif defined(__riscv) && __riscv_xlen == 64
+#elif (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch64)
+/* the generic system call numbers */
 #define NR_dup3 24
 #define NR_mkdirat 34
 #define NR_mount 40
@@ -313,6 +314,7 @@ __asm__(".text\n.globl _start\n_start:\n xor %ebp, %ebp\n mov %esp, %eax\n and $
 #define NR_wait4 260
 #define NR_clone3 435
 
+#if defined(__riscv)
 static inline long sc(long n, long a, long b, long c, long d, long e, long f)
 {
     register long a7 __asm__("a7") = n, a0 __asm__("a0") = a, a1 __asm__("a1") = b;
@@ -346,6 +348,43 @@ __asm__(".text\n.globl clone_fn\nclone_fn:\n"
 #define SIGRETURN_ASM " li a7, 139\n ecall\n ebreak\n"
 __asm__(".text\n.globl _start\n_start:\n li s0, 0\n mv a0, sp\n andi sp, sp, -16\n"
         " call _start_c\n1: j 1b\n");
+
+#else
+/* loongarch64: the number in $a7, the result in $a0; the kernel may clobber $t0-$t8 */
+static inline long sc(long n, long a, long b, long c, long d, long e, long f)
+{
+    register long a7 __asm__("$a7") = n, a0 __asm__("$a0") = a, a1 __asm__("$a1") = b;
+    register long a2 __asm__("$a2") = c, a3 __asm__("$a3") = d, a4 __asm__("$a4") = e;
+    register long a5 __asm__("$a5") = f;
+    __asm__ volatile("syscall 0" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5)
+                     : "memory", "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7", "$t8");
+    return a0;
+}
+
+/* penguin's loongarch hypercall instruction: cpucfg $r0, $r0 (the number in $a7) */
+static inline long hc(long op, long a, long b, long c)
+{
+    register long a7 __asm__("$a7") = MAGIC_AGENT, a0 __asm__("$a0") = MAGIC_AGENT;
+    register long a1 __asm__("$a1") = op, a2 __asm__("$a2") = a, a3 __asm__("$a3") = b;
+    register long a4 __asm__("$a4") = c;
+    __asm__ volatile(".4byte 0x00006c00" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3),
+                     "r"(a4) : "memory");
+    return a0;
+}
+
+static inline void hc_setup(void) {}
+
+/* loongarch clone: flags, stack, parent_tid, tls, child_tid; fn in $a5, which the call keeps */
+long clone_fn(unsigned long flags, void *stack, volatile int *ctid, void (*fn)(void));
+__asm__(".text\n.globl clone_fn\nclone_fn:\n"
+        " move $a5, $a3\n move $a4, $a2\n move $a2, $zero\n move $a3, $zero\n li.w $a7, 220\n"
+        " syscall 0\n bnez $a0, 1f\n jirl $ra, $a5, 0\n li.w $a0, 0\n li.w $a7, 93\n syscall 0\n"
+        "1: jirl $zero, $ra, 0\n");
+
+#define SIGRETURN_ASM " li.w $a7, 139\n syscall 0\n break 0\n"
+__asm__(".text\n.globl _start\n_start:\n move $fp, $zero\n move $a0, $sp\n"
+        " bstrins.d $sp, $zero, 3, 0\n bl _start_c\n1: b 1b\n");
+#endif
 
 #elif defined(__mips__)
 /* o32 (mips, mipsel) or n64 (mips64, mips64el): an error sets $a3, with the positive error
@@ -655,7 +694,7 @@ static inline unsigned long str_len(const char *s)
 #define KSIGSET 16
 struct ksigaction { unsigned int flags; void *handler; unsigned long mask[16 / sizeof(long)]; };
 #define KSIGACTION(h, f, r) { (f), (h), { 0 } }
-#elif defined(__riscv)
+#elif defined(__riscv) || defined(__loongarch64)
 #define KSA_RESTORER 0
 #define KSIGSET 8
 struct ksigaction { void *handler; unsigned long flags; unsigned long mask[8 / sizeof(long)]; };
