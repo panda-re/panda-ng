@@ -299,14 +299,22 @@ static inline void asid_reg_set(void *reg, unsigned size, uint64_t val)
 bool panda_asid_reg_write(CPUState *cpu, void *reg, unsigned size, uint64_t val) {
     uint64_t old = asid_reg_get(reg, size);
     panda_asid_note_write(cpu, old, val);
-    if (likely(panda_cbs[PANDA_CB_ASID_CHANGED] == NULL)) {
+    bool cbs = panda_cbs[PANDA_CB_ASID_CHANGED] != NULL;
+    bool cov = qatomic_read(&panda_cov_watch_asid);
+    if (likely(!cbs && !cov)) {
         return false;
     }
     uint64_t old_id = panda_current_asid(cpu);
     asid_reg_set(reg, size, val);
     uint64_t new_id = panda_current_asid(cpu);
     asid_reg_set(reg, size, old);
-    return old_id != new_id && panda_callbacks_asid_changed(cpu, old_id, new_id);
+    if (old_id == new_id) {
+        return false;
+    }
+    if (cov) {
+        panda_cov_asid_changing(cpu);   /* block coverage's buffer: the blocks so far are old_id's */
+    }
+    return cbs && panda_callbacks_asid_changed(cpu, old_id, new_id);
 }
 
 
