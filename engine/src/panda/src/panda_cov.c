@@ -44,6 +44,7 @@
 #include "exec/translator.h"
 #include "tcg/tcg.h"
 #include "hw/core/cpu.h"
+#include "cpu.h"
 #include "panda/proc-provider.h"
 #include "system/runstate.h"
 #include "panda/plugin.h"
@@ -216,6 +217,7 @@ typedef struct CovDir {
 } CovDir;
 
 typedef struct CovVcpu {
+    CPUState *cpu;              /* set at this vCPU's first covered block */
     QemuSpin lock;
     CovDir *dir;
     CovSpace *cur;              /* the address space of the last block (this vCPU's thread only) */
@@ -393,19 +395,41 @@ static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t asid)
     return s;
 }
 
-static CovVcpu *cov_vcpu(unsigned idx)
+static CovVcpu *G_NO_INLINE cov_vcpu_new(unsigned idx)
 {
-    CovVcpu *v = qatomic_rcu_read(&cov_vcpus[idx]);
+    CovVcpu *v;
 
-    if (unlikely(!v)) {
+    qemu_mutex_lock(&cov_vcpus_lock);
+    v = cov_vcpus[idx];
+    if (!v) {
         v = g_new0(CovVcpu, 1);
         qemu_spin_init(&v->lock);
         v->dir = cov_dir_new(64);
-        qemu_mutex_lock(&cov_vcpus_lock);
         qatomic_rcu_set(&cov_vcpus[idx], v);
-        qemu_mutex_unlock(&cov_vcpus_lock);
     }
+    qemu_mutex_unlock(&cov_vcpus_lock);
     return v;
+}
+
+static inline CovVcpu *cov_vcpu(unsigned idx)
+{
+    CovVcpu *v = qatomic_rcu_read(&cov_vcpus[idx]);
+
+    return likely(v) ? v : cov_vcpu_new(idx);
+}
+
+/* The address the current block runs at, read from env without QOM casts. */
+static inline uint64_t cov_pc(CPUState *cpu)
+{
+#if defined(TARGET_I386)
+    CPUX86State *env = cpu_env(cpu);
+    return env->eip + env->segs[R_CS].base;     /* as x86_cpu_get_pc */
+#elif defined(TARGET_ARM)
+    CPUARMState *env = cpu_env(cpu);
+    return is_a64(env) ? env->pc : env->regs[15];
+#else
+    return cpu->cc->get_pc(cpu);
+#endif
 }
 
 /* At translation (the bridge's tb_trans): instrument this block for block-list coverage? */
@@ -431,12 +455,17 @@ static void cov_proc_new_block(CPUState *cpu, uint64_t asid, uint64_t pc);
  * block's start the CPU state in env is the architectural one). */
 void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
 {
-    CPUState *cpu = current_cpu;
-    uint64_t pc = cpu->cc->get_pc(cpu);
-    uint64_t asid = panda_current_asid(cpu);
-    uint64_t size = (uintptr_t)udata;
     CovVcpu *v = cov_vcpu(cpu_index % PANDA_COV_MAX_CPUS);
+    CPUState *cpu;
+    uint64_t pc, asid, size = (uintptr_t)udata;
     CovSpace *s;
+
+    if (unlikely(!v->cpu)) {
+        v->cpu = current_cpu;   /* a thread-local: read once, not at every block */
+    }
+    cpu = likely(cpu_index < PANDA_COV_MAX_CPUS) ? v->cpu : current_cpu;
+    pc = cov_pc(cpu);
+    asid = panda_current_asid(cpu);
 
     if (unlikely(qatomic_read(&cov_procs_on))) {
         /* Another address space, or a task switch, shows at the first covered block after it:
