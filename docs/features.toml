@@ -382,8 +382,10 @@ page table, a second exec) start a new record. With a process filter, each vCPU 
 it runs a wanted process.
 """
 limits = "TCG only. Needs osi_isf. Blocks in mappings without a file (the vDSO, JIT code) count as unmapped. Edges are per vCPU."
-api = ["c:panda_cov_procs_start", "c:panda_cov_procs_write", "c:panda_cov_procs_reset", "c:panda_cov_procs_stop",
+api = ["py:DrcovCollector", "py:Panda.enable_block_coverage", "py:Panda.block_coverage",
+       "c:panda_cov_procs_start", "c:panda_cov_procs_write", "c:panda_cov_procs_reset", "c:panda_cov_procs_stop",
        "c:panda_cov_blocks_enable", "c:panda_cov_blocks_get", "c:panda_proc_provider_register"]
+docs = ["docs/guides/snapshots.md#per-process-block-coverage-drcov"]
 tests = ["tests/blockcov.py", "tests/blockcov_smp.py"]
 
 [[feature]]
