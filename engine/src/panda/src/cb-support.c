@@ -305,16 +305,23 @@ bool panda_asid_reg_write(CPUState *cpu, void *reg, unsigned size, uint64_t val)
     panda_asid_note_write(cpu, old, val);
     bool cbs = panda_cbs[PANDA_CB_ASID_CHANGED] != NULL;
     if (likely(!cbs && !cov)) {
+        panda_asid_written(cpu, val);
         return false;
     }
-    uint64_t old_id = panda_current_asid(cpu);
-    asid_reg_set(reg, size, val);
-    uint64_t new_id = panda_current_asid(cpu);
-    asid_reg_set(reg, size, old);
+    uint64_t old_id = panda_current_asid(cpu), new_id;
+    if (!panda_asid_write_id(cpu, val, &new_id)) {
+        asid_reg_set(reg, size, val);
+        new_id = panda_current_asid(cpu);
+        asid_reg_set(reg, size, old);
+    }
     if (cov && (old_id != new_id || noted_id != old_id)) {
         panda_cov_asid_changing(cpu);   /* block coverage's buffer: the blocks so far are old_id's */
     }
-    return old_id != new_id && cbs && panda_callbacks_asid_changed(cpu, old_id, new_id);
+    bool veto = old_id != new_id && cbs && panda_callbacks_asid_changed(cpu, old_id, new_id);
+    if (!veto) {
+        panda_asid_written(cpu, val);
+    }
+    return veto;
 }
 
 
