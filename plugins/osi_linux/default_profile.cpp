@@ -110,10 +110,9 @@ target_ptr_t default_get_current_task_struct(CPUState *cpu)
     return ts;
 
 #elif defined(TARGET_MIPS)
-    // __current_thread_info is stored in KERNEL r28
-    // userspace clobbers it but kernel restores (somewhow?)
-    // First field of struct is task - no offset needed
-    current_task_addr = get_id(cpu); // HWID returned by hw_proc_id is the cached r28 value
+    // The current thread_info (the kernel keeps it in r28 while in kernel mode), read from
+    // kernelsp[cpu], which holds in any mode. Its first field is the task: no offset needed.
+    current_task_addr = osi_linux_mips_thread_info(cpu);
     OG_printf("Got current task struct at " TARGET_FMT_lx "\n", current_task_addr);
 
     //because some kernel versions use both per_cpu variables AND access the task_struct
