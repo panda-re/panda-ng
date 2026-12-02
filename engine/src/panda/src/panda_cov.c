@@ -487,6 +487,8 @@ bool panda_cov_blocks_block(uint32_t *size)
  */
 #define COV_RING_N  (1u << 16)  /* buffer entries per vCPU (16 bytes each: 1 MiB) */
 #define COV_SEEN_N  (1u << 16)  /* dedup slots per vCPU (8 bytes each) */
+#define COV_ESEEN_BITS 20     /* edges: dedup slots per vCPU, by the key's hash (8 MiB, touched as used) */
+#define COV_ESEEN_N (1u << COV_ESEEN_BITS)
 #define COV_NOPREV  (~0ULL)     /* no previous block (an edge from it is never recorded) */
 
 typedef struct CovRing {
@@ -496,7 +498,7 @@ typedef struct CovRing {
     uint64_t tag;               /* the context's dedup tag */
     uint64_t *seen;             /* COV_SEEN_N keys (pc ^ tag) */
     uint64_t prev;              /* edges: the previous block's pc in this context (COV_NOPREV: none) */
-    uint64_t *eseen;            /* edges: COV_SEEN_N keys (rotl(prev, 17) ^ pc ^ tag), or NULL */
+    uint64_t *eseen;            /* edges: COV_ESEEN_N keys (rotl(prev, 17) ^ pc ^ tag), or NULL */
     /* the rest only in C */
     uint64_t wprev, wasid;      /* edges: prev and asid when the last recording context was left */
     CovSlot *base, *lim;
@@ -711,9 +713,16 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
  * change is pending). Records both as the callback path would (panda_cov_blocks_exec) and stores
  * the slots' keys for the context the block was recorded in. @arg: size | slot << 32.
  */
+/* The edge slot of an edge key: by its hash, not by block, so a block entered from many places,
+ * and the same block in other contexts, do not evict each other. As the generated code computes it. */
+static inline uint64_t cov_eslot(uint64_t ekey)
+{
+    return (ekey * 0x9e3779b97f4a7c15ULL) >> (64 - COV_ESEEN_BITS);
+}
+
 static void cov_ring_edge(CovRing *r, uint64_t pc, uint64_t arg)
 {
-    uint64_t size = (uint32_t)arg, slot = arg >> 32, tag, prev;
+    uint64_t size = (uint32_t)arg, slot = arg >> 32, tag, prev, ekey;
 
     qemu_mutex_lock(&r->lock);
     if (unlikely(cov_dbg)) {
@@ -749,7 +758,8 @@ static void cov_ring_edge(CovRing *r, uint64_t pc, uint64_t arg)
         r->prev = pc;
     }
     r->seen[slot] = pc ^ tag;
-    r->eseen[slot] = rol64(prev, 17) ^ pc ^ tag;
+    ekey = rol64(prev, 17) ^ pc ^ tag;
+    r->eseen[cov_eslot(ekey)] = ekey;
 out:
     qemu_mutex_unlock(&r->lock);
 }
@@ -855,10 +865,18 @@ void panda_cov_blocks_gen(void *opaque)
         tcg_gen_ld_i64(old, sp, 0);
         if (cov_blk.edges) {
             tcg_gen_brcond_i64(TCG_COND_NE, old, key, miss);
+            TCGv_i64 way = tcg_temp_new_i64();
+            TCGv_ptr wp = tcg_temp_new_ptr();
             tcg_gen_ld_i64(old, ring, offsetof(CovRing, prev));
             tcg_gen_rotli_i64(old, old, 17);
             tcg_gen_xor_i64(key, key, old);
-            cov_gen_slot(sp, ring, one, offsetof(CovRing, eseen), slot);
+            /* the slot: the top bits of the key's Fibonacci hash, as cov_eslot */
+            tcg_gen_muli_i64(way, key, 0x9e3779b97f4a7c15ULL);
+            tcg_gen_shri_i64(way, way, 64 - COV_ESEEN_BITS);
+            tcg_gen_shli_i64(way, way, 3);
+            tcg_gen_trunc_i64_ptr(wp, way);
+            cov_gen_slot(sp, ring, one, offsetof(CovRing, eseen), 0);
+            tcg_gen_add_ptr(sp, sp, wp);
             tcg_gen_ld_i64(old, sp, 0);
             tcg_gen_brcond_i64(TCG_COND_NE, old, key, miss);
             tcg_gen_st_i64(pc, ring, offsetof(CovRing, prev));
@@ -1108,7 +1126,7 @@ int panda_cov_blocks_enable(uint64_t lo, uint64_t hi, uint32_t flags)
             cov_ring_init(r, cpu);
             qemu_mutex_lock(&r->lock);
             if (cov_blk.edges && !r->eseen) {
-                r->eseen = g_new0(uint64_t, COV_SEEN_N);
+                r->eseen = g_new0(uint64_t, COV_ESEEN_N);
             }
             r->prev = r->wprev = COV_NOPREV;    /* as the callback path's prev_valid */
             qemu_mutex_unlock(&r->lock);
