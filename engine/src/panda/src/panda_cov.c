@@ -169,38 +169,56 @@ void panda_cov_restore(void)
  * translation, only those whose start is in [lo, hi), with one QEMU plugin callback each (no
  * register sync). The callback reads the address the block runs at (a CF_PCREL block is shared by
  * every virtual address that maps its code, and by every process that maps the same file) and the
- * address space (panda_current_asid), and looks the pair up in its vCPU's set: one hash and
- * usually one probe; a miss inserts. An optional single address space filter is one compare.
+ * address space (panda_current_asid), and looks the address up in its vCPU's set for that address
+ * space: one hash and usually one probe; a miss inserts. An optional single address space filter
+ * is one compare.
  *
  * A block is not uninstrumented after its first hit: the same TB runs for other processes (shared
  * libraries) and other addresses, so "seen" is per (asid, address), not per TB.
  *
- * Sets are per vCPU, written only by their vCPU without a lock on lookup. Inserts, growth and
- * panda_cov_blocks_clear take the set's spinlock; a grown or rebuilt array is freed after an RCU
- * grace period (vCPUs run blocks inside an RCU read section), so panda_cov_blocks_get and _clear
- * may be called from any thread while the guest runs. An entry is published by its last field
- * (a release store), so a reader never sees half an entry.
+ * Sets are per vCPU and per address space: each vCPU has a directory of address spaces, and each
+ * of those a table of blocks and one of edges, so taking or forgetting one address space's entries
+ * costs what that address space holds. The vCPU keeps the address space of its last block, so a
+ * block in the same address space finds its table without a directory lookup. Tables are written
+ * only by their vCPU, without a lock on lookup. Inserts, growth, new address spaces and
+ * panda_cov_blocks_clear take the vCPU's spinlock; a grown or replaced array is freed after an
+ * RCU grace period (vCPUs run blocks inside an RCU read section), so panda_cov_blocks_get and
+ * _clear may be called from any thread while the guest runs. An entry is published by its second
+ * word (a release store, never 0 in a used entry: a block's size, or an edge's inverted target),
+ * so a reader never sees half an entry. Address spaces are never removed from a directory; a
+ * cleared one points at a shared empty table.
  */
 
 typedef struct CovEntry {
     uint64_t asid, a, b;        /* blocks: a = pc, b = size; edges: a = from, b = to */
-    uint64_t used;              /* written last */
 } CovEntry;
+
+typedef struct CovSlot {
+    uint64_t a, b;              /* blocks: pc, size; edges: from, ~to. b == 0: empty */
+} CovSlot;
 
 typedef struct CovTab {
     struct rcu_head rcu;
     uint32_t cap;               /* power of two */
     uint32_t n;
-    CovEntry e[];
+    CovSlot e[];
 } CovTab;
 
-typedef struct CovSet {
-    CovTab *tab;
-    QemuSpin lock;
-} CovSet;
+typedef struct CovSpace {
+    uint64_t asid;
+    CovTab *blocks, *edges;
+} CovSpace;
+
+typedef struct CovDir {
+    struct rcu_head rcu;
+    uint32_t cap, n;            /* cap: power of two */
+    CovSpace *s[];              /* by asid, open addressing; never removed */
+} CovDir;
 
 typedef struct CovVcpu {
-    CovSet blocks, edges;
+    QemuSpin lock;
+    CovDir *dir;
+    CovSpace *cur;              /* the address space of the last block (this vCPU's thread only) */
     uint64_t prev_pc, prev_asid;
     bool prev_valid;
     uint64_t inserts;
@@ -221,85 +239,158 @@ static CovBlocksCfg cov_blk;
 static CovVcpu *cov_vcpus[PANDA_COV_MAX_CPUS];
 static QemuMutex cov_vcpus_lock;
 static bool cov_vcpus_lock_init;
+/* every empty set's table until its first insert (one slot, never written, never freed) */
+static struct {
+    CovTab t;
+    CovSlot e[1];
+} cov_empty = { .t.cap = 1 };
+#define COV_EMPTY (&cov_empty.t)
 
 static inline uint32_t cov_key_hash(uint64_t asid, uint64_t a, uint64_t b)
 {
     return cov_hash(asid * 0x9e3779b97f4a7c15ULL ^ a ^ (b * 0xc2b2ae3d27d4eb4fULL));
 }
 
+/* Within one address space: the address alone spreads well (a size or edge target rarely
+ * differs for the same address). Fibonacci hashing, the high half. */
+static inline uint32_t cov_slot_hash(uint64_t a)
+{
+    return (uint32_t)((a * 0x9e3779b97f4a7c15ULL) >> 32);
+}
+
 static CovTab *cov_tab_new(uint32_t cap)
 {
-    CovTab *t = g_malloc0(sizeof(CovTab) + (size_t)cap * sizeof(CovEntry));
+    CovTab *t = g_malloc0(sizeof(CovTab) + (size_t)cap * sizeof(CovSlot));
     t->cap = cap;
     return t;
 }
 
-static void cov_set_init(CovSet *s)
+static void cov_tab_free(CovTab *t)
 {
-    qemu_spin_init(&s->lock);
-    s->tab = cov_tab_new(1024);
+    if (t != COV_EMPTY) {
+        g_free_rcu(t, rcu);
+    }
 }
 
-/* Lookup on the owner's thread, no lock: only the owner adds entries (clear rebuilds a new array
- * and swaps it in under the lock, read here through RCU). */
-static inline bool cov_tab_has(CovTab *t, uint64_t asid, uint64_t a, uint64_t b, uint32_t h)
+/* Lookup on the owner's thread, no lock: only the owner adds entries (clear swaps in another
+ * array under the lock, read here through RCU). */
+static inline bool cov_tab_has(CovTab *t, uint64_t a, uint64_t b)
 {
     uint32_t mask = t->cap - 1;
 
-    for (uint32_t i = h & mask;; i = (i + 1) & mask) {
-        CovEntry *e = &t->e[i];
-        if (!qatomic_load_acquire(&e->used)) {
+    for (uint32_t i = cov_slot_hash(a) & mask;; i = (i + 1) & mask) {
+        CovSlot *e = &t->e[i];
+        uint64_t eb = qatomic_load_acquire(&e->b);
+        if (!eb) {
             return false;
         }
-        if (e->a == a && e->asid == asid && e->b == b) {
+        if (e->a == a && eb == b) {
             return true;
         }
     }
 }
 
-static void cov_tab_put(CovTab *t, uint64_t asid, uint64_t a, uint64_t b)
+static void cov_tab_put(CovTab *t, uint64_t a, uint64_t b)
 {
     uint32_t mask = t->cap - 1;
 
-    for (uint32_t i = cov_key_hash(asid, a, b) & mask;; i = (i + 1) & mask) {
-        CovEntry *e = &t->e[i];
-        if (!e->used) {
-            e->asid = asid;
+    for (uint32_t i = cov_slot_hash(a) & mask;; i = (i + 1) & mask) {
+        CovSlot *e = &t->e[i];
+        if (!e->b) {
             e->a = a;
-            e->b = b;
-            qatomic_store_release(&e->used, 1);
+            qatomic_store_release(&e->b, b);
             t->n++;
             return;
         }
-        if (e->a == a && e->asid == asid && e->b == b) {
+        if (e->a == a && e->b == b) {
             return;
         }
     }
 }
 
-/* The slow path: a first hit (for this vCPU). */
-static void G_NO_INLINE cov_set_add(CovSet *s, uint64_t asid, uint64_t a, uint64_t b)
+/* The slow path: a first hit (for this vCPU and address space). Under the vCPU's lock. */
+static void G_NO_INLINE cov_set_add(CovVcpu *v, CovTab **tp, uint64_t a, uint64_t b)
 {
-    CovTab *t, *old = NULL;
+    CovTab *t;
 
-    qemu_spin_lock(&s->lock);
-    t = s->tab;
+    qemu_spin_lock(&v->lock);
+    t = *tp;
     if ((t->n + 1) * 2 > t->cap) {
-        CovTab *nt = cov_tab_new(t->cap * 2);
+        CovTab *nt = cov_tab_new(MAX(t->cap * 2, 64));
         for (uint32_t i = 0; i < t->cap; i++) {
-            if (t->e[i].used) {
-                cov_tab_put(nt, t->e[i].asid, t->e[i].a, t->e[i].b);
+            if (t->e[i].b) {
+                cov_tab_put(nt, t->e[i].a, t->e[i].b);
             }
         }
-        old = t;
-        t = nt;
+        cov_tab_put(nt, a, b);
+        qatomic_rcu_set(tp, nt);
+        cov_tab_free(t);
+    } else {
+        cov_tab_put(t, a, b);
     }
-    cov_tab_put(t, asid, a, b);
-    if (old) {
-        qatomic_rcu_set(&s->tab, t);
-        g_free_rcu(old, rcu);
+    qemu_spin_unlock(&v->lock);
+}
+
+static CovSpace *cov_dir_find(CovDir *d, uint64_t asid)
+{
+    uint32_t mask = d->cap - 1;
+
+    for (uint32_t i = cov_slot_hash(asid) & mask;; i = (i + 1) & mask) {
+        CovSpace *s = qatomic_rcu_read(&d->s[i]);
+        if (!s || s->asid == asid) {
+            return s;
+        }
     }
-    qemu_spin_unlock(&s->lock);
+}
+
+static void cov_dir_put(CovDir *d, CovSpace *s)
+{
+    uint32_t mask = d->cap - 1;
+    uint32_t i = cov_slot_hash(s->asid) & mask;
+
+    while (d->s[i]) {
+        i = (i + 1) & mask;
+    }
+    qatomic_rcu_set(&d->s[i], s);
+    d->n++;
+}
+
+static CovDir *cov_dir_new(uint32_t cap)
+{
+    CovDir *d = g_malloc0(sizeof(CovDir) + (size_t)cap * sizeof(CovSpace *));
+    d->cap = cap;
+    return d;
+}
+
+/* @asid's sets on @v, made if new (on @v's thread). */
+static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t asid)
+{
+    CovDir *d = qatomic_rcu_read(&v->dir);
+    CovSpace *s = cov_dir_find(d, asid);
+
+    if (s) {
+        return s;
+    }
+    s = g_new(CovSpace, 1);
+    s->asid = asid;
+    s->blocks = s->edges = COV_EMPTY;
+    qemu_spin_lock(&v->lock);
+    d = v->dir;
+    if ((d->n + 1) * 2 > d->cap) {
+        CovDir *nd = cov_dir_new(d->cap * 2);
+        for (uint32_t i = 0; i < d->cap; i++) {
+            if (d->s[i]) {
+                cov_dir_put(nd, d->s[i]);
+            }
+        }
+        cov_dir_put(nd, s);
+        qatomic_rcu_set(&v->dir, nd);
+        g_free_rcu(d, rcu);
+    } else {
+        cov_dir_put(d, s);
+    }
+    qemu_spin_unlock(&v->lock);
+    return s;
 }
 
 static CovVcpu *cov_vcpu(unsigned idx)
@@ -308,8 +399,8 @@ static CovVcpu *cov_vcpu(unsigned idx)
 
     if (unlikely(!v)) {
         v = g_new0(CovVcpu, 1);
-        cov_set_init(&v->blocks);
-        cov_set_init(&v->edges);
+        qemu_spin_init(&v->lock);
+        v->dir = cov_dir_new(64);
         qemu_mutex_lock(&cov_vcpus_lock);
         qatomic_rcu_set(&cov_vcpus[idx], v);
         qemu_mutex_unlock(&cov_vcpus_lock);
@@ -343,14 +434,13 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
     CPUState *cpu = current_cpu;
     uint64_t pc = cpu->cc->get_pc(cpu);
     uint64_t asid = panda_current_asid(cpu);
-    unsigned idx = cpu_index % PANDA_COV_MAX_CPUS;
-    CovVcpu *v;
-    CovTab *t;
+    uint64_t size = (uintptr_t)udata;
+    CovVcpu *v = cov_vcpu(cpu_index % PANDA_COV_MAX_CPUS);
+    CovSpace *s;
 
     if (unlikely(qatomic_read(&cov_procs_on))) {
         /* Another address space, or a task switch, shows at the first covered block after it:
          * the provider's current process is the one running it by then. */
-        v = cov_vcpu(idx);
         if (asid != v->proc_asid || v->proc_epoch != v->switch_epoch || v->proc_pid < 0 ||
             v->proc_gen != qatomic_read(&cov_procs_gen)) {
             cov_proc_enter(cpu, v, asid);
@@ -365,22 +455,22 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
     if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
         return;     /* a shared (CF_PCREL) block, running at an address outside the range */
     }
-    v = cov_vcpu(idx);
-    t = qatomic_rcu_read(&v->blocks.tab);
-    if (!cov_tab_has(t, asid, pc, (uintptr_t)udata, cov_key_hash(asid, pc, (uintptr_t)udata))) {
-        cov_set_add(&v->blocks, asid, pc, (uintptr_t)udata);
+    s = v->cur;
+    if (unlikely(!s || s->asid != asid)) {
+        s = v->cur = cov_space(v, asid);
+    }
+    if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
+        cov_set_add(v, &s->blocks, pc, size);
         v->inserts++;
         if (unlikely(cov_procs_on)) {
             cov_proc_new_block(cpu, asid, pc);
         }
     }
     if (cov_blk.edges) {
-        if (v->prev_valid && v->prev_asid == asid) {
-            t = qatomic_rcu_read(&v->edges.tab);
-            if (!cov_tab_has(t, asid, v->prev_pc, pc, cov_key_hash(asid, v->prev_pc, pc))) {
-                cov_set_add(&v->edges, asid, v->prev_pc, pc);
-                v->inserts++;
-            }
+        if (v->prev_valid && v->prev_asid == asid &&
+            !cov_tab_has(qatomic_rcu_read(&s->edges), v->prev_pc, ~pc)) {
+            cov_set_add(v, &s->edges, v->prev_pc, ~pc);
+            v->inserts++;
         }
         v->prev_pc = pc;
         v->prev_asid = asid;
@@ -456,6 +546,23 @@ static int cov_entry_cmp(const void *x, const void *y)
     return 0;
 }
 
+static void cov_space_append(GArray *all, CovSpace *s, bool edges)
+{
+    CovTab *t = qatomic_rcu_read(edges ? &s->edges : &s->blocks);
+
+    for (uint32_t j = 0; j < t->cap; j++) {
+        CovEntry e;
+        uint64_t b = qatomic_load_acquire(&t->e[j].b);
+        if (!b) {
+            continue;
+        }
+        e.asid = s->asid;
+        e.a = t->e[j].a;
+        e.b = edges ? ~b : b;
+        g_array_append_val(all, e);
+    }
+}
+
 /* Every vCPU's entries (of @asid if @one), sorted, without duplicates. */
 static CovEntry *cov_collect(bool edges, bool one, uint64_t asid, size_t *count)
 {
@@ -465,19 +572,22 @@ static CovEntry *cov_collect(bool edges, bool one, uint64_t asid, size_t *count)
     RCU_READ_LOCK_GUARD();
     for (unsigned i = 0; i < PANDA_COV_MAX_CPUS; i++) {
         CovVcpu *v = qatomic_rcu_read(&cov_vcpus[i]);
-        CovTab *t;
+        CovDir *d;
         if (!v) {
             continue;
         }
-        t = qatomic_rcu_read(edges ? &v->edges.tab : &v->blocks.tab);
-        for (uint32_t j = 0; j < t->cap; j++) {
-            CovEntry e;
-            if (!qatomic_load_acquire(&t->e[j].used)) {
-                continue;
+        d = qatomic_rcu_read(&v->dir);
+        if (one) {
+            CovSpace *s = cov_dir_find(d, asid);
+            if (s) {
+                cov_space_append(all, s, edges);
             }
-            e = t->e[j];
-            if (!one || e.asid == asid) {
-                g_array_append_val(all, e);
+            continue;
+        }
+        for (uint32_t j = 0; j < d->cap; j++) {
+            CovSpace *s = qatomic_rcu_read(&d->s[j]);
+            if (s) {
+                cov_space_append(all, s, edges);
             }
         }
     }
@@ -523,35 +633,42 @@ size_t panda_cov_edges_get(PandaCovEdge *out, size_t max, bool one_asid, uint64_
     return n;
 }
 
-static void cov_set_clear(CovSet *s, bool one, uint64_t asid)
+static void cov_space_clear(CovSpace *s)
 {
-    CovTab *t, *nt;
+    CovTab *b = s->blocks, *e = s->edges;
 
-    qemu_spin_lock(&s->lock);
-    t = s->tab;
-    nt = cov_tab_new(one ? t->cap : 1024);
-    if (one) {
-        for (uint32_t i = 0; i < t->cap; i++) {
-            if (t->e[i].used && t->e[i].asid != asid) {
-                cov_tab_put(nt, t->e[i].asid, t->e[i].a, t->e[i].b);
-            }
-        }
-    }
-    qatomic_rcu_set(&s->tab, nt);
-    g_free_rcu(t, rcu);
-    qemu_spin_unlock(&s->lock);
+    qatomic_rcu_set(&s->blocks, COV_EMPTY);
+    qatomic_rcu_set(&s->edges, COV_EMPTY);
+    cov_tab_free(b);
+    cov_tab_free(e);
 }
 
 /* Forget the blocks and edges of @asid (one_asid) or of all. A block its vCPU is looking up at
  * this moment may be missed once. */
 void panda_cov_blocks_clear(bool one_asid, uint64_t asid)
 {
+    RCU_READ_LOCK_GUARD();
     for (unsigned i = 0; i < PANDA_COV_MAX_CPUS; i++) {
         CovVcpu *v = qatomic_rcu_read(&cov_vcpus[i]);
-        if (v) {
-            cov_set_clear(&v->blocks, one_asid, asid);
-            cov_set_clear(&v->edges, one_asid, asid);
+        CovDir *d;
+        if (!v) {
+            continue;
         }
+        qemu_spin_lock(&v->lock);
+        d = v->dir;
+        if (one_asid) {
+            CovSpace *s = cov_dir_find(d, asid);
+            if (s) {
+                cov_space_clear(s);
+            }
+        } else {
+            for (uint32_t j = 0; j < d->cap; j++) {
+                if (d->s[j]) {
+                    cov_space_clear(d->s[j]);
+                }
+            }
+        }
+        qemu_spin_unlock(&v->lock);
     }
 }
 
@@ -654,21 +771,45 @@ static void cov_proc_free(gpointer p)
     g_free(r);
 }
 
-/* The block list's entries of @r's address space are @r's: move them into @r. Under the lock. */
+/* The block list's entries of @r's address space are @r's: move them into @r (or drop them if
+ * @r is not wanted). Each vCPU's sets of that address space are swapped out under its lock, so a
+ * block a vCPU inserts meanwhile is either moved or stays. Under cov_procs_lock. */
 static void cov_proc_flush(CovProc *r)
 {
-    if (r->wanted) {
-        size_t n;
-        CovEntry *e = cov_collect(false, true, r->asid, &n);
-        g_array_append_vals(r->blocks, e, n);
-        g_free(e);
-        if (cov_blk.edges) {
-            e = cov_collect(true, true, r->asid, &n);
-            g_array_append_vals(r->edges, e, n);
-            g_free(e);
+    GArray *all[2] = { r->blocks, r->edges };
+
+    RCU_READ_LOCK_GUARD();
+    for (unsigned i = 0; i < PANDA_COV_MAX_CPUS; i++) {
+        CovVcpu *v = qatomic_rcu_read(&cov_vcpus[i]);
+        CovTab *t[2];
+        CovSpace *s;
+        if (!v) {
+            continue;
+        }
+        qemu_spin_lock(&v->lock);
+        s = cov_dir_find(v->dir, r->asid);
+        if (!s) {
+            qemu_spin_unlock(&v->lock);
+            continue;
+        }
+        t[0] = s->blocks;
+        t[1] = s->edges;
+        qatomic_rcu_set(&s->blocks, COV_EMPTY);
+        qatomic_rcu_set(&s->edges, COV_EMPTY);
+        qemu_spin_unlock(&v->lock);
+        for (int k = 0; k < 2; k++) {
+            if (r->wanted) {
+                for (uint32_t j = 0; j < t[k]->cap; j++) {
+                    uint64_t b = t[k]->e[j].b;
+                    if (b) {
+                        CovEntry e = { r->asid, t[k]->e[j].a, k ? ~b : b };
+                        g_array_append_val(all[k], e);
+                    }
+                }
+            }
+            cov_tab_free(t[k]);
         }
     }
-    panda_cov_blocks_clear(true, r->asid);
 }
 
 /* @r ended (its program was replaced, or the records are being written). Under the lock. */
