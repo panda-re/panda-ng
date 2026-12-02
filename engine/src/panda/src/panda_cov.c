@@ -450,6 +450,22 @@ static inline uint64_t cov_pc(CPUState *cpu)
 #endif
 }
 
+/*
+ * Whether @cpu runs firmware below the guest OS, whose fetches are not translated by the OS's
+ * page tables: riscv M-mode (OpenSBI, entered by the kernel's SBI calls). Its addresses are
+ * physical, not addresses in the address space the vCPU is in, and they would land in the user
+ * range (OpenSBI is at 0x80000000) and in whichever process made the call. SBI calls are frequent
+ * with several vCPUs (IPIs, remote fences). The block's mode is the vCPU's at translation.
+ */
+static inline bool cov_firmware_mode(CPUState *cpu)
+{
+#if defined(TARGET_RISCV)
+    return ((CPURISCVState *)cpu_env(cpu))->priv == PRV_M;
+#else
+    return false;
+#endif
+}
+
 /* At translation (the bridge's tb_trans): instrument this block for block-list coverage? */
 bool panda_cov_blocks_block(uint32_t *size)
 {
@@ -457,6 +473,9 @@ bool panda_cov_blocks_block(uint32_t *size)
     uint64_t pc = db->pc_first;
 
     if (!cov_blk.on || (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi))) {
+        return false;
+    }
+    if (cov_firmware_mode(current_cpu)) {
         return false;
     }
     *size = (uint32_t)(db->pc_next - db->pc_first);
@@ -1499,6 +1518,7 @@ static void cov_proc_end(CovProc *r)
         cov_proc_free(r);
     }
 }
+
 
 static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid)
 {
