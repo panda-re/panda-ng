@@ -259,6 +259,7 @@ SPDX-License-Identifier = "GPL-2.0-or-later"
 [[annotations]]
 path = [
   "plugins/cppskeleton/**",
+  "plugins/common/**",
   "plugins/cskeleton/**",
   "plugins/hooks/**",
   "plugins/hw_proc_id/**",
