@@ -48462,6 +48462,92 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn panda_cov_clear();
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaCovBlock {
+    pub asid: u64,
+    pub pc: u64,
+    pub size: u32,
+    pub reserved: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaCovBlock"][::std::mem::size_of::<PandaCovBlock>() - 24usize];
+    ["Alignment of PandaCovBlock"][::std::mem::align_of::<PandaCovBlock>() - 8usize];
+    ["Offset of field: PandaCovBlock::asid"][::std::mem::offset_of!(PandaCovBlock, asid) - 0usize];
+    ["Offset of field: PandaCovBlock::pc"][::std::mem::offset_of!(PandaCovBlock, pc) - 8usize];
+    ["Offset of field: PandaCovBlock::size"][::std::mem::offset_of!(PandaCovBlock, size) - 16usize];
+    ["Offset of field: PandaCovBlock::reserved"]
+        [::std::mem::offset_of!(PandaCovBlock, reserved) - 20usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaCovEdge {
+    pub asid: u64,
+    pub from: u64,
+    pub to: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaCovEdge"][::std::mem::size_of::<PandaCovEdge>() - 24usize];
+    ["Alignment of PandaCovEdge"][::std::mem::align_of::<PandaCovEdge>() - 8usize];
+    ["Offset of field: PandaCovEdge::asid"][::std::mem::offset_of!(PandaCovEdge, asid) - 0usize];
+    ["Offset of field: PandaCovEdge::from"][::std::mem::offset_of!(PandaCovEdge, from) - 8usize];
+    ["Offset of field: PandaCovEdge::to"][::std::mem::offset_of!(PandaCovEdge, to) - 16usize];
+};
+pub const PANDA_COV_BLOCKS_EDGES: _bindgen_ty_625 = 1;
+pub type _bindgen_ty_625 = ::std::os::raw::c_uint;
+unsafe extern "C" {
+    pub fn panda_cov_blocks_enable(lo: u64, hi: u64, flags: u32) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_disable();
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_on() -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_filter_asid(on: bool, asid: u64);
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_get(
+        out: *mut PandaCovBlock,
+        max: usize,
+        one_asid: bool,
+        asid: u64,
+    ) -> usize;
+}
+unsafe extern "C" {
+    pub fn panda_cov_edges_get(
+        out: *mut PandaCovEdge,
+        max: usize,
+        one_asid: bool,
+        asid: u64,
+    ) -> usize;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_clear(one_asid: bool, asid: u64);
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_inserts() -> u64;
+}
+unsafe extern "C" {
+    pub fn panda_cov_procs_start(
+        lo: u64,
+        hi: u64,
+        flags: u32,
+        names: *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_cov_procs_reset();
+}
+unsafe extern "C" {
+    pub fn panda_cov_procs_write(outdir: *const ::std::os::raw::c_char) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_cov_procs_stop();
+}
 unsafe extern "C" {
     pub fn panda_cov_snap();
 }
@@ -48766,6 +48852,18 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn panda_cov_block(cur: *mut u32) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_block(size: *mut u32) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_exec(
+        cpu_index: ::std::os::raw::c_uint,
+        udata: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_active() -> bool;
 }
 pub type __builtin_va_list = [__va_list_tag; 1usize];
 #[repr(C)]
