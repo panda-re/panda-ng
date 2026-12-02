@@ -26,6 +26,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("outdir")
 ap.add_argument("--runs", type=int, default=20)
+ap.add_argument("--edges", action="store_true", help="record edges too, and check fastcov's loop edges")
 opt = ap.parse_args()
 
 m = Machine(opt.image, smp=2)
@@ -37,7 +38,9 @@ agent = Agent(panda)
 arch = panda.arch_name
 panda.load_plugin("osi", {"disable-autoload": "true"})
 panda.load_plugin("osi_isf", {"isf": isf})
-cov = DrcovCollector(panda, process="fastcov")
+cov = DrcovCollector(panda, process="fastcov", edges=opt.edges)
+# fastcov's loop: its two blocks run each other (as tests/blockcov.py's FASTCOV)
+EDGES = {"x86_64": {(0x16d, 0x179), (0x179, 0x16d)}, "aarch64": {(0xec, 0xfc), (0xfc, 0xec)}}
 
 
 @panda.hypercall(testlib.MAGIC)
@@ -76,4 +79,13 @@ for p in procs:
     if offs != EXACT[arch] or p["unmapped"]:
         bad.append((p["pid"], list(map(hex, offs)), p["unmapped"]))
 checks.check("every run: exactly fastcov's blocks", not bad, bad[:5])
+if opt.edges:
+    noedge = []
+    for p in procs:
+        with open(os.path.join(opt.outdir, p["file"].replace(".drcov", ".edges.csv"))) as f:
+            got = {(int(r[1], 16), int(r[3], 16)) for r in (ln.strip().split(",") for ln in f.readlines()[1:])
+                   if r[0] == r[2] == "fastcov"}
+        if not EDGES[arch] <= got:
+            noedge.append((p["pid"], sorted(map(hex, sum(map(list, got), [])))))
+    checks.check("every run: fastcov's loop edges", not noedge, noedge[:5])
 sys.exit(checks.report())
