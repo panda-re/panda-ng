@@ -89,7 +89,8 @@ static bool tb_trans_registered;
 
 static bool panda_bridge_needs_tb_trans(void){
     return panda_bridge_wants() || panda_memcb_rw(false) || panda_memcb_rw(true)
-           || panda_has_callback_registered(PANDA_CB_BLOCK_TRANSLATE) || panda_cov.on;
+           || panda_has_callback_registered(PANDA_CB_BLOCK_TRANSLATE) || panda_cov.on
+           || panda_cov_blocks_active();
 }
 
 /* Register the bridge's translation callback the first time something needs it; never
