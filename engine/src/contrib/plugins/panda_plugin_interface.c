@@ -187,8 +187,12 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
     // where a Python filter learns a new process's name) can change the filter for this block.
     uint32_t cov_size;
     if (panda_cov_blocks_block(&cov_size)) {
-        qemu_plugin_register_vcpu_tb_exec_cb(tb, panda_cov_blocks_exec, QEMU_PLUGIN_CB_NO_REGS,
-                                             (void *) (uintptr_t) cov_size);
+        if (panda_cov_blocks_inline()) {
+            qemu_plugin_register_vcpu_tb_exec_gen(tb, panda_cov_blocks_gen, (void *) (uintptr_t) cov_size);
+        } else {
+            qemu_plugin_register_vcpu_tb_exec_cb(tb, panda_cov_blocks_exec, QEMU_PLUGIN_CB_NO_REGS,
+                                                 (void *) (uintptr_t) cov_size);
+        }
     }
     if (wants & PANDA_BRIDGE_END) {
         qemu_plugin_register_vcpu_tb_end_gated_cb(tb, block_end_cb, QEMU_PLUGIN_CB_RW_REGS,
