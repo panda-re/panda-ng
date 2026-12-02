@@ -275,7 +275,7 @@ static uint64_t cov_tag_new(void)
     return (qatomic_fetch_inc(&cov_tag_ctr) * 2 + 1) * 0x9e3779b97f4a7c15ULL;
 }
 
-static void cov_rings_force(const CovSpace *only);
+static void cov_rings_force(const CovSpace *only, int why);
 
 static CovTab *cov_tab_new(uint32_t cap)
 {
@@ -487,6 +487,7 @@ bool panda_cov_blocks_block(uint32_t *size)
  */
 #define COV_RING_N  (1u << 16)  /* buffer entries per vCPU (16 bytes each: 1 MiB) */
 #define COV_SEEN_N  (1u << 16)  /* dedup slots per vCPU (8 bytes each) */
+#define COV_NOPREV  (~0ULL)     /* no previous block (an edge from it is never recorded) */
 
 typedef struct CovRing {
     /* read and written by the generated code: */
@@ -494,7 +495,10 @@ typedef struct CovRing {
     uint64_t end;               /* CovSlot *: where the slow path is taken (base: a resync) */
     uint64_t tag;               /* the context's dedup tag */
     uint64_t *seen;             /* COV_SEEN_N keys (pc ^ tag) */
+    uint64_t prev;              /* edges: the previous block's pc in this context (COV_NOPREV: none) */
+    uint64_t *eseen;            /* edges: COV_SEEN_N keys (rotl(prev, 17) ^ pc ^ tag), or NULL */
     /* the rest only in C */
+    uint64_t wprev, wasid;      /* edges: prev and asid when the last recording context was left */
     CovSlot *base, *lim;
     int resync;                 /* resolve the context again at the next block */
     bool init, record;          /* record: the context's blocks are wanted */
@@ -504,12 +508,25 @@ typedef struct CovRing {
     CovVcpu *v;
     CPUState *cpu;
     uint64_t stale;             /* full-buffer drains whose asid was not the context's */
+    uint64_t execs;             /* PANDA_COV_DEBUG: covered blocks run (counted by the ops) */
     QemuMutex lock;             /* draining and resolving */
 } QEMU_ALIGNED(256) CovRing;
 
 QEMU_BUILD_BUG_ON(sizeof(CovRing) != 256);
 
 static CovRing cov_rings[PANDA_COV_MAX_CPUS];
+
+/* PANDA_COV_DEBUG counters, per vCPU (written on its thread, or with it stopped) */
+enum { COV_F_ASID, COV_F_TASK, COV_F_PROG, COV_F_VM, COV_F_OWNER, COV_F_OTHER, COV_F_N };
+typedef struct CovStats {
+    uint64_t slow;              /* helper calls */
+    uint64_t drains;            /* non-empty drains */
+    uint64_t misses;            /* dedup misses: entries appended (and drained) */
+    uint64_t dups;              /* misses whose block the context's set already had */
+    uint64_t force[COV_F_N];    /* context resolves forced, by cause */
+} CovStats;
+static CovStats cov_stats[PANDA_COV_MAX_CPUS];
+static bool cov_dbg;
 static bool cov_inline;         /* translated blocks use the rings (set at enable) */
 static bool cov_dedup_on;
 /*
@@ -533,8 +550,11 @@ static uint64_t cov_procs_gen;
 static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid);
 
 /* Make @r resolve its context at its next block. Any thread. */
-static void cov_ring_force(CovRing *r)
+static void cov_ring_force(CovRing *r, int why)
 {
+    if (unlikely(cov_dbg)) {
+        qatomic_inc(&cov_stats[r - cov_rings].force[why]);
+    }
     qatomic_set(&r->resync, 1);
     qatomic_set(&r->tag, cov_tag_new());
     smp_mb();
@@ -542,7 +562,7 @@ static void cov_ring_force(CovRing *r)
 }
 
 /* Force every ring (whose context is @only, if set; not the caller's own then). */
-static void cov_rings_force(const CovSpace *only)
+static void cov_rings_force(const CovSpace *only, int why)
 {
     for (unsigned i = 0; i < PANDA_COV_MAX_CPUS; i++) {
         CovRing *r = &cov_rings[i];
@@ -552,7 +572,7 @@ static void cov_rings_force(const CovSpace *only)
         if (only && (qatomic_read(&r->space) != only || r->cpu == current_cpu)) {
             continue;
         }
-        cov_ring_force(r);
+        cov_ring_force(r, why);
     }
 }
 
@@ -563,6 +583,11 @@ static void cov_ring_drain(CovRing *r)
 
     if (e == end) {
         return;
+    }
+    if (unlikely(cov_dbg)) {
+        CovStats *st = &cov_stats[r - cov_rings];
+        st->drains++;
+        st->misses += end - e;
     }
     if (r->record && r->space) {
         CovSpace *s = r->space;
@@ -580,6 +605,8 @@ static void cov_ring_drain(CovRing *r)
                 if (unlikely(procs)) {
                     cov_proc_new_block(r->cpu, r->asid, pc);
                 }
+            } else if (unlikely(cov_dbg)) {
+                cov_stats[r - cov_rings].dups++;
             }
         }
     }
@@ -594,6 +621,10 @@ static void cov_ring_resolve(CovRing *r)
     uint64_t asid = panda_current_asid(cpu);
     bool rec = qatomic_read(&cov_blk.on);
 
+    if (r->record) {
+        r->wprev = r->prev;     /* the context being left recorded: its last block */
+        r->wasid = r->asid;
+    }
     if (qatomic_read(&cov_procs_on)) {
         if (asid != v->proc_asid || v->proc_epoch != v->switch_epoch || v->proc_pid < 0 ||
             v->proc_gen != qatomic_read(&cov_procs_gen)) {
@@ -611,6 +642,8 @@ static void cov_ring_resolve(CovRing *r)
     r->direct = cov_ring_direct();
     qatomic_set(&r->space, v->cur);
     r->record = rec;
+    /* an edge crosses a context change only within one address space, as on the callback path */
+    r->prev = rec && asid == r->wasid ? r->wprev : COV_NOPREV;
     /* an unwanted context has its own tag: its blocks are appended once, then dropped */
     qatomic_set(&r->tag, qatomic_read(&v->cur->tag) ^ (rec ? 0 : 2));
 }
@@ -636,6 +669,7 @@ static void G_NO_INLINE cov_ring_init(CovRing *r, CPUState *cpu)
         r->cur = (uint64_t)(uintptr_t)r->base;
         r->resync = 1;
         r->tag = cov_tag_new();
+        r->prev = r->wprev = COV_NOPREV;
         qatomic_store_release(&r->init, true);
     }
     qemu_mutex_unlock(&cov_vcpus_lock);
@@ -647,6 +681,9 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
     CovSlot *e;
 
     qemu_mutex_lock(&r->lock);
+    if (unlikely(cov_dbg)) {
+        cov_stats[r - cov_rings].slow++;
+    }
     if (!qatomic_read(&r->resync) && r->space && panda_current_asid(r->cpu) != r->asid) {
         r->stale++;     /* an address space change that panda_cov_asid_changing did not see */
     }
@@ -669,11 +706,106 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
     qemu_mutex_unlock(&r->lock);
 }
 
+/*
+ * From the generated code with edges on: the block's slot or its edge slot missed (or a context
+ * change is pending). Records both as the callback path would (panda_cov_blocks_exec) and stores
+ * the slots' keys for the context the block was recorded in. @arg: size | slot << 32.
+ */
+static void cov_ring_edge(CovRing *r, uint64_t pc, uint64_t arg)
+{
+    uint64_t size = (uint32_t)arg, slot = arg >> 32, tag, prev;
+
+    qemu_mutex_lock(&r->lock);
+    if (unlikely(cov_dbg)) {
+        CovStats *st = &cov_stats[r - cov_rings];
+        st->slow++;
+        st->misses++;
+    }
+    while (qatomic_xchg(&r->resync, 0)) {
+        cov_ring_resolve(r);
+    }
+    tag = qatomic_read(&r->tag);
+    prev = r->prev;
+    if (r->record && r->space) {
+        CovSpace *s = r->space;
+        CovVcpu *v = r->v;
+        if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
+            goto out;   /* a shared (CF_PCREL) block run outside the range: every run misses */
+        }
+        RCU_READ_LOCK_GUARD();
+        if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
+            cov_set_add(v, &s->blocks, pc, size);
+            qatomic_set(&v->inserts, v->inserts + 1);
+            if (unlikely(qatomic_read(&cov_procs_on))) {
+                cov_proc_new_block(r->cpu, r->asid, pc);
+            }
+        } else if (unlikely(cov_dbg)) {
+            cov_stats[r - cov_rings].dups++;
+        }
+        if (prev != COV_NOPREV && !cov_tab_has(qatomic_rcu_read(&s->edges), prev, ~pc)) {
+            cov_set_add(v, &s->edges, prev, ~pc);
+            qatomic_set(&v->inserts, v->inserts + 1);
+        }
+        r->prev = pc;
+    }
+    r->seen[slot] = pc ^ tag;
+    r->eseen[slot] = rol64(prev, 17) ^ pc ^ tag;
+out:
+    qemu_mutex_unlock(&r->lock);
+}
+
+static TCGHelperInfo cov_ring_edge_info = {
+    .func = cov_ring_edge, .name = "cov_ring_edge", .flags = TCG_CALL_NO_RWG,
+    .typemask = dh_typemask(void, 0) | dh_typemask(ptr, 1) | dh_typemask(i64, 2) |
+                dh_typemask(i64, 3),
+};
+
 static TCGHelperInfo cov_ring_slow_info = {
     .func = cov_ring_slow, .name = "cov_ring_slow", .flags = TCG_CALL_NO_RWG,
     .typemask = dh_typemask(void, 0) | dh_typemask(ptr, 1) | dh_typemask(i64, 2) |
                 dh_typemask(i64, 3),
 };
+
+/*
+ * From the generated code with dedup on: the block's slot missed. Appends the block (or records it
+ * at once, per-process tracking), then stores the slot's key for the context it went to.
+ * @arg: size | slot << 32.
+ */
+static void cov_ring_miss(CovRing *r, uint64_t pc, uint64_t arg)
+{
+    uint64_t size = (uint32_t)arg, slot = arg >> 32;
+    uint64_t cur = qatomic_read(&r->cur);
+
+    if (!r->direct && cur < qatomic_read(&r->end)) {
+        CovSlot *e = (CovSlot *)(uintptr_t)cur;
+        e->a = pc;
+        e->b = size;
+        qatomic_set(&r->cur, cur + sizeof(CovSlot));
+    } else {
+        cov_ring_slow(r, pc, size);
+    }
+    /* a context forced meanwhile has a fresh tag, which this key will never match again */
+    r->seen[slot] = pc ^ qatomic_read(&r->tag);
+}
+
+static TCGHelperInfo cov_ring_miss_info = {
+    .func = cov_ring_miss, .name = "cov_ring_miss", .flags = TCG_CALL_NO_RWG,
+    .typemask = dh_typemask(void, 0) | dh_typemask(ptr, 1) | dh_typemask(i64, 2) |
+                dh_typemask(i64, 3),
+};
+
+/* The address of @slot in the seen array at @field of the ring: a constant with one vCPU (the
+ * arrays are allocated at enable, before any block is translated with these ops). */
+static void cov_gen_slot(TCGv_ptr dst, TCGv_ptr ring, bool one, size_t field, uint64_t slot)
+{
+    if (one) {
+        uint64_t *a = *(uint64_t **)((char *)&cov_rings[0] + field);
+        tcg_gen_movi_ptr(dst, (uintptr_t)(a + slot));
+    } else {
+        tcg_gen_ld_ptr(dst, ring, field);
+        tcg_gen_addi_ptr(dst, dst, slot * sizeof(uint64_t));
+    }
+}
 
 /* At translation (the bridge's tb_trans, for a block panda_cov_blocks_block accepted): the ops. */
 void panda_cov_blocks_gen(void *opaque)
@@ -682,11 +814,12 @@ void panda_cov_blocks_gen(void *opaque)
     TranslationBlock *tb = db->tb;
     const TCGCPUOps *ops = current_cpu->cc->tcg_ops;
     uint64_t size = (uintptr_t)opaque;
-    TCGv_ptr ring = tcg_temp_new_ptr(), curp = tcg_temp_new_ptr();
-    TCGv_i64 pc = tcg_temp_new_i64(), cur = tcg_temp_new_i64(), end = tcg_temp_new_i64();
-    TCGLabel *done = gen_new_label(), *fast = gen_new_label();
+    bool one = first_cpu && !CPU_NEXT(first_cpu);
+    TCGv_ptr ring = tcg_temp_new_ptr();
+    TCGv_i64 pc = tcg_temp_new_i64();
+    TCGLabel *done = gen_new_label();
 
-    if (first_cpu && !CPU_NEXT(first_cpu)) {
+    if (one) {
         tcg_gen_movi_ptr(ring, (uintptr_t)&cov_rings[0]);
     } else {
         TCGv_i32 idx = tcg_temp_new_i32();
@@ -701,25 +834,51 @@ void panda_cov_blocks_gen(void *opaque)
     } else {
         tcg_gen_movi_i64(pc, db->pc_first);
     }
-    if (cov_dedup_on) {
+    if (cov_dbg) {
+        TCGv_i64 n = tcg_temp_new_i64();
+        tcg_gen_ld_i64(n, ring, offsetof(CovRing, execs));
+        tcg_gen_addi_i64(n, n, 1);
+        tcg_gen_st_i64(n, ring, offsetof(CovRing, execs));
+    }
+    if (cov_dedup_on || cov_blk.edges) {
+        /* hit: the block (and with edges, the edge into it from prev) is in the context's sets;
+         * the rest, rare, is the helper's */
         TCGv_i64 key = tcg_temp_new_i64(), old = tcg_temp_new_i64();
-        TCGv_ptr seen = tcg_temp_new_ptr();
-        intptr_t slot = (qatomic_fetch_inc(&cov_tb_seq) & (COV_SEEN_N - 1)) * sizeof(uint64_t);
+        TCGv_ptr sp = tcg_temp_new_ptr();
+        uint64_t slot = qatomic_fetch_inc(&cov_tb_seq) & (COV_SEEN_N - 1);
+        TCGLabel *miss = gen_new_label();
+        TCGHelperInfo *h = cov_blk.edges ? &cov_ring_edge_info : &cov_ring_miss_info;
+
         tcg_gen_ld_i64(key, ring, offsetof(CovRing, tag));
         tcg_gen_xor_i64(key, key, pc);
-        tcg_gen_ld_ptr(seen, ring, offsetof(CovRing, seen));
-        tcg_gen_ld_i64(old, seen, slot);
-        tcg_gen_brcond_i64(TCG_COND_EQ, old, key, done);
-        tcg_gen_st_i64(key, seen, slot);
-    }
-    if (!cov_ring_direct()) {
+        cov_gen_slot(sp, ring, one, offsetof(CovRing, seen), slot);
+        tcg_gen_ld_i64(old, sp, 0);
+        if (cov_blk.edges) {
+            tcg_gen_brcond_i64(TCG_COND_NE, old, key, miss);
+            tcg_gen_ld_i64(old, ring, offsetof(CovRing, prev));
+            tcg_gen_rotli_i64(old, old, 17);
+            tcg_gen_xor_i64(key, key, old);
+            cov_gen_slot(sp, ring, one, offsetof(CovRing, eseen), slot);
+            tcg_gen_ld_i64(old, sp, 0);
+            tcg_gen_brcond_i64(TCG_COND_NE, old, key, miss);
+            tcg_gen_st_i64(pc, ring, offsetof(CovRing, prev));
+            tcg_gen_br(done);
+        } else {
+            tcg_gen_brcond_i64(TCG_COND_EQ, old, key, done);
+        }
+        gen_set_label(miss);
+        tcg_gen_call3(h->func, h, NULL, tcgv_ptr_temp(ring), tcgv_i64_temp(pc),
+                      tcgv_i64_temp(tcg_constant_i64(size | slot << 32)));
+    } else {
+        /* PANDA_COV_DEDUP=0: append every run */
+        TCGv_ptr curp = tcg_temp_new_ptr();
+        TCGv_i64 cur = tcg_temp_new_i64(), end = tcg_temp_new_i64();
+        TCGLabel *fast = gen_new_label();
         tcg_gen_ld_i64(cur, ring, offsetof(CovRing, cur));
         tcg_gen_ld_i64(end, ring, offsetof(CovRing, end));
         tcg_gen_brcond_i64(TCG_COND_LTU, cur, end, fast);
-    }
-    tcg_gen_call3(cov_ring_slow_info.func, &cov_ring_slow_info, NULL, tcgv_ptr_temp(ring),
-                  tcgv_i64_temp(pc), tcgv_i64_temp(tcg_constant_i64(size)));
-    if (!cov_ring_direct()) {
+        tcg_gen_call3(cov_ring_slow_info.func, &cov_ring_slow_info, NULL, tcgv_ptr_temp(ring),
+                      tcgv_i64_temp(pc), tcgv_i64_temp(tcg_constant_i64(size)));
         tcg_gen_br(done);
         gen_set_label(fast);
         tcg_gen_trunc_i64_ptr(curp, cur);
@@ -785,14 +944,14 @@ static void cov_rings_sync(void)
 static void cov_vm_state(void *opaque, bool running, RunState state)
 {
     if (running) {
-        cov_rings_force(NULL);
+        cov_rings_force(NULL, COV_F_VM);
     } else {
         cov_rings_sync();
     }
 }
 
 /* What the vCPU ran so far is its current context's: drain, and resolve again at the next block. */
-static void cov_ring_ctx_change(CPUState *cpu)
+static void cov_ring_ctx_change(CPUState *cpu, int why)
 {
     CovRing *r = &cov_rings[cpu->cpu_index % PANDA_COV_MAX_CPUS];
 
@@ -801,7 +960,7 @@ static void cov_ring_ctx_change(CPUState *cpu)
     }
     qemu_mutex_lock(&r->lock);
     cov_ring_drain(r);
-    cov_ring_force(r);
+    cov_ring_force(r, why);
     qemu_mutex_unlock(&r->lock);
 }
 
@@ -809,7 +968,7 @@ static void cov_ring_ctx_change(CPUState *cpu)
 void panda_cov_asid_changing(CPUState *cpu)
 {
     if (qatomic_read(&cov_inline)) {
-        cov_ring_ctx_change(cpu);
+        cov_ring_ctx_change(cpu, COV_F_ASID);
     }
 }
 
@@ -818,8 +977,36 @@ static void cov_rings_restored(void)
 {
     if (qatomic_read(&cov_inline)) {
         cov_rings_sync();
-        cov_rings_force(NULL);
+        cov_rings_force(NULL, COV_F_OTHER);
     }
+}
+
+/* PANDA_COV_DEBUG: the counters, summed over vCPUs, since enable */
+static void cov_stats_print(const char *where)
+{
+    CovStats t = {};
+    uint64_t execs = 0;
+
+    if (!cov_dbg) {
+        return;
+    }
+    for (unsigned i = 0; i < PANDA_COV_MAX_CPUS; i++) {
+        CovStats *st = &cov_stats[i];
+        execs += cov_rings[i].execs;
+        t.slow += st->slow;
+        t.drains += st->drains;
+        t.misses += st->misses;
+        t.dups += st->dups;
+        for (int k = 0; k < COV_F_N; k++) {
+            t.force[k] += st->force[k];
+        }
+    }
+    fprintf(stderr, "COVSTATS %s execs=%" PRIu64 " misses=%" PRIu64 " dups=%" PRIu64
+            " slow=%" PRIu64 " drains=%" PRIu64 " f_asid=%" PRIu64 " f_task=%" PRIu64
+            " f_prog=%" PRIu64 " f_vm=%" PRIu64 " f_owner=%" PRIu64 " f_other=%" PRIu64 "\n",
+            where, execs, t.misses, t.dups, t.slow, t.drains, t.force[COV_F_ASID],
+            t.force[COV_F_TASK], t.force[COV_F_PROG], t.force[COV_F_VM], t.force[COV_F_OWNER],
+            t.force[COV_F_OTHER]);
 }
 
 static uint64_t cov_rings_stale(void)
@@ -905,10 +1092,10 @@ int panda_cov_blocks_enable(uint64_t lo, uint64_t hi, uint32_t flags)
     cov_blk.lo = lo;
     cov_blk.hi = hi;
     cov_blk.edges = flags & PANDA_COV_BLOCKS_EDGES;
-    /* edges need the previous block at every block: they keep the callback per block */
     /* the ops are plain TCG (any host), but handle the buffer cursor as a 64-bit host pointer */
-    qatomic_set(&cov_inline, TCG_TARGET_REG_BITS == 64 && !cov_blk.edges &&
+    qatomic_set(&cov_inline, TCG_TARGET_REG_BITS == 64 &&
                              g_strcmp0(g_getenv("PANDA_COV_INLINE"), "0"));
+    cov_dbg = g_getenv("PANDA_COV_DEBUG") != NULL;
     cov_dedup_on = g_strcmp0(g_getenv("PANDA_COV_DEDUP"), "0") || cov_ring_direct();
     if (cov_inline && !cov_vmstate_on) {
         qemu_add_vm_change_state_handler(cov_vm_state, NULL);
@@ -917,12 +1104,19 @@ int panda_cov_blocks_enable(uint64_t lo, uint64_t hi, uint32_t flags)
     if (cov_inline) {
         CPUState *cpu;
         CPU_FOREACH(cpu) {
-            cov_ring_init(&cov_rings[cpu->cpu_index % PANDA_COV_MAX_CPUS], cpu);
+            CovRing *r = &cov_rings[cpu->cpu_index % PANDA_COV_MAX_CPUS];
+            cov_ring_init(r, cpu);
+            qemu_mutex_lock(&r->lock);
+            if (cov_blk.edges && !r->eseen) {
+                r->eseen = g_new0(uint64_t, COV_SEEN_N);
+            }
+            r->prev = r->wprev = COV_NOPREV;    /* as the callback path's prev_valid */
+            qemu_mutex_unlock(&r->lock);
         }
     }
     qatomic_set(&panda_cov_watch_asid, cov_inline);
     qatomic_set(&cov_blk.on, true);
-    cov_rings_force(NULL);
+    cov_rings_force(NULL, COV_F_OTHER);
     panda_bridge_tb_trans_sync();
     cov_flush();
     return 0;
@@ -933,7 +1127,7 @@ void panda_cov_blocks_disable(void)
     if (cov_blk.on) {
         qatomic_set(&cov_blk.on, false);
         cov_rings_sync();
-        cov_rings_force(NULL);  /* blocks still translated with the ops record nothing */
+        cov_rings_force(NULL, COV_F_OTHER);  /* blocks still translated with the ops record nothing */
         if (cov_rings_stale() && g_getenv("PANDA_COV_DEBUG")) {
             warn_report("block coverage: %" PRIu64 " buffers ran in an address space they did "
                         "not see change to", cov_rings_stale());
@@ -952,7 +1146,7 @@ void panda_cov_blocks_filter_asid(bool on, uint64_t asid)
     cov_rings_sync();
     cov_blk.asid = asid;
     qatomic_set(&cov_blk.filter, on);
-    cov_rings_force(NULL);
+    cov_rings_force(NULL, COV_F_OTHER);
 }
 
 uint64_t panda_cov_blocks_inserts(void)
@@ -1050,6 +1244,7 @@ size_t panda_cov_blocks_get(PandaCovBlock *out, size_t max, bool one_asid, uint6
     if (g_getenv("PANDA_COV_DEBUG")) {
         fprintf(stderr, "COVDEBUG stale=%" PRIu64 " inline=%d dedup=%d direct=%d\n",
                 cov_rings_stale(), cov_inline, cov_dedup_on, cov_ring_direct());
+        cov_stats_print("blocks_get");
     }
     return cov_blocks_get(out, max, one_asid, asid);
 }
@@ -1124,7 +1319,7 @@ void panda_cov_blocks_clear(bool one_asid, uint64_t asid)
         }
         qemu_spin_unlock(&v->lock);
     }
-    cov_rings_force(NULL);
+    cov_rings_force(NULL, COV_F_OTHER);
 }
 
 bool panda_cov_blocks_active(void)
@@ -1184,7 +1379,7 @@ void panda_proc_task_switched(CPUState *cpu)
 {
     if (qatomic_read(&cov_procs_on)) {
         if (cov_inline) {
-            cov_ring_ctx_change(cpu);
+            cov_ring_ctx_change(cpu, COV_F_TASK);
         }
         cov_vcpu(cpu->cpu_index % PANDA_COV_MAX_CPUS)->switch_epoch++;
     }
@@ -1256,7 +1451,7 @@ static void cov_proc_flush(CovProc *r)
         qatomic_rcu_set(&s->edges, COV_EMPTY);
         qatomic_set(&s->tag, cov_tag_new());
         qemu_spin_unlock(&v->lock);
-        cov_rings_force(s);
+        cov_rings_force(s, COV_F_OWNER);
         for (int k = 0; k < 2; k++) {
             if (r->wanted) {
                 for (uint32_t j = 0; j < t[k]->cap; j++) {
@@ -1361,7 +1556,7 @@ void panda_proc_program_started(CPUState *cpu)
         return;
     }
     if (cov_inline) {
-        cov_ring_ctx_change(cpu);   /* the blocks so far are the old program's */
+        cov_ring_ctx_change(cpu, COV_F_PROG);   /* the blocks so far are the old program's */
     }
     if (!cov_prov->current_key(cpu, &pid, &start)) {
         return;
@@ -1510,7 +1705,7 @@ void panda_cov_procs_reset(void)
     cov_procs_end_all();
     qatomic_inc(&cov_procs_gen);
     qemu_mutex_unlock(&cov_procs_lock);
-    cov_rings_force(NULL);
+    cov_rings_force(NULL, COV_F_OTHER);
 }
 
 void panda_cov_procs_stop(void)
@@ -1635,6 +1830,7 @@ int panda_cov_procs_write(const char *outdir)
         return -1;
     }
     cov_rings_sync();
+    cov_stats_print("procs_write");
     qemu_mutex_lock(&cov_procs_lock);
     cov_procs_end_all();
     stray = cov_blocks_get(NULL, 0, false, 0);
@@ -1677,7 +1873,7 @@ int panda_cov_procs_write(const char *outdir)
     g_ptr_array_set_size(cov_done, 0);
     cov_switches = cov_snapshots = 0;
     qemu_mutex_unlock(&cov_procs_lock);
-    cov_rings_force(NULL);
+    cov_rings_force(NULL, COV_F_OTHER);
     if (fclose(s) || err) {
         return -1;
     }
