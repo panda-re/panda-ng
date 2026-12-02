@@ -43,7 +43,7 @@ import testlib  # noqa: E402
 IMAGE, CMD = sys.argv[1], sys.argv[2]
 panda = Panda(generic=IMAGE)
 ARCH = panda.arch_name
-PIE_BASE = {"x86_64": 0x555555554000, "aarch64": 0xaaaaaaaa0000}[ARCH]
+PIE_BASE = {"x86_64": 0x555555554000, "aarch64": 0xaaaaaaaa0000, "riscv64": 0x2aaaaaa000}.get(ARCH, 0)
 WORKLOAD = ("setarch $(uname -m) -R sh -c 'for i in 1 2 3 4 5 6 7 8; do md5sum /usr/bin/bash /usr/bin/ls; "
             "done; ls -lR /usr/share/doc; sort -R /usr/share/dict/words 2>/dev/null' > /dev/null; echo done")
 # The longer workload (about 25 s on x86_64 TCG, 8.4 s at a third of the loop counts): the same programs, more and longer runs, plus a few
@@ -61,6 +61,8 @@ FASTCOV = {
                "edges": [(0x16d, 0x179), (0x179, 0x16d)]},
     "aarch64": {"exact": [0xb0, 0xb4, 0xd8, 0xdc, 0xec, 0xfc, 0x10c, 0x12c], "never": [0xf4],
                 "edges": [(0xec, 0xfc), (0xfc, 0xec)]},
+    "riscv64": {"exact": [0xe8, 0xf0, 0x11c, 0x120, 0x138, 0x14c, 0x158, 0x17c], "never": [0x144],
+                "edges": [(0x138, 0x14c), (0x14c, 0x138)]},
 }
 
 
