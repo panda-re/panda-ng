@@ -1581,6 +1581,20 @@ current_gate = "Replay only: after the one-instruction TB without CF_USE_ICOUNT 
 required_action = "Explicit vanilla must keep upstream's behavior of running the instruction uncounted (no check in cpu_loop_exec_tb)."
 vanilla_verified = false
 
+[[patch]]
+id = "0113"
+file = "engine/patches/11.1.2/0113-plugins-let-the-embedding-emit-its-own-ops-at-TB-ent.patch"
+sha256 = "171d9adb717ec0b115c11674ebbb642bd3f914b0108e43f681f6aae2ac9c3da8"
+class = "inert-in-vanilla"
+capability = "block-coverage"
+paths = ["accel/tcg/plugin-gen.c", "include/plugins/qemu-plugin.h", "include/qemu/plugin.h", "plugins/api.c", "plugins/core.c", "plugins/plugin.h"]
+functions = ["inject_cb", "qemu_plugin_register_vcpu_tb_exec_gen", "plugin_register_dyn_gen_cb"]
+hunk_contexts = ["static void inject_cb(struct qemu_plugin_dyn_cb *cb)", "enum plugin_dyn_cb_type {", "struct qemu_plugin_dyn_cb {", "void qemu_plugin_register_vcpu_tb_end_gated_cb(struct qemu_plugin_tb *tb,", "void plugin_register_vcpu_mem_cb(GArray **arr,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "A new registration API and dyn callback type. Nothing is emitted unless code built into the engine registers a generator for a TB (block-list coverage while it is on); without one, translation is upstream's."
+required_action = "None beyond keeping block-list coverage off in vanilla: no generator is registered then."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

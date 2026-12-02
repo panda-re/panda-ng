@@ -20,7 +20,7 @@ None.
 Dependencies
 ------------
 
-`hw_proc_id`, which it loads itself: a hook's `asid` is compared with its `get_id`.
+None. A hook's `asid` is compared with the engine's `panda_current_asid`.
 
 APIs and Callbacks
 ------------------
@@ -101,7 +101,7 @@ struct hook
 | field | meaning |
 |---|---|
 | `addr` | the virtual address of the instruction to hook |
-| `asid` | run only when `hw_proc_id`'s `get_id` equals this; 0 for every address space |
+| `asid` | run only when `panda_current_asid` equals this; 0 for every address space |
 | `type` | a `panda_cb_type`: which `cb` member is called (above); not when the hook runs |
 | `cb` | the function, in the `hooks_panda_cb` union |
 | `km` | `MODE_ANY`, `MODE_KERNEL_ONLY` or `MODE_USER_ONLY` |

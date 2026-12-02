@@ -298,15 +298,30 @@ static inline void asid_reg_set(void *reg, unsigned size, uint64_t val)
 // that leaves the identifier alone (a TTBR1 or ASID-only write, KPTI's CR3 toggle) fires nothing.
 bool panda_asid_reg_write(CPUState *cpu, void *reg, unsigned size, uint64_t val) {
     uint64_t old = asid_reg_get(reg, size);
+    bool cov = qatomic_read(&panda_cov_watch_asid);
+    /* block coverage keeps the identifier of a vCPU's context: it also changes when the note
+     * below learns how to read it (x86 KPTI), with no change of process */
+    uint64_t noted_id = cov ? panda_current_asid(cpu) : 0;
     panda_asid_note_write(cpu, old, val);
-    if (likely(panda_cbs[PANDA_CB_ASID_CHANGED] == NULL)) {
+    bool cbs = panda_cbs[PANDA_CB_ASID_CHANGED] != NULL;
+    if (likely(!cbs && !cov)) {
+        panda_asid_written(cpu, val);
         return false;
     }
-    uint64_t old_id = panda_current_asid(cpu);
-    asid_reg_set(reg, size, val);
-    uint64_t new_id = panda_current_asid(cpu);
-    asid_reg_set(reg, size, old);
-    return old_id != new_id && panda_callbacks_asid_changed(cpu, old_id, new_id);
+    uint64_t old_id = panda_current_asid(cpu), new_id;
+    if (!panda_asid_write_id(cpu, val, &new_id)) {
+        asid_reg_set(reg, size, val);
+        new_id = panda_current_asid(cpu);
+        asid_reg_set(reg, size, old);
+    }
+    if (cov && (old_id != new_id || noted_id != old_id)) {
+        panda_cov_asid_changing(cpu);   /* block coverage's buffer: the blocks so far are old_id's */
+    }
+    bool veto = old_id != new_id && cbs && panda_callbacks_asid_changed(cpu, old_id, new_id);
+    if (!veto) {
+        panda_asid_written(cpu, val);
+    }
+    return veto;
 }
 
 

@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 21:03:24 -0500
+Subject: [PATCH] plugins: let the embedding emit its own ops at TB entry
+
+qemu_plugin_register_vcpu_tb_exec_gen() registers a function that is
+called at translation, where the TB's entry callbacks are injected, and
+emits TCG ops of its own there. It is for code built into QEMU: a check
+or an append to a buffer can then be a few inline ops in the TB, with a
+helper call only on its slow path, which the fixed inline operations
+(add or store to a scoreboard, a conditional callback on an immediate)
+cannot express.
+---
+ accel/tcg/plugin-gen.c        |  3 +++
+ include/plugins/qemu-plugin.h | 17 +++++++++++++++++
+ include/qemu/plugin.h         |  7 +++++++
+ plugins/api.c                 |  9 +++++++++
+ plugins/core.c                | 10 ++++++++++
+ plugins/plugin.h              |  3 +++
+ 6 files changed, 49 insertions(+)
+
+diff --git a/accel/tcg/plugin-gen.c b/accel/tcg/plugin-gen.c
+index 7d8b13287513a931dcb7259307db225801d2e783..b364240c782eab4b1f4f886fc427e7a30ce9d9b8 100644
+--- a/accel/tcg/plugin-gen.c
++++ b/accel/tcg/plugin-gen.c
+@@ -287,6 +287,9 @@ static void inject_cb(struct qemu_plugin_dyn_cb *cb)
+     case PLUGIN_CB_INLINE_STORE_U64:
+         gen_inline_store_u64_cb(&cb->inline_insn);
+         break;
++    case PLUGIN_CB_GEN:
++        cb->gen.gen(cb->gen.opaque);
++        break;
+     default:
+         g_assert_not_reached();
+     }
+diff --git a/include/plugins/qemu-plugin.h b/include/plugins/qemu-plugin.h
+index 8e90d9b70baea6e861677b32da030eb667426b4d..d72711ce83666be74e752bb80314eea7c5ab9f24 100644
+--- a/include/plugins/qemu-plugin.h
++++ b/include/plugins/qemu-plugin.h
+@@ -545,6 +545,23 @@ void qemu_plugin_register_vcpu_tb_exec_gated_cb(struct qemu_plugin_tb *tb,
+                                                 uint8_t gate,
+                                                 void *userdata);
+ 
++/**
++ * qemu_plugin_register_vcpu_tb_exec_gen() - emit ops at TB entry
++ * @tb: the opaque translation handle
++ * @gen: called at translation, where the TB's entry callbacks go
++ * @opaque: passed to @gen
++ *
++ * For code built into QEMU (an embedding), not for loadable plugins: @gen
++ * emits TCG ops of its own, with tcg_ctx's insertion point already set to
++ * the TB's entry, in order with the TB's other entry callbacks. The ops
++ * may load and store host memory and branch to their own labels, and may
++ * call a helper; they must not end the TB.
++ */
++QEMU_PLUGIN_API
++void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,
++                                           void (*gen)(void *opaque),
++                                           void *opaque);
++
+ /**
+  * qemu_plugin_register_vcpu_tb_end_gated_cb() - register a gated normal
+  * block-exit callback
+diff --git a/include/qemu/plugin.h b/include/qemu/plugin.h
+index 8588a4af51f22b2421cc9d5ea5c99e67fb942eb3..7e4dcac1335a4092a1e376a36bffbfef248ff2d4 100644
+--- a/include/qemu/plugin.h
++++ b/include/qemu/plugin.h
+@@ -97,6 +97,7 @@ enum plugin_dyn_cb_type {
+     PLUGIN_CB_INLINE_ADD_U64,
+     PLUGIN_CB_INLINE_STORE_U64,
+     PLUGIN_CB_GATED,            /* cond: entry unused, imm the gate mask */
++    PLUGIN_CB_GEN,              /* ops the embedding emits itself */
+ };
+ 
+ struct qemu_plugin_regular_cb {
+@@ -121,6 +122,11 @@ struct qemu_plugin_conditional_cb {
+     uint64_t imm;
+ };
+ 
++struct qemu_plugin_gen_cb {
++    void (*gen)(void *opaque);
++    void *opaque;
++};
++
+ /*
+  * A dynamic callback has an insertion point that is determined at run-time.
+  * Usually the insertion point is somewhere in the code cache; think for
+@@ -132,6 +138,7 @@ struct qemu_plugin_dyn_cb {
+         struct qemu_plugin_regular_cb regular;
+         struct qemu_plugin_conditional_cb cond;
+         struct qemu_plugin_inline_cb inline_insn;
++        struct qemu_plugin_gen_cb gen;
+     };
+ };
+ 
+diff --git a/plugins/api.c b/plugins/api.c
+index 7301a28495095592222a6834fa708d2fcfe273dd..9592d8fd0fd90cc69b54f9bc1c4e6f1c73541a08 100644
+--- a/plugins/api.c
++++ b/plugins/api.c
+@@ -127,6 +127,15 @@ void qemu_plugin_register_vcpu_tb_exec_gated_cb(struct qemu_plugin_tb *tb,
+     }
+ }
+ 
++void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,
++                                           void (*gen)(void *opaque),
++                                           void *opaque)
++{
++    if (!tb_is_mem_only()) {
++        plugin_register_dyn_gen_cb(&tb->cbs, gen, opaque);
++    }
++}
++
+ void qemu_plugin_register_vcpu_tb_end_gated_cb(struct qemu_plugin_tb *tb,
+                                                qemu_plugin_vcpu_udata_cb_t cb,
+                                                enum qemu_plugin_cb_flags flags,
+diff --git a/plugins/core.c b/plugins/core.c
+index 0b373d1378b9e64553ab636cfee6084f69610fcd..9bfcd1f01aee8b513d1e8d1b018cad2ca2113a66 100644
+--- a/plugins/core.c
++++ b/plugins/core.c
+@@ -506,6 +506,16 @@ void plugin_register_dyn_gated_cb__udata(GArray **arr,
+     dyn_cb->type = PLUGIN_CB_GATED;
+ }
+ 
++/* Ops that @gen emits at the insertion point, at translation. */
++void plugin_register_dyn_gen_cb(GArray **arr, void (*gen)(void *opaque),
++                                void *opaque)
++{
++    struct qemu_plugin_dyn_cb *dyn_cb = plugin_get_dyn_cb(arr);
++
++    dyn_cb->type = PLUGIN_CB_GEN;
++    dyn_cb->gen = (struct qemu_plugin_gen_cb) { .gen = gen, .opaque = opaque };
++}
++
+ void plugin_register_vcpu_mem_cb(GArray **arr,
+                                  void *cb,
+                                  enum qemu_plugin_cb_flags flags,
+diff --git a/plugins/plugin.h b/plugins/plugin.h
+index 2ace8f12da7aef804a0efcc36cfebf1c4465ebc1..844910222f05e810bda3d8de6ca40005adf5cb96 100644
+--- a/plugins/plugin.h
++++ b/plugins/plugin.h
+@@ -110,6 +110,9 @@ plugin_register_dyn_gated_cb__udata(GArray **arr,
+                                     enum qemu_plugin_cb_flags flags,
+                                     uint8_t gate, void *udata);
+ 
++void plugin_register_dyn_gen_cb(GArray **arr, void (*gen)(void *opaque),
++                                void *opaque);
++
+ void plugin_register_vcpu_mem_cb(GArray **arr,
+                                  void *cb,
+                                  enum qemu_plugin_cb_flags flags,
