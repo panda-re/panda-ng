@@ -37589,6 +37589,13 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    pub fn qemu_plugin_register_vcpu_tb_exec_gen(
+        tb: *mut qemu_plugin_tb,
+        gen_: ::std::option::Option<unsafe extern "C" fn(opaque: *mut ::std::os::raw::c_void)>,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
     pub fn qemu_plugin_register_vcpu_tb_end_gated_cb(
         tb: *mut qemu_plugin_tb,
         cb: qemu_plugin_vcpu_udata_cb_t,
@@ -38727,6 +38734,7 @@ pub const PLUGIN_CB_MEM_REGULAR: plugin_dyn_cb_type = 2;
 pub const PLUGIN_CB_INLINE_ADD_U64: plugin_dyn_cb_type = 3;
 pub const PLUGIN_CB_INLINE_STORE_U64: plugin_dyn_cb_type = 4;
 pub const PLUGIN_CB_GATED: plugin_dyn_cb_type = 5;
+pub const PLUGIN_CB_GEN: plugin_dyn_cb_type = 6;
 pub type plugin_dyn_cb_type = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -38799,6 +38807,21 @@ const _: () = {
         [::std::mem::offset_of!(qemu_plugin_conditional_cb, imm) - 48usize];
 };
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct qemu_plugin_gen_cb {
+    pub gen_: ::std::option::Option<unsafe extern "C" fn(opaque: *mut ::std::os::raw::c_void)>,
+    pub opaque: *mut ::std::os::raw::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of qemu_plugin_gen_cb"][::std::mem::size_of::<qemu_plugin_gen_cb>() - 16usize];
+    ["Alignment of qemu_plugin_gen_cb"][::std::mem::align_of::<qemu_plugin_gen_cb>() - 8usize];
+    ["Offset of field: qemu_plugin_gen_cb::gen_"]
+        [::std::mem::offset_of!(qemu_plugin_gen_cb, gen_) - 0usize];
+    ["Offset of field: qemu_plugin_gen_cb::opaque"]
+        [::std::mem::offset_of!(qemu_plugin_gen_cb, opaque) - 8usize];
+};
+#[repr(C)]
 #[derive(Copy, Clone)]
 pub struct qemu_plugin_dyn_cb {
     pub type_: plugin_dyn_cb_type,
@@ -38810,6 +38833,7 @@ pub union qemu_plugin_dyn_cb__bindgen_ty_1 {
     pub regular: qemu_plugin_regular_cb,
     pub cond: qemu_plugin_conditional_cb,
     pub inline_insn: qemu_plugin_inline_cb,
+    pub gen_: qemu_plugin_gen_cb,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -38823,6 +38847,8 @@ const _: () = {
         [::std::mem::offset_of!(qemu_plugin_dyn_cb__bindgen_ty_1, cond) - 0usize];
     ["Offset of field: qemu_plugin_dyn_cb__bindgen_ty_1::inline_insn"]
         [::std::mem::offset_of!(qemu_plugin_dyn_cb__bindgen_ty_1, inline_insn) - 0usize];
+    ["Offset of field: qemu_plugin_dyn_cb__bindgen_ty_1::gen_"]
+        [::std::mem::offset_of!(qemu_plugin_dyn_cb__bindgen_ty_1, gen_) - 0usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -39447,6 +39473,13 @@ unsafe extern "C" {
         flags: qemu_plugin_cb_flags,
         gate: u8,
         udata: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
+    pub fn plugin_register_dyn_gen_cb(
+        arr: *mut *mut GArray,
+        gen_: ::std::option::Option<unsafe extern "C" fn(opaque: *mut ::std::os::raw::c_void)>,
+        opaque: *mut ::std::os::raw::c_void,
     );
 }
 unsafe extern "C" {
@@ -43735,7 +43768,16 @@ unsafe extern "C" {
     pub fn panda_asid_note_write(cpu: *mut CPUState, old_val: u64, new_val: u64);
 }
 unsafe extern "C" {
+    pub fn panda_asid_write_id(cpu: *mut CPUState, val: u64, id: *mut u64) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_asid_written(cpu: *mut CPUState, val: u64);
+}
+unsafe extern "C" {
     pub fn panda_asid_after_loadvm(cpu: *mut CPUState);
+}
+unsafe extern "C" {
+    pub fn panda_asid_after_restore();
 }
 unsafe extern "C" {
     pub fn panda_current_pc(cpu: *mut CPUState) -> target_ulong;
@@ -46853,6 +46895,18 @@ unsafe extern "C" {
         cpu_index: ::std::os::raw::c_uint,
         udata: *mut ::std::os::raw::c_void,
     );
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_inline() -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_cov_blocks_gen(opaque: *mut ::std::os::raw::c_void);
+}
+unsafe extern "C" {
+    pub static mut panda_cov_watch_asid: bool;
+}
+unsafe extern "C" {
+    pub fn panda_cov_asid_changing(cpu: *mut CPUState);
 }
 unsafe extern "C" {
     pub fn panda_cov_blocks_active() -> bool;
