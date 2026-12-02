@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 15:57:23 -0500
+Subject: [PATCH] hw/intc/mips_gic: re-evaluate the compare pin on VP mask and
+ map writes
+
+The GIC's local compare interrupt reaches its CPU pin as VP_PEND &
+VP_MASK, a level, but the pin was only recomputed when the compare timer
+fired or the compare was written. VP_SMASK of a compare that had already
+expired while masked left the pin low, so the interrupt was delivered
+only when the 32-bit counter came round to the compare again (the GIC
+timer re-arms for +2^32 ticks): about 43 s at the default 100 MHz.
+VP_RMASK likewise left a pending compare driving the pin, and
+VP_COMPARE_MAP left its level on the old pin.
+
+An SMP MIPS Linux guest using the GIC hits this on every CPU it brings
+up: gic_cpu_startup() RMASKs all local interrupts, the GIC clockevent
+programs the compare, and only then does enable_percpu_irq() SMASK it.
+If the compare expires in between, as it easily does under TCG, that
+CPU gets no timer tick for a whole counter wrap: soft lockup reports
+and stalled timers.
+
+Recompute the compare's pin after VP_SMASK, VP_RMASK and
+VP_COMPARE_MAP writes (and the old pin's level after a remap). Not
+upstream as of 11.1.2 or master (2026-11-30, the file is unchanged).
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ hw/intc/mips_gic.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/hw/intc/mips_gic.c b/hw/intc/mips_gic.c
+index 4777c70d6b40f6555c4446bd392ee9e3cf3f72b5..975540d52c291d029863b262bb5086d9102c289d 100644
+--- a/hw/intc/mips_gic.c
++++ b/hw/intc/mips_gic.c
+@@ -211,10 +211,26 @@ static void gic_timer_store_vp_compare(MIPSGICState *gic, uint32_t vp_index,
+     mips_gictimer_store_vp_compare(gic->gic_timer, vp_index, compare);
+ }
+ 
++/*
++ * The local compare interrupt reaches its pin as VP_PEND & VP_MASK, a level:
++ * recompute the pin when the mask or the mapping changes, so that a compare
++ * that expired while masked is delivered when it is unmasked (and a pending
++ * one stops driving the pin when it is masked), not one counter wrap later.
++ */
++static void gic_update_vp_compare_pin(MIPSGICState *gic, uint32_t vp_index)
++{
++    if (gic->vps[vp_index].compare_map & GIC_MAP_TO_PIN_MSK) {
++        mips_gic_set_vp_irq(gic, vp_index,
++                            gic->vps[vp_index].compare_map & GIC_MAP_MSK);
++    }
++}
++
+ /* GIC Write VP Local/Other Registers */
+ static void gic_write_vp(MIPSGICState *gic, uint32_t vp_index, hwaddr addr,
+                               uint64_t data, unsigned size)
+ {
++    uint32_t old_map;
++
+     switch (addr) {
+     case GIC_VP_CTL_OFS:
+         /* EIC isn't supported */
+@@ -222,14 +238,22 @@ static void gic_write_vp(MIPSGICState *gic, uint32_t vp_index, hwaddr addr,
+     case GIC_VP_RMASK_OFS:
+         gic->vps[vp_index].mask &= ~(data & GIC_VP_SET_RESET_MSK) &
+                                    GIC_VP_SET_RESET_MSK;
++        gic_update_vp_compare_pin(gic, vp_index);
+         break;
+     case GIC_VP_SMASK_OFS:
+         gic->vps[vp_index].mask |= data & GIC_VP_SET_RESET_MSK;
++        gic_update_vp_compare_pin(gic, vp_index);
+         break;
+     case GIC_VP_COMPARE_MAP_OFS:
+         /* EIC isn't supported */
+         OFFSET_CHECK((data & GIC_MAP_MSK) <= GIC_CPU_INT_MAX);
++        old_map = gic->vps[vp_index].compare_map;
+         gic->vps[vp_index].compare_map = data & GIC_MAP_TO_PIN_REG_MSK;
++        if (old_map & GIC_MAP_TO_PIN_MSK) {
++            /* the pin it leaves no longer has the compare's level */
++            mips_gic_set_vp_irq(gic, vp_index, old_map & GIC_MAP_MSK);
++        }
++        gic_update_vp_compare_pin(gic, vp_index);
+         break;
+     case GIC_VP_OTHER_ADDR_OFS:
+         OFFSET_CHECK(data < gic->num_vps);

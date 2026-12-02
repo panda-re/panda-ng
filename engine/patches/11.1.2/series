@@ -116,3 +116,4 @@
 11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch
 11.1.2/0117-replay-x-rr-begin-record-refuses-a-writable-disk-not.patch
 11.1.2/0118-plugins-load-cpu_index-at-run-time-when-vCPUs-share-.patch
+11.1.2/0119-hw-intc-mips_gic-re-evaluate-the-compare-pin-on-VP-m.patch
