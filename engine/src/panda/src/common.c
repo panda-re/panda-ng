@@ -138,7 +138,9 @@ bool arm_get_vaddr_table(CPUState *cpu, uint32_t *table, uint32_t address)
  *     in user mode reads its user table (bit 12 set). 32-bit PAE kernels with PTI aren't
  *     recognized. Windows' KVA shadow uses unrelated tables, so it gives two values per process.
  *   - mips: EntryHi.ASID is 8 bits (MMID-capable kernels use MemoryMapID instead), recycled by
- *     generation and per CPU: not unique. hw_proc_id's r28 cache identifies processes on mips.
+ *     generation and per CPU: not unique. Linux gives a process a new ASID at every fork and
+ *     at each generation rollover, so a saved value goes stale. It is good as a change signal;
+ *     to identify a process, use OSI's process key.
  *   - ppc: no asid_changed call site. 64-bit hash MMU: 0 for every process.
  *   - riscv32: the address is truncated to 32 bits when the table is above 4 GiB.
  *   - Writes to registers that only select which table counts (TCR/TTBCR, HCR_EL2, CR4, EFER)
