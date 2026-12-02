@@ -30,7 +30,7 @@ ubuntu-24.04 images (see
 | [Snapshots](#snapshots) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
-| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64 |
+| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
@@ -376,6 +376,7 @@ it runs a wanted process.
 
 **Tests:** `tests/blockcov.py`, `tests/blockcov_smp.py`
 
+**Engine patches:** 0114 ([series](reference/patches.md))
 
 <a id="kvm"></a>
 ## KVM
