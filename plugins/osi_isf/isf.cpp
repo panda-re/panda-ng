@@ -219,11 +219,18 @@ std::optional<uint64_t> Profile::symbol(const std::string &name) const {
 
 std::optional<uint64_t> Profile::symbol_prefix(const std::string &name) const {
     if (auto a = symbol(name)) return a;
+    // a compiler-made copy (name.isra.0, name.constprop.0), never the split-off cold part
+    // (name.isra.0.cold), which runs only on rare paths; the shortest name if there are several
+    const std::string *best = nullptr;
+    std::optional<uint64_t> out;
     for (const auto &[k, v] : symbols) {
-        if (k.size() > name.size() && k.compare(0, name.size(), name) == 0 && k[name.size()] == '.')
-            return v;
+        if (k.size() > name.size() && k.compare(0, name.size(), name) == 0 && k[name.size()] == '.' &&
+            k.find(".cold") == std::string::npos && (!best || k.size() < best->size())) {
+            best = &k;
+            out = v;
+        }
     }
-    return std::nullopt;
+    return out;
 }
 
 std::optional<int64_t> Profile::type_size(const std::string &type) const {
