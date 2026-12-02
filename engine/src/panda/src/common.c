@@ -118,7 +118,10 @@ bool arm_get_vaddr_table(CPUState *cpu, uint32_t *table, uint32_t address)
  *   arm64    TTBR0_EL1's base (TTBR0_EL2's in an EL2 host regime, E2H+TGE): ASID and CnP dropped.
  *   arm32    TTBR0's base (16 KiB >> TTBCR.N aligned; LPAE: ASID and CnP dropped).
  *   riscv    satp.PPN << 12, the root page table's address (ASID and MODE dropped).
- *   mips     EntryHi.ASID: no register holds the page table (Linux keeps pgd_current in memory).
+ *   mips     EntryHi.ASID as last switched to: no register holds the page table (Linux keeps
+ *            pgd_current in memory). The kernel also writes EntryHi to probe, write and invalidate
+ *            TLB entries (with another mm's ASID, or ASID 0 in Linux's UNIQUE_ENTRYHI), then
+ *            restores it; those writes set VPN2 too, and don't switch (mips_asid_switch).
  *   ppc      BookE/4xx: the PID register; 64-bit: PIDR (radix: the mm's context id; 0 under the
  *            hash MMU); 32-bit hash: SR0, whose VSID derives from the mm's context.
  *   loongarch CSR.ASID (unchanged).
@@ -301,12 +304,80 @@ void panda_asid_note_write(CPUState *cpu, uint64_t old_val, uint64_t new_val)
 #endif
 }
 
+#if defined(TARGET_MIPS)
+/*
+ * mips: the ASID each vCPU last switched to, by cpu_index (vCPUs past the table read EntryHi's).
+ * A switch writes the ASID alone (Linux: write_c0_entryhi(cpu_asid(cpu, next)) in switch_mm and
+ * when an mm gets a new ASID). TLB maintenance writes an address in VPN2 with the ASID it works
+ * on (local_flush_tlb_page/range, __update_tlb), or an invalid unique address (UNIQUE_ENTRYHI,
+ * ASID 0), and restores the saved EntryHi after: neither is a switch. Only TLB entries' VPN2
+ * matters to those writes, and user page 0 is never mapped (mmap_min_addr), so a write with
+ * VPN2 = 0 is a switch. TLB refills and tlbr change EntryHi without a write, and don't switch.
+ */
+#define MIPS_ASID_CPUS 256
+static uint32_t mips_asid[MIPS_ASID_CPUS];
+
+static bool mips_asid_switch(CPUMIPSState *env, uint64_t val)
+{
+    return !(val & ~(uint64_t)env->CP0_EntryHi_ASID_mask);
+}
+
+static target_ulong mips_current_asid(CPUState *cpu)
+{
+    CPUMIPSState *env = cpu_env(cpu);
+    if ((unsigned)cpu->cpu_index < MIPS_ASID_CPUS) {
+        return mips_asid[cpu->cpu_index];
+    }
+    return env->CP0_EntryHi & env->CP0_EntryHi_ASID_mask;
+}
+#endif
+
+bool panda_asid_write_id(CPUState *cpu, uint64_t val, uint64_t *id)
+{
+#if defined(TARGET_MIPS)
+    CPUMIPSState *env = cpu_env(cpu);
+    if ((unsigned)cpu->cpu_index < MIPS_ASID_CPUS) {
+        *id = mips_asid_switch(env, val) ? val & env->CP0_EntryHi_ASID_mask
+                                         : mips_current_asid(cpu);
+        return true;
+    }
+#endif
+    return false;
+}
+
+void panda_asid_written(CPUState *cpu, uint64_t val)
+{
+#if defined(TARGET_MIPS)
+    CPUMIPSState *env = cpu_env(cpu);
+    if ((unsigned)cpu->cpu_index < MIPS_ASID_CPUS && mips_asid_switch(env, val)) {
+        mips_asid[cpu->cpu_index] = val & env->CP0_EntryHi_ASID_mask;
+    }
+#endif
+}
+
 /* A snapshot was loaded: whether its guest uses KPTI is decided again. It may be another guest,
  * and one saved in user mode is on its user table (bit 12) until its next kernel entry: probe
  * that table against the kernel one 4 KiB below. A snapshot saved in kernel mode reads its kernel
  * table, which is the identifier either way; KPTI is then recognized at the next switch. */
+/* The CPUs' state was loaded (a snapshot, or panda_fast_restore's devices): mips takes each
+ * vCPU's switched-to ASID from EntryHi (a snapshot isn't taken mid-maintenance: the kernel does
+ * it with interrupts off). */
+void panda_asid_after_restore(void)
+{
+#if defined(TARGET_MIPS)
+    CPUState *c;
+    CPU_FOREACH(c) {
+        if ((unsigned)c->cpu_index < MIPS_ASID_CPUS) {
+            CPUMIPSState *e = cpu_env(c);
+            mips_asid[c->cpu_index] = e->CP0_EntryHi & e->CP0_EntryHi_ASID_mask;
+        }
+    }
+#endif
+}
+
 void panda_asid_after_loadvm(CPUState *cpu)
 {
+    panda_asid_after_restore();
 #if defined(TARGET_I386)
     if (cpu == NULL) {
         return;
@@ -361,8 +432,7 @@ target_ulong panda_current_asid(CPUState *cpu) {
         return env->sr[0];
     }
   #elif defined(TARGET_MIPS)
-    CPUMIPSState *env = cpu_env(cpu);
-    return (env->CP0_EntryHi & env->CP0_EntryHi_ASID_mask);
+    return mips_current_asid(cpu);
   #elif defined(TARGET_RISCV)
     CPURISCVState *env = cpu_env(cpu);
     if (riscv_cpu_mxl(env) == MXL_RV32) {

@@ -375,6 +375,7 @@ static uint64_t fast_walk(FastBlock *b, bool restore) { return fast_compare_rest
 static void fast_set_sentinels(void) {}
 static void fast_tlb_rearm(void) {}
 static void panda_cov_restore(void) {}
+static void panda_asid_after_restore(void) {}
 static void panda_analysis_reset(void)
 {
     FastBlock *b = &g_array_index(fast_blocks, FastBlock, 0);
