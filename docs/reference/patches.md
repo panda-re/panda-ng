@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 118 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 119 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -124,3 +124,4 @@ QEMU 11.1.2 plus 118 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0116 | replay: stop when a refused exception can never be replayed | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0117 | replay: x-rr-begin-record refuses a writable disk not behind blkreplay | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
 | 0118 | plugins: load cpu_index at run time when vCPUs share TBs | [qemu-fixes](../features.md#qemu-fixes) | new | GPL-2.0-or-later |
+| 0119 | hw/intc/mips_gic: re-evaluate the compare pin on VP mask and map writes | [qemu-fixes](../features.md#qemu-fixes) | new | GPL-2.0-or-later |
