@@ -510,7 +510,7 @@ bool panda_cov_blocks_block(uint32_t *size)
 #define COV_RING_N  (1u << 16)  /* buffer entries per vCPU (16 bytes each: 1 MiB) */
 #define COV_SEEN_N  (1u << 16)  /* dedup slots per vCPU (8 bytes each) */
 #ifndef COV_ESEEN_BITS
-#define COV_ESEEN_BITS 20     /* edges: dedup slots per vCPU (16 bytes each: 16 MiB, touched as used) */
+#define COV_ESEEN_BITS 18     /* edges: dedup slots per vCPU (16 bytes each: 4 MiB, touched as used) */
 #endif
 #define COV_ESEEN_N (1u << COV_ESEEN_BITS)
 #define COV_NOPREV  (~0ULL)     /* no previous block (an edge from it is never recorded) */
