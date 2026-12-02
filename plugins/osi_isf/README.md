@@ -120,6 +120,9 @@ The strategies (`osi_isf_check --strategies` prints this table):
 | current | svc sp thread_info | 2.6.0-<5.18.0 | arm | `thread_info.task` (pointer), `THREAD_SIZE` |
 | current | kernelsp thread_info | 2.6.0+ | mips | `kernelsp`, `thread_info.task` (pointer), `THREAD_SIZE` |
 | current | tp/sscratch | 4.15.0+ | riscv | registers only |
+| current | paca __current | 2.6.0+ | ppc | `paca_struct.__current` (pointer) |
+| current | SPRG3 thread | 2.6.0+ | ppc | `task_struct.thread` (struct thread_struct) |
+| current | kernelsp thread_info | 5.19.0+ | loongarch | `kernelsp`, `__per_cpu_offset` (optional), `thread_info.task` (pointer), `THREAD_SIZE` |
 | mappings | maple tree | 6.1.0+ | all | `task_struct.mm` (pointer), `mm_struct.mm_mt` (struct maple_tree), `maple_tree.ma_root` (pointer), `maple_range_64.pivot` (pointer-sized element array), `maple_range_64.slot` (pointer-sized element array), `maple_arange_64.pivot` (pointer-sized element array), `maple_arange_64.slot` (pointer-sized element array), `vm_area_struct.vm_start` (pointer-sized integer), `vm_area_struct.vm_end` (pointer-sized integer), `vm_area_struct.vm_mm` (pointer), `vm_area_struct.vm_flags` (pointer-sized integer) (optional) |
 | mappings | mmap list | 2.6.0-<6.1.0 | all | `task_struct.mm` (pointer), `mm_struct.mmap` (pointer), `vm_area_struct.vm_next` (pointer), `vm_area_struct.vm_start` (pointer-sized integer), `vm_area_struct.vm_end` (pointer-sized integer), `vm_area_struct.vm_mm` (pointer), `vm_area_struct.vm_flags` (pointer-sized integer) (optional) |
 | file_paths | f_path.dentry | 2.6.20+ | all | `file.f_path.dentry` (pointer), `dentry.d_parent` (pointer), `dentry.d_name.name` (pointer) |
@@ -339,8 +342,9 @@ osi_isf_check --isf cosi.armel.json.xz --arch arm [--provenance provenance.json]
 Limits
 ------
 
-* No `current` strategy for PowerPC and LoongArch (the rest works there), nor for x86 before
-  2.6.30 (the PDA).
+* No `current` strategy for x86 before 2.6.30 (the PDA). On PowerPC, 64-bit kernels read the
+  PACA from SPRG1 (book3s; the hypervisor-mode HSPRG0 copy is not read) and 32-bit kernels read
+  SPRG3; book3s/32's physical SPRG3 and 64-bit BookE are untested.
 * On MIPS the engine's `current_asid` is EntryHi's ASID, while `OsiProc.asid` is the page
   directory's physical address, as on the other arches.
 * Paths don't cross bind mounts or mount namespaces other than the task's, and a deleted file's

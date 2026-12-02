@@ -222,6 +222,21 @@ std::vector<Strategy> make_strategies() {
                  "kernelsp[cpu] points into the current task's stack; thread_info at its THREAD_SIZE-aligned base"});
     s.push_back({"current", "tp/sscratch", V(4, 15), ANY, {A::riscv}, {}, {},
                  "tp in the kernel, sscratch in user mode"});
+    // 64-bit PowerPC: current is the PACA's __current; the PACA's address is in SPRG1
+    // (SPRN_SPRG_PACA) in the kernel and in user mode alike.
+    s.push_back({"current", "paca __current", V(2, 6), ANY, {A::ppc}, {},
+                 {Ptr("paca_struct", "__current")},
+                 "the PACA (SPRG1) of 64-bit kernels"});
+    // 32-bit PowerPC: _switch stores &current->thread in SPRN_SPRG_THREAD (SPRG3), virtual on
+    // BookE and 40x and physical on book3s/32; r2 is current only while in the kernel.
+    s.push_back({"current", "SPRG3 thread", V(2, 6), ANY, {A::ppc}, {},
+                 {Fld("task_struct", "thread", Shape::Struct, -1, "thread_struct")},
+                 "&current->thread in SPRG3 (SPRN_SPRG_THREAD), on 32-bit kernels"});
+    // LoongArch: $tp is the current thread_info only in the kernel; the per-CPU kernelsp holds the
+    // current task's kernel stack top in both modes (set at every switch, read by every entry).
+    s.push_back({"current", "kernelsp thread_info", V(5, 19), ANY, {A::loongarch}, {},
+                 {Sym("kernelsp"), Sym("__per_cpu_offset", true), Ptr("thread_info", "task"), ThreadSize()},
+                 "the per-CPU kernelsp points into the current task's stack; thread_info at its THREAD_SIZE-aligned base"});
 
     // Memory mappings: the maple tree since 6.1, the mmap list before.
     s.push_back({"mappings", "maple tree", V(6, 1), ANY, {}, {},
