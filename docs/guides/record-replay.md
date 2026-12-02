@@ -18,9 +18,12 @@ Choose the `record` capability when you create the `Panda`:
 That launches a recordable machine, `-capabilities record` with
 `-accel tcg,thread=single,rr-ready=on` (one vCPU thread, and devices set up so a recording can
 begin at any point), and puts the disk behind QEMU's blkreplay driver so disk I/O replays too
-(x86_64, i386, aarch64, riscv64, mips64 and mips64el). On other targets pandare2 warns that a
-replay may diverge on disk I/O. Runs that never record don't need the capability, and pay
-nothing for it; without it, starting a recording is refused.
+(x86_64, i386, aarch64, riscv64, mips64 and mips64el). Starting a recording is refused while a
+writable disk other than pflash is not behind blkreplay: its I/O would not be in the log, so the
+recording could not be replayed. The error (`writable disks not behind blkreplay ...`) names
+each disk; make it read-only or put it behind a blkreplay node. On targets without a
+blkreplay disk, pandare2 warns at startup. Runs that never record don't need the capability, and
+pay nothing for it; without it, starting a recording is refused.
 
 The engine refuses the capability at startup, saying why, when the command line can't be
 recorded: an accelerator other than TCG, `thread=multi`, more than one vCPU, `-snapshot`,
@@ -91,6 +94,14 @@ error names the instruction count and pc where the log has an exception that the
 instruction did not raise (`replay: diverged at instruction N: the recording has an exception
 here, but the instruction at pc 0x... completed without one`): the guest's state there already
 differs from the recording's (`tests/replay_exception_missing.py`).
+
+The other direction: the guest raises an exception while the log still wants instructions before
+its next event. Replay refuses it, and since a refused exception stays pending no instruction can
+run; after repeated refusals at the same point the replay stops with `replay: diverged at
+instruction N: the guest raised exception E at pc 0x..., but the recording has K more
+instructions before its next event` (`tests/replay_refused_exception.py`). Both errors mean the
+guest's path already left the recording's earlier, for example through device input that was
+not in the log.
 
 ## Analysis access policy
 

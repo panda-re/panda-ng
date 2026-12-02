@@ -6,7 +6,7 @@ Subject: [PATCH] vl: -M PATH[:NAME] and -module PATH load panda modules
 -machine PATH[:NAME] (a value with a '/' or ending in the host DSO suffix)
 loads the panda module at PATH and selects the machine type NAME it
 registered, or the only one; otherwise the error lists what it registered
-("pick one with PATH:NAME; it registered: bcm4708-router bcm47094-router").
+("pick one with PATH:NAME; it registered: board-a board-b").
 -module PATH loads a module for its devices (then -device TYPE), CPU
 types or a board selected by name; -module help prints the ABI hash.
 
@@ -17,7 +17,7 @@ module registered, refuses loads once the machine exists, and warns about
 module devices without vmstate at savevm and fast restore.
 
 SPDX-License-Identifier: GPL-2.0-or-later AND MIT
-Origin: ac88u
+Origin: new
 ---
  hw/core/meson.build |  1 +
  qemu-options.hx     | 19 +++++++++++++++++++
