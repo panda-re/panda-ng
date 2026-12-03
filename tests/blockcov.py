@@ -129,6 +129,7 @@ def check(label, outdir):
     checks.check("on_osi_isf_program from Python, with the current key, name and images",
                  bool(md5) and md5[0][1] == md5[0][2] and md5[0][3] == md5[0][4] and md5[0][5] == "md5sum"
                  and any(x.endswith("/md5sum") for x in md5[0][6]), [p[:6] for p in programs])
+    checks.check("every recorded block in a process record", sm["stray_blocks"] == 0, sm["stray_blocks"])
     if label.endswith("filtered"):
         check_filtered(checks, out, procs)
     else:
