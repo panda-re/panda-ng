@@ -20,6 +20,7 @@
 #include "qemu/main-loop.h"
 #include "hw/core/cpu.h"
 #include "system/reset.h"
+#include "system/system.h"
 #include "cpu.h"
 #include "panda/plugin.h"
 #include "panda/panda_api.h"
@@ -73,6 +74,12 @@ static void pf_reset_register(void *opaque)
 {
     qemu_register_reset(pf_reset, NULL);
 }
+
+static void pf_machine_ready(Notifier *n, void *data)
+{
+    pf_reset_register(NULL);
+}
+static Notifier pf_machine_ready_notifier = { .notify = pf_machine_ready };
 
 static inline PfVcpu *pf_v(CPUState *cpu)
 {
@@ -365,7 +372,13 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     qatomic_set(&pf_used, pf_used | 1ULL << id);
     if (!pf_reset_asked) {
         pf_reset_asked = true;
-        aio_bh_schedule_oneshot(qemu_get_aio_context(), pf_reset_register, NULL);
+        if (qemu_get_aio_context()) {
+            aio_bh_schedule_oneshot(qemu_get_aio_context(), pf_reset_register, NULL);
+        } else {
+            /* before the machine exists (a filter added before it runs): there is no main loop
+             * and no reset machinery yet, and only this thread runs */
+            qemu_add_machine_init_done_notifier(&pf_machine_ready_notifier);
+        }
     }
     qemu_mutex_unlock(&pf_lock);
     if (first) {
