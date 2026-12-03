@@ -49,6 +49,7 @@
 #include "hw/core/cpu.h"
 #include "cpu.h"
 #include "panda/proc-provider.h"
+#include "panda-proc-int.h"
 #include "system/runstate.h"
 #include "panda/plugin.h"
 #include "panda/panda_api.h"
@@ -1508,32 +1509,16 @@ typedef struct CovImg {
     uint64_t base, end;
 } CovImg;
 
-static const PandaProcProvider *cov_prov;
+#define cov_prov panda_proc_prov     /* panda_proc.c */
 static bool cov_procs_lock_init;
 static GHashTable *cov_live;            /* CovProc by (pid, start): not ended */
 static uint64_t cov_proc_ids;
 static GPtrArray *cov_done;             /* CovProc, ended, with blocks */
-static char **cov_want;                 /* NULL: every process */
+static int cov_filter = -1;             /* the process filter of the wanted names; -1: every process */
+static bool cov_watching;               /* the provider watches on coverage's behalf */
 static uint64_t cov_switches, cov_snapshots;
 
-int panda_proc_provider_register(const PandaProcProvider *p)
-{
-    if (cov_prov && cov_prov != p) {
-        return -1;
-    }
-    cov_prov = p;
-    return 0;
-}
-
-void panda_proc_provider_unregister(const PandaProcProvider *p)
-{
-    if (cov_prov == p) {
-        panda_cov_procs_stop();
-        cov_prov = NULL;
-    }
-}
-
-void panda_proc_task_switched(CPUState *cpu)
+void panda_cov_task_switched(CPUState *cpu)
 {
     if (qatomic_read(&cov_procs_on)) {
         if (cov_inline) {
@@ -1553,19 +1538,6 @@ static gboolean cov_proc_equal(gconstpointer a, gconstpointer b)
 {
     const CovProc *x = a, *y = b;
     return x->pid == y->pid && x->start == y->start;
-}
-
-static bool cov_wanted(const char *name)
-{
-    if (!cov_want) {
-        return true;
-    }
-    for (char **w = cov_want; *w; w++) {
-        if (!strcmp(name, *w) || (strlen(*w) > 15 && !strncmp(name, *w, 15) && strlen(name) == 15)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static void cov_proc_free(gpointer p)
@@ -1653,7 +1625,9 @@ static void cov_proc_enter(CPUState *cpu, CovVcpu *v)
     uint64_t start;
     char name[64] = "?";
     CovProc *r, probe;
-    uint64_t gen = qatomic_read(&cov_procs_gen);
+    uint64_t gen = qatomic_read(&cov_procs_gen), mask;
+    int filter;
+    bool wanted;
 
     p->epoch = v->switch_epoch;
     if (!cov_prov->current_key(cpu, &pid, &start)) {
@@ -1673,6 +1647,10 @@ static void cov_proc_enter(CPUState *cpu, CovVcpu *v)
     if (cov_prov->current_name) {
         cov_prov->current_name(cpu, name, sizeof(name));
     }
+    /* the process filter's verdict (panda_proc.c; it sees a rename in @name) */
+    mask = panda_proc_filter_note(cpu, pid, start, name);
+    filter = qatomic_read(&cov_filter);
+    wanted = filter < 0 || (mask >> filter & 1);
     qemu_mutex_lock(&cov_procs_lock);
     cov_switches++;
     probe.pid = pid;
@@ -1689,20 +1667,20 @@ static void cov_proc_enter(CPUState *cpu, CovVcpu *v)
         r->blocks = g_array_new(false, false, sizeof(CovEntry));
         r->edges = g_array_new(false, false, sizeof(CovEntry));
         pstrcpy(r->name, sizeof(r->name), name);
-        r->wanted = cov_wanted(name);
+        r->wanted = wanted;
         g_hash_table_add(cov_live, r);
         g_hash_table_insert(cov_byid, &r->id, r);
     }
     if (strcmp(r->name, name)) {
         pstrcpy(r->name, sizeof(r->name), name);     /* renamed (prctl) */
-        r->wanted = r->wanted || cov_wanted(name);
+        r->wanted = r->wanted || wanted;
     }
     p->ctx = r->id;
     p->want = r->wanted;
     qemu_mutex_unlock(&cov_procs_lock);
 }
 
-void panda_proc_program_started(CPUState *cpu)
+void panda_cov_program_started(CPUState *cpu)
 {
     uint64_t start;
     int32_t pid;
@@ -1805,8 +1783,17 @@ static void cov_proc_new_block(CPUState *cpu, uint64_t ctx, uint64_t pc)
 
 int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *names)
 {
+    int filter = -1;
+
     if (!cov_prov || !cov_prov->watch) {
         return -1;
+    }
+    if (names) {
+        PandaProcFilterSpec spec = { .kind = PANDA_PROC_FILTER_NAME, .name = names };
+        filter = panda_proc_filter_add(&spec);
+        if (filter < 0) {
+            return -1;
+        }
     }
     if (!cov_procs_lock_init) {
         qemu_mutex_init(&cov_procs_lock);
@@ -1818,8 +1805,10 @@ int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *
         cov_byid = g_hash_table_new(g_int64_hash, g_int64_equal);
         cov_done = g_ptr_array_new();
     }
-    g_strfreev(cov_want);
-    cov_want = names ? g_strsplit(names, ",", -1) : NULL;
+    if (cov_filter >= 0) {
+        panda_proc_filter_remove(cov_filter);
+    }
+    qatomic_set(&cov_filter, filter);
     qatomic_inc(&cov_procs_gen);
     qemu_mutex_unlock(&cov_procs_lock);
     qatomic_set(&cov_procs_inline, true);
@@ -1827,8 +1816,9 @@ int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *
         return -1;
     }
     qatomic_set(&cov_procs_on, true);
-    if (cov_prov->watch) {
-        cov_prov->watch(true);
+    if (!cov_watching) {
+        cov_watching = true;
+        panda_proc_watch(true);
     }
     return 0;
 }
@@ -1858,8 +1848,13 @@ void panda_cov_procs_reset(void)
 
 void panda_cov_procs_stop(void)
 {
-    if (qatomic_read(&cov_procs_on) && cov_prov && cov_prov->watch) {
-        cov_prov->watch(false);
+    if (cov_watching) {
+        cov_watching = false;
+        panda_proc_watch(false);
+    }
+    if (cov_filter >= 0) {
+        panda_proc_filter_remove(cov_filter);
+        qatomic_set(&cov_filter, -1);
     }
     qatomic_set(&cov_procs_on, false);
     panda_cov_blocks_disable();

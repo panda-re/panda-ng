@@ -2,7 +2,7 @@
 
 # Callbacks
 
-53 callback types (`engine/src/include/panda/callbacks/cb-defs.h`). 27 fire; 16 are declared but have no call site in this engine yet, and 10 abort at registration. Register them from Python with the `@panda.cb_<name>` decorators, or from C with `panda_register_callback`. The decorator of a callback that doesn't fire raises NotImplementedError, saying why.
+54 callback types (`engine/src/include/panda/callbacks/cb-defs.h`). 28 fire; 16 are declared but have no call site in this engine yet, and 10 abort at registration. Register them from Python with the `@panda.cb_<name>` decorators, or from C with `panda_register_callback`. The decorator of a callback that doesn't fire raises NotImplementedError, saying why.
 
 The status comes from `pandare2.callbacks` (`python/core/pandare2/callbacks.py`); `tests/callbacks.py` registers every callback on each test image and fails if one listed as missing starts firing, so this table stays true.
 
@@ -63,6 +63,7 @@ Under KVM (`Panda(accel="kvm")`) only `after_loadvm`, `after_machine_init`, `mai
 | `start_block_exec` | fires | raises | Runs at the block's entry, after the entry interrupt/icount check and before its first guest instruction. |
 | `end_block_exec` | fires | raises | Runs after normal completion of the block's guest operations and outgoing PC update, before a direct link, indirect link or dispatcher return. |
 | `after_guest_hypercall` | fires | raises | Runs once for every guest hypercall after it has been answered, in live runs, while recording and in replay, whoever answered it: the embedding API's consumer, a guest_hypercall callback, or nobody. |
+| `proc_filter_changed` | fires | raises | Runs when the set of process filters (panda_proc_filter_add in panda_api.h) that a vCPU's current process satisfies changes: at a task switch or program start the process provider reports, when a filter is added or removed, and after a snapshot load or reset. |
 
 ## Signatures
 
@@ -119,3 +120,4 @@ Under KVM (`Panda(accel="kvm")`) only `after_loadvm`, `after_machine_init`, `mai
 - `start_block_exec`: `void (*start_block_exec)(CPUState *cpu, TranslationBlock* tb);`
 - `end_block_exec`: `void (*end_block_exec)(CPUState *cpu, TranslationBlock* tb);`
 - `after_guest_hypercall`: `void (*after_guest_hypercall)(CPUState *env, panda_hypercall_info *hc);`
+- `proc_filter_changed`: `void (*proc_filter_changed)(CPUState *env, uint64_t old_mask, uint64_t new_mask);`

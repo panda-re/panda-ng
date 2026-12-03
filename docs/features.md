@@ -31,6 +31,7 @@ ubuntu-24.04 images (see
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
 | [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [Process filters](#process-filter) | experimental | TCG | x86_64, aarch64, riscv64, mipsel, loongarch64 |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
@@ -378,6 +379,24 @@ process.
 **Tests:** `tests/blockcov.py`, `tests/blockcov_smp.py`
 
 **Engine patches:** 0113 ([series](reference/patches.md))
+
+<a id="process-filter"></a>
+## Process filters
+
+Up to 64 filters by pid, name, name prefix or exact process (pid, start time). Per vCPU, a mask of
+the filters the current process satisfies, evaluated from the process provider (osi_isf) at task
+switches, program starts, snapshot loads and resets, cached per process; reading it is one load,
+and the proc_filter_changed callback runs when it changes. Per-process coverage's process
+filter is one of them. Nothing runs per switch while no filter is registered.
+
+**Limits.** Needs a process provider (osi_isf). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read.
+
+**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `panda_proc_filter_add`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`
+
+**Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
+
+**Tests:** `tests/proc_filter.py`, `tests/blockcov_smp.py`
+
 
 <a id="kvm"></a>
 ## KVM

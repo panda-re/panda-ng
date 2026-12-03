@@ -341,6 +341,9 @@ static bool guest_hypercall_run(CPUState *env, bool observers)
 MAKE_CALLBACK(void, AFTER_GUEST_HYPERCALL, after_guest_hypercall,
                     CPUState*, env, panda_hypercall_info*, hc)
 
+MAKE_CALLBACK(void, PROC_FILTER_CHANGED, proc_filter_changed,
+                    CPUState*, env, uint64_t, old_mask, uint64_t, new_mask)
+
 /*
  * The hypercall in progress on this vCPU thread, from panda_guest_hypercall_begin() to its
  * answer. observed: the observe-only guest_hypercall callbacks have run for it. active: an
