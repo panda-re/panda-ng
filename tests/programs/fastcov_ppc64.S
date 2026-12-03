@@ -1,5 +1,7 @@
 /* tests/blockcov_smp.py's program on ppc64 (both byte orders): fastcov_aarch64.S's loop without
- * the hypercalls (the input is 0, on the stack), 64 rounds, then exit(0). */
+ * the hypercalls (the input is 0, on the stack), 64 rounds, then exit(0). ELFv2 (the kernel
+ * otherwise takes the entry for an ELFv1 function descriptor). */
+    .abiversion 2
     .globl _start
 _start:
     li 3, 0
