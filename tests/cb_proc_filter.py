@@ -11,7 +11,10 @@ runs on the other vCPU. Checks:
   filter: never in the other copy, the shell loop, or the kernel threads;
 - the workload finishes (a filtered block callback does not stall a guest with more vCPUs);
 - a callback type the dispatcher does not filter refuses a filter (ValueError), an unknown
-  callback name raises RuntimeError.
+  callback name raises RuntimeError;
+- then: a filter removed while its callback is registered stops that callback; filters beyond
+  the 64th are refused (-ENOSPC); unloading osi_isf (the provider) with filters and filtered
+  callbacks registered does not crash, and the callbacks stop (no process satisfies a filter).
 --smp 1 for the machines that boot one CPU (mips).
 """
 import argparse
@@ -53,7 +56,8 @@ def counter(n):
         s = S[n]
         s["calls"] += 1
         s["cpus"].add(cpu.cpu_index)
-        if not panda.proc_filter_mask(cpu) & bit:
+        M["last"] = panda.proc_filter_mask(cpu)
+        if not M["last"] & bit:
             s["bad"] += 1
     return blocks
 
@@ -91,6 +95,8 @@ elf = base64.b64decode(fastcov_programs.PROGRAMS[agent_key(m.image)])
 W = ("i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done & "
      f"j=0; while [ $j -lt {opt.runs} ]; do /tmp/pfcbname; /tmp/pfcbother; j=$((j+1)); done; wait")
 T = {}
+E = {}
+M = {}
 
 
 @panda.queue_blocking
@@ -101,6 +107,29 @@ def drive():
     t = time.monotonic()
     agent.run(W)
     T["run"] = time.monotonic() - t
+    once = "/tmp/pfcbname; /tmp/pfcbother"
+    # a filter removed while a callback uses it: that callback no longer runs
+    panda.proc_filter_remove(FID["pfcbother"])
+    E["removed"] = {n: S[n]["calls"] for n in NAMES}
+    agent.run(once)
+    E["after_remove"] = {n: S[n]["calls"] for n in NAMES}
+    # more than PANDA_PROC_FILTER_MAX (64) filters: the 64th registered one is the last
+    extra = []
+    try:
+        for i in range(65):
+            extra.append(panda.proc_filter_add(name=f"pfnone{i}"))
+    except RuntimeError as e:
+        E["full"] = (len(extra), str(e))
+    for f in extra:
+        panda.proc_filter_remove(f)
+    # the provider unloads with filters and filtered callbacks registered: no process satisfies
+    # them any more, so the callbacks stop; the guest keeps running
+    panda.unload_plugin("osi_isf")
+    agent.run("true")
+    E["unloaded"] = {n: S[n]["calls"] for n in NAMES}
+    agent.run(once)
+    E["after_unload"] = {n: S[n]["calls"] for n in NAMES}
+    E["mask_after_unload"] = M.get("last")
     panda.end_analysis()
 
 
@@ -109,6 +138,14 @@ print("CBPF", agent_key(m.image), f"smp={opt.smp}", "run=%.2fs" % T.get("run", -
       {n: {"calls": S[n]["calls"], "bad": S[n]["bad"], "cpus": sorted(S[n]["cpus"])} for n in NAMES},
       flush=True)
 checks.check("the workload finishes", "run" in T, T)
+print("CBPF-EDGE", E, flush=True)
+checks.check("a removed filter's callback no longer runs (the other still does)",
+             E.get("after_remove", {}).get("pfcbother") == E.get("removed", {}).get("pfcbother")
+             and E["after_remove"]["pfcbname"] > E["removed"]["pfcbname"], E)
+checks.check("more than 64 filters: -ENOSPC after the 64th", E.get("full", (0, ""))[0] == 64 - (len(NAMES) - 1)
+             and "No space" in E["full"][1], E.get("full"))
+checks.check("the provider unloaded: no crash, the filtered callbacks stop",
+             "after_unload" in E and E["after_unload"] == E["unloaded"], E)
 for n in NAMES:
     checks.check(f"{n}: the filtered callback runs", S[n]["calls"] > 0, S[n]["calls"])
     checks.check(f"{n}: it never runs on a vCPU outside its filter", S[n]["bad"] == 0,
