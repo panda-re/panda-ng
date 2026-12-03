@@ -230,7 +230,9 @@ void panda_enable_callback_with_context(void *plugin, panda_cb_type type, panda_
  * filters in @mask, (mask & panda_proc_filter_mask(cpu)) == 0, before calling it. The check is
  * made only for a callback that has a filter. Supported for the block, instruction and memory
  * execution callbacks (panda_callback_proc_filter_supported()). A filter removed later clears
- * its bit in every vCPU's mask, so a callback whose filters are all removed no longer runs.
+ * its bit in every vCPU's mask, so a callback whose filters are all removed no longer runs (until
+ * a new filter gets one of their ids: clear the mask first). Without a provider (osi_isf
+ * unloaded) no process satisfies a filter, so filtered callbacks do not run.
  * Independent of enable/disable. Any thread.
  *
  * Return: true; false if the callback is not registered, or @mask is not 0 and @type does not
