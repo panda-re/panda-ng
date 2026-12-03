@@ -204,7 +204,10 @@ filter, 0 for every process). Supported for `before_block_exec`, `after_block_ex
 `start_block_exec`, `end_block_exec`, `before_block_exec_invalidate_opt`, `insn_exec` and the
 `virt_mem_*`/`phys_mem_*` callbacks (`panda_callback_proc_filter_supported`); other types refuse
 a mask. A callback without a filter costs one load from its own list node more than before. A
-filter removed later clears its bit in every vCPU's mask, so its callbacks stop running.
+filter removed later clears its bit in every vCPU's mask, so its callbacks stop running; a new
+filter may get the same id, so clear a removed filter's bit from callbacks and hooks first. If
+the provider unloads, the filters stay registered but no process satisfies them: every mask
+becomes 0 and filtered callbacks and hooks stop running.
 
 ### Limits
 
