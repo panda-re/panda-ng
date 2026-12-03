@@ -729,19 +729,23 @@ bool paired(CPUState *cpu) {
     bool in_kernel = panda_in_kernel_mode(cpu);
     uint64_t pc = in_kernel ? panda_current_pc(cpu) : 0;
 #if defined(TARGET_LOONGARCH64)
-    // LoongArch has no address-space change callback, so pairing is asked for in user mode too;
-    // there, the exception entry (CSR.EENTRY, the kernel's exception handlers in its text) gives
-    // the kernel image's place. A miss there doesn't count as a failed search.
-    bool from_eentry = !in_kernel;
-    static uint64_t eentry_tried;   // searched once per value
-    if (from_eentry) {
+    // LoongArch has no address-space change callback, so pairing is asked for in user mode too.
+    // The exception entry (CSR.EENTRY) is the kernel's exception_handlers array (in .bss, not in
+    // the text; per-CPU pages instead with NUMA), so it gives the slide directly, in either mode.
+    {
+        static uint64_t eentry_tried;   // tried once per value
         CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
-        pc = env->sys_state ? env->sys_state->CSR_EENTRY : 0;
-        if (pc == eentry_tried) pc = 0;
-        else eentry_tried = pc;
+        uint64_t ee = env->sys_state ? env->sys_state->CSR_EENTRY : 0;
+        uint64_t eh = syms.get("exception_handlers").value_or(0);
+        if (ee && eh && ee != eentry_tried) {
+            eentry_tried = ee;
+            uint64_t s = ee - eh;
+            if (!(s & (PAGE_SIZE_GUEST - 1)) && try_slide(cpu, banner, s)) {
+                pair_done(cpu, s, "banner, init_task, KASLR slide from the exception entry");
+                return true;
+            }
+        }
     }
-#else
-    const bool from_eentry = false;
 #endif
     if (pc && is_kernel_ptr(pc)) {
         // The kernel image moved by s: [_stext, _etext] + s holds the pc.
@@ -764,7 +768,7 @@ bool paired(CPUState *cpu) {
             }
         }
         // A pc outside the kernel image (a module, the vDSO) proves nothing; a few tries.
-        if (!from_eentry && ++kernel_searches >= 20) {
+        if (++kernel_searches >= 20) {
             pair_fail(banner_seen ? "linux_banner differs from the ISF's (\"" + got.substr(0, got.find('\n')) +
                                         "\" against \"" + isf_banner + "\") and no KASLR slide fits"
                                   : "linux_banner is unreadable at its ISF address and no KASLR slide fits");
@@ -1393,7 +1397,7 @@ PandaProcImage *provider_images(CPUState *cpu, uint32_t *count) {
 void provider_watch(bool on) {
     engine_watching.store(on, std::memory_order_relaxed);
 #if defined(TARGET_LOONGARCH64)
-    // No address-space change callback here to pair at: pair now (from CSR.EENTRY in user mode).
+    // No address-space change callback here to pair at: pair now (from CSR.EENTRY, or the pc).
     if (on && pair_state == Pair::Pending) {
         if (CPUState *cpu = panda_cpu_by_index(0)) paired(cpu);
     }
