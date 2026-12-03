@@ -17,6 +17,9 @@ instruction, once per run):
 - proc_filter=<id of a pid filter for the first hkb process>, added at that process's program
   start (osi_isf's on_osi_isf_program, before its first instruction): hits only in that process,
   as many as the unfiltered hook; the later hkb runs have other pids.
+- proc_filter=[two filter ids] (by name hka, by name hkb): hits in both programs' processes;
+- then: removing one of those filters leaves the hook with the other; unloading osi_isf (the
+  provider) does not crash, the filtered hooks stop and the unfiltered ones go on.
 A hit's process is osi's current process (pid, name). Every program at that address counts for
 the unfiltered hooks (busybox may run code there too): only hka's and hkb's hits are compared.
 Hits are compared per process with the unfiltered hook's, not with R: an instruction that faults
@@ -58,8 +61,9 @@ end = "<" if elf[5] == 1 else ">"
 entry = struct.unpack_from(end + ("Q" if elf[4] == 2 else "I"), elf, 24)[0]
 
 panda.load_plugin("hooks")
-HITS = {k: [] for k in ("early", "name", "pid", "all")}
+HITS = {k: [] for k in ("early", "name", "pid", "all", "multi")}
 S = {"hkb": None, "pidf": None}
+E = {}
 osi = None
 
 
@@ -90,6 +94,8 @@ panda.load_plugin("osi_isf", {"isf": isf})
 osi = panda.plugins["osi"]
 panda.hook(entry, kernel=False, procname="hka")(counter("name"))
 panda.hook(entry, kernel=False)(counter("all"))
+FAB = [panda.proc_filter_add(name="hka"), panda.proc_filter_add(name="hkb")]
+panda.hook(entry, kernel=False, proc_filter=FAB)(counter("multi"))
 
 
 @panda.ppp("osi_isf", "on_osi_isf_program")
@@ -113,10 +119,25 @@ def drive():
     agent.run("ln -sf /tmp/hkprog /tmp/hka; ln -sf /tmp/hkprog /tmp/hkb")
     loop = "(while :; do /bin/true; done) & "
     agent.run(loop + "i=0; while [ $i -lt %d ]; do /tmp/hka; /tmp/hkb; i=$((i+1)); done; kill $!" % R)
+    E["main"] = {k: len(v) for k, v in HITS.items()}
+    # a filter removed while a hook uses it: the hook keeps its other filter
+    panda.proc_filter_remove(FAB[1])
+    n = len(HITS["multi"])
+    agent.run("/tmp/hka; /tmp/hkb")
+    E["removed"] = [x[1] for x in HITS["multi"][n:]]
+    # the provider unloads with filtered hooks registered: they stop, unfiltered hooks go on
+    panda.unload_plugin("osi_isf")
+    agent.run("true")
+    before = {k: len(v) for k, v in HITS.items()}
+    agent.run("/tmp/hka; /tmp/hkb")
+    E["unloaded"] = {k: len(v) - before[k] for k, v in HITS.items()}
     panda.end_analysis()
 
 
 panda.run()
+main = E.get("main", {})
+for k in HITS:
+    HITS[k] = HITS[k][:main.get(k, len(HITS[k]))]
 by = {k: Counter(n for _, n in v) for k, v in HITS.items()}
 per = {k: Counter(p for p, n in v if n in ("hka", "hkb")) for k, v in HITS.items()}
 names = {p: n for v in HITS.values() for p, n in v}
@@ -133,4 +154,13 @@ checks.check("procname='hka': only hka's processes, each as often as unfiltered"
 checks.check("pid filter (by id): only the first hkb's process, as often as unfiltered",
              S["hkb"] is not None and set(p for p, _ in HITS["pid"]) == {S["hkb"]}
              and len(HITS["pid"]) == per["all"][S["hkb"]], (S["hkb"], HITS["pid"][:5], per["all"].get(S["hkb"])))
+want = Counter({p: c for p, c in per["all"].items() if names[p] in ("hka", "hkb")})
+checks.check("proc_filter=[hka filter, hkb filter]: both programs' processes, each as often as unfiltered",
+             per["multi"] == want, (dict(per["multi"]), dict(want)))
+print("HOOKSPROC-EDGE", E, flush=True)
+checks.check("a filter removed while a hook uses it: the hook keeps its other filter only",
+             E.get("removed") is not None and set(E["removed"]) == {"hka"}, E.get("removed"))
+u = E.get("unloaded", {})
+checks.check("the provider unloaded: no crash, filtered hooks stop, unfiltered ones go on",
+             u.get("all", 0) > 0 and u.get("early", 0) > 0 and u.get("name") == 0 and u.get("multi") == 0, u)
 sys.exit(checks.report())
