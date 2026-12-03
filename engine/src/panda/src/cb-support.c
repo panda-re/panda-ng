@@ -3,6 +3,7 @@
 #include "cpu.h"
 #include "panda/debug.h"
 #include "panda/plugin.h"
+#include "callbacks-int.h"
 #include "panda/callbacks/cb-support.h"
 #include "panda/common.h"
 
@@ -63,7 +64,7 @@ void PCB(after_block_exec)(CPUState *cpu, TranslationBlock *tb, uint8_t exitCode
 void PCB(before_block_exec_dispatch)(CPUState *cpu, TranslationBlock *tb) {
     panda_cb_list *plist;
     for (plist = panda_cbs[PANDA_CB_BEFORE_BLOCK_EXEC]; plist != NULL; plist = panda_cb_list_next(plist)) {
-        if (plist->enabled)
+        if (panda_cb_runs(plist, cpu))
             plist->entry.before_block_exec(plist->context, cpu, tb);
     }
 }
@@ -74,7 +75,7 @@ void panda_cb_trampoline_before_block_exec(void* context, CPUState *cpu, Transla
 void PCB(after_block_exec_dispatch)(CPUState *cpu, TranslationBlock *tb, uint8_t exitCode) {
     panda_cb_list *plist;
     for (plist = panda_cbs[PANDA_CB_AFTER_BLOCK_EXEC]; plist != NULL; plist = panda_cb_list_next(plist)) {
-        if (plist->enabled)
+        if (panda_cb_runs(plist, cpu))
             plist->entry.after_block_exec(plist->context, cpu, tb, exitCode);
     }
 }
@@ -88,7 +89,7 @@ bool PCB(before_block_exec_invalidate_opt)(CPUState *cpu, TranslationBlock *tb) 
     bool invalidate = false;
     for (plist = panda_cbs[PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT]; plist != NULL;
          plist = panda_cb_list_next(plist)) {
-        if (plist->enabled)
+        if (panda_cb_runs(plist, cpu))
             invalidate |= plist->entry.before_block_exec_invalidate_opt(plist->context, cpu, tb);
     }
     return invalidate;
@@ -138,14 +139,23 @@ MAKE_CALLBACK(bool, AFTER_INSN_TRANSLATE, after_insn_translate,
 //MAKE_CALLBACK(void, START_BLOCK_EXEC, start_block_exec,
 //                    CPUState*, env, TranslationBlock*, tb)
 
-MAKE_CALLBACK(void, END_BLOCK_EXEC, end_block_exec,
-                    CPUState*, env, TranslationBlock*, tb)
+// Not macroized: a callback can carry a process filter (panda_callback_set_proc_filter).
+void PCB(end_block_exec)(CPUState *env, TranslationBlock *tb) {
+    panda_cb_list *plist;
+    for (plist = panda_cbs[PANDA_CB_END_BLOCK_EXEC]; plist != NULL; plist = panda_cb_list_next(plist)) {
+        if (panda_cb_runs(plist, env))
+            plist->entry.end_block_exec(plist->context, env, tb);
+    }
+}
+void panda_cb_trampoline_end_block_exec(void* context, CPUState *env, TranslationBlock *tb) {
+    (*(panda_cb*)context).end_block_exec(env, tb);
+}
 
 // Non-macroized version for SBE - if panda_please_retranslate is set, we'll break
 void PCB(start_block_exec)(CPUState *cpu, TranslationBlock *tb) {
     panda_cb_list *plist;
     for (plist = panda_cbs[PANDA_CB_START_BLOCK_EXEC]; plist != NULL; plist = panda_cb_list_next(plist)) {
-        if (plist->enabled)
+        if (panda_cb_runs(plist, cpu))
             plist->entry.start_block_exec(plist->context, cpu, tb);
     }
 
@@ -191,7 +201,7 @@ static inline hwaddr get_paddr(CPUState *cpu, uint64_t addr, void *ram_ptr) {
 int PCB(insn_exec)(CPUState *env, uint64_t pc) {
     panda_cb_list *plist;
     for (plist = panda_cbs[PANDA_CB_INSN_EXEC]; plist != NULL; plist = panda_cb_list_next(plist)) {
-        if (plist->enabled) plist->entry.insn_exec(plist->context, env, pc);
+        if (panda_cb_runs(plist, env)) plist->entry.insn_exec(plist->context, env, pc);
     }
     return 0;
 }
@@ -203,35 +213,35 @@ void PCB(mem_access)(CPUState *env, uint64_t pc, uint64_t addr, uint64_t paddr,
     panda_cb_list *plist;
     if (is_before && is_store) {
         for (plist = panda_cbs[PANDA_CB_VIRT_MEM_BEFORE_WRITE]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.virt_mem_before_write(plist->context, env, pc, addr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.virt_mem_before_write(plist->context, env, pc, addr, size, buf);
         }
         if (paddr == -1) return;
         for (plist = panda_cbs[PANDA_CB_PHYS_MEM_BEFORE_WRITE]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.phys_mem_before_write(plist->context, env, pc, paddr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.phys_mem_before_write(plist->context, env, pc, paddr, size, buf);
         }
     } else if (is_before) {
         for (plist = panda_cbs[PANDA_CB_VIRT_MEM_BEFORE_READ]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.virt_mem_before_read(plist->context, env, pc, addr, size);
+            if (panda_cb_runs(plist, env)) plist->entry.virt_mem_before_read(plist->context, env, pc, addr, size);
         }
         if (paddr == -1) return;
         for (plist = panda_cbs[PANDA_CB_PHYS_MEM_BEFORE_READ]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.phys_mem_before_read(plist->context, env, pc, paddr, size);
+            if (panda_cb_runs(plist, env)) plist->entry.phys_mem_before_read(plist->context, env, pc, paddr, size);
         }
     } else if (is_store) {
         for (plist = panda_cbs[PANDA_CB_VIRT_MEM_AFTER_WRITE]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.virt_mem_after_write(plist->context, env, pc, addr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.virt_mem_after_write(plist->context, env, pc, addr, size, buf);
         }
         if (paddr == -1) return;
         for (plist = panda_cbs[PANDA_CB_PHYS_MEM_AFTER_WRITE]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.phys_mem_after_write(plist->context, env, pc, paddr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.phys_mem_after_write(plist->context, env, pc, paddr, size, buf);
         }
     } else {
         for (plist = panda_cbs[PANDA_CB_VIRT_MEM_AFTER_READ]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.virt_mem_after_read(plist->context, env, pc, addr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.virt_mem_after_read(plist->context, env, pc, addr, size, buf);
         }
         if (paddr == -1) return;
         for (plist = panda_cbs[PANDA_CB_PHYS_MEM_AFTER_READ]; plist != NULL; plist = panda_cb_list_next(plist)) {
-            if (plist->enabled) plist->entry.phys_mem_after_read(plist->context, env, pc, paddr, size, buf);
+            if (panda_cb_runs(plist, env)) plist->entry.phys_mem_after_read(plist->context, env, pc, paddr, size, buf);
         }
     }
 }

@@ -1124,6 +1124,29 @@ class Panda(TaintMixin):
         ''' The filters cpu's current process satisfies, as a bit mask (C: panda_proc_filter_mask). '''
         return self.libpanda.panda_proc_filter_mask(cpu)
 
+    def set_callback_proc_filter(self, name, proc_filter):
+        '''
+        Run the registered callback name only on a vCPU whose current process satisfies one of
+        the process filters proc_filter: an id from proc_filter_add, a list of ids, or None (or
+        []) for every process again (C: panda_callback_set_proc_filter). The engine checks the
+        filter before the call, so a vCPU in another process never enters the callback.
+        Block, instruction and memory execution callbacks only; ValueError otherwise.
+        '''
+        if name not in self.registered_callbacks:
+            raise RuntimeError(f"No callback has been registered with name {name!r}")
+        ids = [] if proc_filter is None else (
+            [proc_filter] if isinstance(proc_filter, int) else list(proc_filter))
+        mask = 0
+        for fid in ids:
+            if not 0 <= fid < 64:
+                raise ValueError(f"set_callback_proc_filter: bad filter id {fid}")
+            mask |= 1 << fid
+        reg = self.registered_callbacks[name]
+        if not self.libpanda.panda_callback_set_proc_filter_helper(
+                reg['handle'], reg['callback'].number, reg['pcb'], mask):
+            raise ValueError(f"callback {name!r}: a process filter is not supported for "
+                             f"{reg['callback'].name}")
+
     def _finish_timer(self, start, msg):
         ''' Print how long some (main_loop_wait) task took '''
         t = time() - start

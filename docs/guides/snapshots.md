@@ -188,6 +188,24 @@ Hooks take a process filter too: `panda.hook(addr, procname="md5sum")` (or `pid=
 `proc_filter=fid` for a filter made as above) runs only in that process; in C, `struct hook`'s
 `proc` (a spec) or `proc_mask` (filter ids). See plugins/hooks/README.md, "Process filters".
 
+So do the block, instruction and memory execution callbacks. The dispatcher checks a callback's
+filter before calling it, so on a vCPU in another process the callback is not entered at all (for
+a Python callback, that vCPU never takes the GIL for it):
+
+```python
+@panda.cb_before_block_exec
+def blocks(cpu, tb):
+    ...
+panda.set_callback_proc_filter("blocks", fid)   # a list of ids for any of them; None for all
+```
+
+In C, `panda_callback_set_proc_filter(plugin, type, cb, mask)` (plugin.h; mask: bit id per
+filter, 0 for every process). Supported for `before_block_exec`, `after_block_exec`,
+`start_block_exec`, `end_block_exec`, `before_block_exec_invalidate_opt`, `insn_exec` and the
+`virt_mem_*`/`phys_mem_*` callbacks (`panda_callback_proc_filter_supported`); other types refuse
+a mask. A callback without a filter costs one load from its own list node more than before. A
+filter removed later clears its bit in every vCPU's mask, so its callbacks stop running.
+
 ### Limits
 
 - TCG only, and not while recording or replaying: both calls return -1 there (under
