@@ -19,6 +19,8 @@ a shell, while a shell loop runs on the other vCPU. Checks:
   and its new mask is the current process's;
 - the pid filter follows the pid into the next process, the exact-process filter does not;
 - adding a filter without a process provider fails (RuntimeError, -ENODEV).
+- then osi_isf (the provider) unloads with the filters registered: every mask becomes 0, through
+  proc_filter_changed, and proc_filter_add is refused.
 --smp 1 for the machines that boot one CPU (mips).
 """
 import argparse
@@ -92,6 +94,9 @@ def truth(cpu):
     return (p.pid, p.create_time, ffi.string(p.name).decode(errors="replace") if p.name != ffi.NULL else "")
 
 
+U = {}
+
+
 @panda.cb_proc_filter_changed
 def changed(cpu, old, new):
     # on the vCPU's thread, at the provider's switch or program start or a filter's refresh: the
@@ -100,12 +105,14 @@ def changed(cpu, old, new):
     S["events"] += 1
     key = truth(cpu)
     if old == new or old != S["last"].get(i, 0) or panda.proc_filter_mask(cpu) != new or \
-            (key is not None and expected(*key) != new):
+            (key is not None and "gone" not in U and expected(*key) != new):
         S["badev"].append((i, key, hex(old), hex(new), hex(S["last"].get(i, 0))))
     S["last"][i] = new
 
 
 def check(cpu, where):
+    if "gone" in U:     # the provider unloaded: the masks are 0 (checked at the end)
+        return
     key = truth(cpu)
     if key is None:
         return
@@ -178,6 +185,21 @@ def drive():
     # pids recycle at 300 once pid_max is its least (RESERVED_PIDS + 1): the victims share one pid
     agent.run("echo 301 > /proc/sys/kernel/pid_max; i=0; while [ $i -lt 320 ]; do (:); i=$((i+1)); done; "
               "/tmp/pfvictim; /tmp/pfvictim; /tmp/pfvictim")
+    # the provider unloads with filters registered (the agent's pid filter matches here): every
+    # mask becomes 0, with a proc_filter_changed where it was not; new filters are refused
+    n = S["events"]
+    U["gone"] = True
+    panda.unload_plugin("osi_isf")
+    agent.run("true")
+    agent.run("/tmp/pfexact")
+    U["events"] = S["events"] - n
+    U["last"] = dict(S["last"])
+    U.pop("gone")
+    try:
+        panda.proc_filter_add(name="init")
+        U["add"] = "added"
+    except RuntimeError as e:
+        U["add"] = str(e)
     panda.end_analysis()
 
 
@@ -204,4 +226,8 @@ checks.check("every program start (incl. exec from a shell): mask exact before i
              all(firsts) and len(firsts) >= 6, by)
 checks.check("pid reused by a later victim: pid filter on, exact-process filter off there", len(reused) >= 1,
              (v, sorted(S["victim_runs"])))
+print("PROCFILTER-UNLOAD", U, flush=True)
+checks.check("provider unloaded: every vCPU's last proc_filter_changed is to 0; proc_filter_add refused",
+             U.get("events", 0) > 0 and not any(U["last"].values())
+             and "No such device" in U["add"], U)
 sys.exit(checks.report())
