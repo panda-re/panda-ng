@@ -14,7 +14,8 @@ PANDAENDCOMMENT */
  * add_hook() on the engine's address hooks (panda/address-hook.h).
  *
  * Each hooked address is a site: one engine hook whose callback (on_hit) walks the hooks added
- * there and filters them in C, by asid (the engine's panda_current_asid) and kernel/user mode, before calling
+ * there and filters them in C, by asid (the engine's panda_current_asid), kernel/user mode and
+ * process (the engine's process filters: one load of panda_proc_filter_mask), before calling
  * each one's function and emitting hooks.hit (hooks_events.h). The hooks at an address are an
  * array that writers replace and vCPUs read without a lock: the vCPUs run hooks inside an RCU
  * read-side critical section, so a replaced array and a removed hook are freed by the engine after
@@ -30,6 +31,7 @@ PANDAENDCOMMENT */
 
 #include "panda.h"
 #include <cassert>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -53,7 +55,15 @@ struct hook_list {
     uint32_t n;
     bool any_asid;          // a hook filters by asid: on_hit reads the asid
     bool any_mode;          // a hook filters by kernel/user mode
+    bool any_proc;          // a hook filters by process: on_hit reads the vCPU's filter mask
     struct hook *h[];       // the plugin's copies: hooks with an asid first, then asid 0 ones
+};
+
+// The plugin's copy of a hook, with the process filter it added for the hook's spec (-1: none).
+// h first: the copy is handed out, and freed, as a struct hook *.
+struct hook_copy {
+    struct hook h;
+    int owned_filter;
 };
 
 struct hook_site {
@@ -91,7 +101,20 @@ static void list_finish(hook_list *l)
     for (uint32_t i = 0; i < l->n; i++) {
         l->any_asid |= l->h[i]->asid != 0;
         l->any_mode |= l->h[i]->km != MODE_ANY;
+        l->any_proc |= l->h[i]->proc_mask != 0;
     }
+}
+
+// Free the plugin's copy @h after a grace period (a vCPU may still be in its function), and
+// remove the process filter it owns.
+static void hook_free(struct hook *h)
+{
+    struct hook_copy *c = (struct hook_copy *)h;
+
+    if (c->owned_filter >= 0) {
+        panda_proc_filter_remove(c->owned_filter);
+    }
+    panda_free_rcu(c);
 }
 
 // Publish @l (NULL if empty) as @s's hooks, with writers held. The old array is freed after the
@@ -140,7 +163,7 @@ static void site_drop_disabled(hook_site *s)
         if (j < kept.size() && kept[j] == cur->h[i]) {
             l->h[j++] = cur->h[i];
         } else {
-            panda_free_rcu(cur->h[i]);      // a vCPU may still be in its function
+            hook_free(cur->h[i]);
         }
     }
     if (l) {
@@ -192,6 +215,7 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
     }
     target_ulong asid = l->any_asid ? panda_current_asid(cpu) : 0;
     bool in_kernel = l->any_mode ? panda_in_kernel_external(cpu) : false;
+    uint64_t procs = l->any_proc ? panda_proc_filter_mask(cpu) : 0;
     for (uint32_t i = 0; i < l->n; i++) {
         struct hook *h = l->h[i];
         if (!hook_enabled(h)) {
@@ -203,6 +227,9 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
         }
         if (!(h->km == MODE_ANY || (in_kernel && h->km == MODE_KERNEL_ONLY) ||
               (!in_kernel && h->km == MODE_USER_ONLY))) {
+            continue;
+        }
+        if (h->proc_mask && !(h->proc_mask & procs)) {
             continue;
         }
         if (!tb) {
@@ -231,15 +258,28 @@ void disable_hooking() {
 
 static bool same_hook(const struct hook *a, const struct hook *b)
 {
-    return a->asid == b->asid && a->type == b->type &&
+    return a->asid == b->asid && a->type == b->type && a->proc_mask == b->proc_mask &&
            a->cb.before_tcg_codegen == b->cb.before_tcg_codegen;
 }
 
-void add_hook(struct hook* h) {
+int add_hook(struct hook* h) {
     // A disabled hook never runs, and nothing can enable the plugin's copy: there is nothing to
     // add.
     if (h == NULL || !h->enabled) {
-        return;
+        return 0;
+    }
+    int owned = -1;
+    if (h->proc != NULL) {
+        // The first use of a process filter is where hooks needs a process provider (osi_isf):
+        // without one the engine refuses the filter, and so this hook. Hooks does not load one.
+        owned = panda_proc_filter_add(h->proc);
+        if (owned < 0) {
+            fprintf(stderr, "hooks: hook at 0x%" PRIx64 " not added: its process filter was "
+                    "refused (%s)%s\n", h->addr, strerror(-owned),
+                    owned == -ENODEV ? "; process filters need a process provider: load osi_isf "
+                    "(with the kernel's ISF) before adding a hook with one" : "");
+            return owned;
+        }
     }
     std::lock_guard<std::mutex> g(writers);
     hook_site *&s = sites[h->addr];
@@ -251,16 +291,23 @@ void add_hook(struct hook* h) {
     hook_list *cur = s->list;
     uint32_t n = cur ? cur->n : 0, at = n;
 
-    // The same function at the same address, asid and type is added once (syscalls2 adds its
-    // return hook on every system call).
-    for (uint32_t i = 0; i < n; i++) {
+    // The same function at the same address, asid, process mask and type is added once
+    // (syscalls2 adds its return hook on every system call). A hook with a spec gets a filter of
+    // its own: it is always added.
+    for (uint32_t i = 0; h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
-            return;
+            return 0;
         }
     }
-    struct hook *copy = (struct hook *)malloc(sizeof(*copy));
-    assert(copy != NULL);
-    *copy = *h;
+    struct hook_copy *c = (struct hook_copy *)malloc(sizeof(*c));
+    assert(c != NULL);
+    c->h = *h;
+    c->owned_filter = owned;
+    struct hook *copy = &c->h;
+    copy->proc = NULL;                  // the caller's spec need not outlive the call
+    if (owned >= 0) {
+        copy->proc_mask |= 1ull << owned;
+    }
     if (copy->asid != 0) {
         // after the other hooks with an asid, before the asid 0 ones
         for (at = 0; at < n && cur->h[at]->asid != 0; at++) {
@@ -272,6 +319,7 @@ void add_hook(struct hook* h) {
     }
     list_finish(l);
     site_publish(s, l);
+    return 0;
 }
 
 bool init_plugin(void *_self) {
@@ -304,7 +352,7 @@ void uninit_plugin(void *self) {
         hook_site *s = it.second;
         if (s->list) {
             for (uint32_t i = 0; i < s->list->n; i++) {
-                panda_free_rcu(s->list->h[i]);
+                hook_free(s->list->h[i]);
             }
         }
         site_publish(s, NULL);
