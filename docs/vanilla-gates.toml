@@ -1609,6 +1609,20 @@ current_gate = "A new registration API and dyn callback type. Nothing is emitted
 required_action = "None beyond keeping block-list coverage off in vanilla: no generator is registered then."
 vanilla_verified = false
 
+[[patch]]
+id = "0115"
+file = "engine/patches/11.1.2/0115-panda-asid_changed-on-loongarch-CSR.ASID-writes.patch"
+sha256 = "aeab01986d28ccc41ef086ef4785803170f33edca763debee2f108b455ad81df"
+class = "runtime-gate"
+capability = "asid-observation"
+paths = ["target/loongarch/tcg/csr_helper.c"]
+functions = ["helper_csrwr_asid", "panda_asid_reg_write"]
+hunk_contexts = ["target_ulong helper_csrwr_asid(CPULoongArchState *env, target_ulong val)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "LoongArch CSR.ASID callback path not explicit vanilla-gated"
+required_action = "Guard capability admission and every changed execution/load/save/reset path; explicit vanilla must select upstream behavior, including failure and no-subscriber paths."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"
