@@ -17,6 +17,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/thread.h"
+#include "qemu/main-loop.h"
 #include "hw/core/cpu.h"
 #include "system/reset.h"
 #include "cpu.h"
@@ -58,11 +59,19 @@ static uint64_t pf_gen = 1;
 static GHashTable *pf_cache;    /* PfProc by key */
 static PfVcpu pf_vcpu[PANDA_COV_MAX_CPUS];
 static int pf_watchers;
-static bool pf_reset_registered;
+static bool pf_reset_asked;
+
+static void pf_reset(void *opaque);
 
 static void __attribute__((constructor)) pf_init(void)
 {
     qemu_mutex_init(&pf_lock);
+}
+
+/* The reset handler, registered at the first filter, from the main loop (it needs the BQL). */
+static void pf_reset_register(void *opaque)
+{
+    qemu_register_reset(pf_reset, NULL);
 }
 
 static inline PfVcpu *pf_v(CPUState *cpu)
@@ -354,9 +363,9 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     pf_gen++;
     first = !pf_used;
     qatomic_set(&pf_used, pf_used | 1ULL << id);
-    if (!pf_reset_registered) {
-        qemu_register_reset(pf_reset, NULL);
-        pf_reset_registered = true;
+    if (!pf_reset_asked) {
+        pf_reset_asked = true;
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), pf_reset_register, NULL);
     }
     qemu_mutex_unlock(&pf_lock);
     if (first) {
