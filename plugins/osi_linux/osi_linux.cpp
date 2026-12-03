@@ -1374,7 +1374,7 @@ static void watch_exec_task_changes(int subscribers) {
  * watch_task_switches adds it at the first subscription, and the hook takes itself out at the
  * first switch after the last one is removed.
  */
-static void (*dlsym_add_hook)(struct hook *);
+static int (*dlsym_add_hook)(struct hook *);
 static std::mutex switch_hook_mu;               // switch_listeners' writes and switch_hook_in
 static std::atomic<int> switch_listeners;
 static bool switch_hook_in;
@@ -1498,7 +1498,7 @@ bool init_plugin(void *self) {
             hooks = panda_get_plugin_by_name("hooks");
         }
         if (hooks != NULL){
-            dlsym_add_hook = (void(*)(struct hook*)) dlsym(hooks, "add_hook");
+            dlsym_add_hook = (int(*)(struct hook*)) dlsym(hooks, "add_hook");
             if ((void*)dlsym_add_hook == NULL) {
                 printf("couldn't load add_hook from hooks\n");
                 return false;

@@ -1079,15 +1079,26 @@ class Panda(TaintMixin):
         and the proc_filter_changed callback runs when that changes. Needs a process provider
         (load osi_isf first): raises RuntimeError without one.
         '''
+        spec, keep = self._proc_filter_spec("proc_filter_add", pid, name, prefix, start)
+        rc = self.libpanda.panda_proc_filter_add(spec)
+        if rc < 0:
+            import errno
+            import os
+            raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
+                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else ""))
+        return rc
+
+    def _proc_filter_spec(self, what, pid, name, prefix, start):
+        ''' A PandaProcFilterSpec for proc_filter_add's arguments, and the cdata it points to. '''
         spec = self.ffi.new("PandaProcFilterSpec *")
         keep = None
         given = [k for k, v in (("pid", pid), ("name", name), ("prefix", prefix)) if v is not None]
         if start is not None:
             if pid is None or name is not None or prefix is not None:
-                raise ValueError("proc_filter_add: start needs pid, and nothing else")
+                raise ValueError(f"{what}: start needs pid, and nothing else")
             spec.kind, spec.pid, spec.start = self.libpanda.PANDA_PROC_FILTER_PROCESS, pid, start
         elif len(given) != 1:
-            raise ValueError("proc_filter_add: give one of pid, name, prefix (or pid and start)")
+            raise ValueError(f"{what}: give one of pid, name, prefix (or pid and start)")
         elif pid is not None:
             spec.kind, spec.pid = self.libpanda.PANDA_PROC_FILTER_PID, pid
         else:
@@ -1097,13 +1108,7 @@ class Panda(TaintMixin):
             spec.name = keep
             spec.kind = (self.libpanda.PANDA_PROC_FILTER_NAME if name is not None
                          else self.libpanda.PANDA_PROC_FILTER_PREFIX)
-        rc = self.libpanda.panda_proc_filter_add(spec)
-        if rc < 0:
-            import errno
-            import os
-            raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
-                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else ""))
-        return rc
+        return spec, keep
 
     def proc_filter_remove(self, fid):
         ''' Unregister process filter fid (C: panda_proc_filter_remove). '''
@@ -3321,11 +3326,20 @@ class Panda(TaintMixin):
 
     ############# HOOKING MIXINS ###############
 
-    def hook(self, addr, enabled=True, kernel=None, asid=None, cb_type="start_block_exec", observe_only=False):
+    def hook(self, addr, enabled=True, kernel=None, asid=None, cb_type="start_block_exec", observe_only=False,
+             proc_filter=None, procname=None, pid=None):
         '''
         Decorate a function to setup a hook: when a guest goes to execute a basic block beginning with addr,
         the function will be called with args (CPUState, TranslationBlock)
+
+        Process filters (the hooks plugin's README, "Process filters"): proc_filter is a filter id from
+        proc_filter_add (or a list of them: any one matches); procname (a name or a list of names) or pid
+        makes a filter that the hook owns. The hook then runs only while the vCPU's current process
+        satisfies it. Both need a process provider (load osi_isf first): without one the hook is not
+        added and RuntimeError is raised.
         '''
+        if procname is not None and pid is not None:
+            raise ValueError("hook: give procname or pid, not both")
 
         self._needs_tcg(f"hook (a {cb_type} callback)")
 
@@ -3367,8 +3381,24 @@ class Panda(TaintMixin):
             else:
                 new_hook.km = self.libpanda.MODE_ANY
             new_hook.enabled = enabled
+            if proc_filter is not None:
+                for fid in ([proc_filter] if isinstance(proc_filter, int) else proc_filter):
+                    if not 0 <= fid < 64:
+                        raise ValueError(f"hook: proc_filter {fid} is not a filter id")
+                    new_hook.proc_mask |= 1 << fid
+            keep = None
+            if procname is not None or pid is not None:
+                spec, keep = self._proc_filter_spec("hook", pid, procname, None, None)
+                new_hook.proc = spec
 
-            self.plugins['hooks'].add_hook(new_hook)
+            rc = self.plugins['hooks'].add_hook(new_hook)
+            new_hook.proc = self.ffi.NULL       # the spec was the call's only
+            if rc < 0:
+                import errno
+                import os
+                raise RuntimeError(f"hook at {addr:#x}: {os.strerror(-rc)}"
+                                   + (" (process filters need a process provider: load osi_isf first)"
+                                      if -rc == errno.ENODEV else ""))
             self.hook_list.append((new_hook, hook_cb_passed))
             self._hook_observers[new_hook] = observe_only
             return fun
