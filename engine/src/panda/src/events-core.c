@@ -60,6 +60,7 @@ const PandaCoreEventDef panda_core_events[] = {
     CORE(START_BLOCK_EXEC, start_block_exec, "cpu:ptr,tb:ptr"),
     CORE(END_BLOCK_EXEC, end_block_exec, "cpu:ptr,tb:ptr"),
     CORE(AFTER_GUEST_HYPERCALL, after_guest_hypercall, "cpu:ptr,hc:ptr"),
+    CORE(PROC_FILTER_CHANGED, proc_filter_changed, "cpu:ptr,old_mask:u64,new_mask:u64"),
 };
 
 const size_t panda_core_events_count = ARRAY_SIZE(panda_core_events);

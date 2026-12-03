@@ -10,6 +10,7 @@ specific_ss.add(
         'panda_api.c',
         'panda_arch.c',
         'panda_cov.c',
+        'panda_proc.c',
         'panda_fast.c',
         'panda_mem.c',
         'panda_qemu_plugin_helpers.c',

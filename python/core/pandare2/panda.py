@@ -1069,6 +1069,55 @@ class Panda(TaintMixin):
         ''' How many blocks and edges have been recorded so far (only grows). '''
         return self.libpanda.panda_cov_blocks_inserts()
 
+    def proc_filter_add(self, pid=None, name=None, prefix=None, start=None):
+        '''
+        Register an engine process filter (C: panda_proc_filter_add) and return its id (0-63).
+        Give one of: pid (whichever process holds it), name (a comm, or a list of them; a name of
+        more than 15 characters also matches its first 15), prefix (a name prefix, or a list),
+        or pid and start (exactly that process, by the provider's start time; pids are reused).
+        Per vCPU, proc_filter_match(cpu, id) then says whether the current process satisfies it,
+        and the proc_filter_changed callback runs when that changes. Needs a process provider
+        (load osi_isf first): raises RuntimeError without one.
+        '''
+        spec = self.ffi.new("PandaProcFilterSpec *")
+        keep = None
+        given = [k for k, v in (("pid", pid), ("name", name), ("prefix", prefix)) if v is not None]
+        if start is not None:
+            if pid is None or name is not None or prefix is not None:
+                raise ValueError("proc_filter_add: start needs pid, and nothing else")
+            spec.kind, spec.pid, spec.start = self.libpanda.PANDA_PROC_FILTER_PROCESS, pid, start
+        elif len(given) != 1:
+            raise ValueError("proc_filter_add: give one of pid, name, prefix (or pid and start)")
+        elif pid is not None:
+            spec.kind, spec.pid = self.libpanda.PANDA_PROC_FILTER_PID, pid
+        else:
+            v = name if name is not None else prefix
+            v = v if isinstance(v, str) else ",".join(v)
+            keep = self.ffi.new("char[]", v.encode())
+            spec.name = keep
+            spec.kind = (self.libpanda.PANDA_PROC_FILTER_NAME if name is not None
+                         else self.libpanda.PANDA_PROC_FILTER_PREFIX)
+        rc = self.libpanda.panda_proc_filter_add(spec)
+        if rc < 0:
+            import errno
+            import os
+            raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
+                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else ""))
+        return rc
+
+    def proc_filter_remove(self, fid):
+        ''' Unregister process filter fid (C: panda_proc_filter_remove). '''
+        if self.libpanda.panda_proc_filter_remove(fid) != 0:
+            raise ValueError(f"proc_filter_remove: no filter {fid}")
+
+    def proc_filter_match(self, cpu, fid):
+        ''' Whether cpu's current process satisfies filter fid (C: panda_proc_filter_match). '''
+        return bool(self.libpanda.panda_proc_filter_match(cpu, fid))
+
+    def proc_filter_mask(self, cpu):
+        ''' The filters cpu's current process satisfies, as a bit mask (C: panda_proc_filter_mask). '''
+        return self.libpanda.panda_proc_filter_mask(cpu)
+
     def _finish_timer(self, start, msg):
         ''' Print how long some (main_loop_wait) task took '''
         t = time() - start
