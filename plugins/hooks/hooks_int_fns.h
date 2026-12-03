@@ -49,6 +49,12 @@ typedef struct hook {
     bool enabled;
     // struct symbol sym; //if an associated symbol exists
     void* context;
+    // Process filter (README.md, "Process filters"); 0 and NULL: every process.
+    uint64_t proc_mask;     // run only while the vCPU's process satisfies one of these filters:
+                            // bit id of each panda_proc_filter_add id
+    const struct PandaProcFilterSpec *proc;  // or a spec: add_hook adds that filter, owned by the
+                                             // hook (removed with it), and sets its bit in the
+                                             // plugin's copy; needs a process provider
 } hook;
 
 
@@ -61,7 +67,7 @@ struct symbol_hook {
     hooks_panda_cb cb;
 };
 
-void add_hook(struct hook* h);
+int add_hook(struct hook* h);    // 0 or -errno (README.md)
 void enable_hooking();
 void disable_hooking();
 void add_symbol_hook(struct symbol_hook* h);

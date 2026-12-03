@@ -807,7 +807,7 @@ void task_switched(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
 
 void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, struct hook *)) {
     void *hooks = panda_get_plugin_by_name("hooks");
-    auto add_hook = hooks ? (void (*)(struct hook *))dlsym(hooks, "add_hook") : nullptr;
+    auto add_hook = hooks ? (int (*)(struct hook *))dlsym(hooks, "add_hook") : nullptr;
     if (!add_hook || !addr) return;
     struct hook h = {};
     h.addr = addr;

@@ -8,8 +8,8 @@ address can be anywhere in a block, not just its start. pandare2's `panda.hook` 
 `syscalls2` and `osi_linux`.
 
 It is built on the engine's address hooks (`panda/address-hook.h`, over `accel/tcg/hooks.c`): one
-engine hook per hooked address, whose callback filters the hooks added there by asid and
-kernel/user mode, in C, and calls them. Code on pages without hooks is not instrumented and keeps
+engine hook per hooked address, whose callback filters the hooks added there by asid,
+kernel/user mode and process, in C, and calls them. Code on pages without hooks is not instrumented and keeps
 its shared (CF_PCREL) translations. TCG only: under KVM hooks are accepted and never run.
 
 Arguments
@@ -22,17 +22,25 @@ Dependencies
 
 None. A hook's `asid` is compared with the engine's `panda_current_asid`.
 
+A hook with a process filter (below) needs the engine's process provider, which `osi_isf`
+registers. Hooks does not load it: `osi_isf` needs the kernel's ISF, which hooks has no way to
+know, and `osi_isf` itself adds hooks. Without a provider, adding such a hook fails (`-ENODEV`) and
+the plugin prints why. Hooks without one work as before and never touch the process filters.
+
 APIs and Callbacks
 ------------------
 
 ```
-void add_hook(struct hook*)
+int add_hook(struct hook*)
 ```
 
-Adds a hook. The plugin copies the struct, so the caller's copy can go away.
+Adds a hook. The plugin copies the struct, so the caller's copy can go away. Returns 0, or a
+negative errno when the hook's process filter spec is refused (`-ENODEV`: no process provider;
+`-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec); the hook is then not added.
 
-Adding the same function at the same address, asid and `type` again is ignored (its `km` and
-`context` don't count). A hook added disabled is ignored: nothing could enable the plugin's copy.
+Adding the same function at the same address, asid, `proc_mask` and `type` again is ignored (its
+`km` and `context` don't count). A hook with a `proc` spec is always added, with a filter of its
+own. A hook added disabled is ignored: nothing could enable the plugin's copy.
 
 ```
 void enable_hooking()
@@ -87,7 +95,7 @@ the `cb` member, and so the signature, it is called through:
 `tb` is the translated block that contains the hooked instruction. A `BLOCK_TRANSLATE` hook gets
 it too, not a `struct qemu_plugin_tb`.
 
-The asid and mode are compared when the instruction runs. At one address, hooks with an asid run
+The asid, mode and process are compared when the instruction runs. At one address, hooks with an asid run
 before those with asid 0, each in the order they were added. General-purpose registers are
 current in the CPU state and may be written; the program counter is not (it holds what the block
 left there).
@@ -107,6 +115,71 @@ struct hook
 | `km` | `MODE_ANY`, `MODE_KERNEL_ONLY` or `MODE_USER_ONLY` |
 | `enabled` | false disables the hook, which is then removed |
 | `context` | free for the caller |
+| `proc_mask` | process filter ids (bit `id` for each `panda_proc_filter_add` id): run only while the vCPU's current process satisfies one of them; 0 for every process |
+| `proc` | a `PandaProcFilterSpec` (`panda_api.h`), or NULL: `add_hook` adds that filter and sets its bit in the plugin's copy; the filter belongs to the hook and is removed with it |
+
+Callers that fill the struct field by field start from a zeroed one (`= {0}`, `memset`): 0 and
+NULL in the two process fields mean no process filter.
+
+Process filters
+---------------
+
+A process filter is the engine's (`panda_proc_filter_add` in `panda_api.h`, "Process filters" in
+docs/guides/snapshots.md): by pid, by name or name prefix, or by exact process (pid and start
+time). Per vCPU, the engine keeps a mask of the filters the current process satisfies, evaluated
+at task switches and program starts that the provider reports, so a hook in a program that execs
+into a matching name runs from its first instruction.
+
+A hook gets one in either of two ways:
+
+- `proc_mask`: the bits of filters the caller made, and keeps. Removing the filter is the
+  caller's business; its bit then never matches.
+- `proc`: a spec. Hooks adds the filter when the hook is added and removes it when the hook is
+  removed (disabled) or the plugin unloads. The caller's spec is only read during the call.
+
+Cost: a site whose hooks have no process filter never reads the mask. A site with one reads the
+vCPU's mask once per hit (one load, no lock) and tests each filtered hook's bits. The address is
+still hooked for every process: the engine's address hooks are per address, not per vCPU, so
+skipping a site while no vCPU's process matches would mean removing and inserting its engine hook
+at task switches.
+
+From C:
+
+```C
+PandaProcFilterSpec spec = {0};
+spec.kind = PANDA_PROC_FILTER_NAME;
+spec.name = "httpd";                 /* comma-separated names */
+
+struct hook h = {0};
+h.addr = addr;
+h.type = PANDA_CB_START_BLOCK_EXEC;
+h.cb.start_block_exec = my_hook;
+h.km = MODE_USER_ONLY;
+h.enabled = true;
+h.proc = &spec;                      /* or: h.proc_mask = 1ull << id, id from panda_proc_filter_add */
+if (add_hook(&h) < 0) {
+    /* not added: no process provider (load osi_isf), or no filter slot */
+}
+```
+
+From Python:
+
+```python
+panda.load_plugin("osi", {"disable-autoload": "true"})
+panda.load_plugin("osi_isf", {"isf": isf})
+
+@panda.hook(addr, kernel=False, procname="httpd")      # or pid=1234
+def h(cpu, tb, hook):
+    ...
+
+fid = panda.proc_filter_add(prefix="worker")
+@panda.hook(addr, kernel=False, proc_filter=fid)        # an id, or a list of ids (any matches)
+def h2(cpu, tb, hook):
+    ...
+```
+
+Without a provider, `panda.hook(..., procname=...)` raises `RuntimeError`. `tests/hooks_proc.py`
+is the guest test.
 
 Example
 -------
@@ -120,8 +193,9 @@ def h(cpu, tb, hook):
     hook.enabled = False    # once
 ```
 
-`panda.hook(addr, enabled=True, kernel=None, asid=None)`: `kernel=True` or `False` sets `km`,
-and `asid` filters as above. `python/examples/proc_start.py` hooks each program's entry point.
+`panda.hook(addr, enabled=True, kernel=None, asid=None, proc_filter=None, procname=None,
+pid=None)`: `kernel=True` or `False` sets `km`, `asid` filters as above, and the last three set a
+process filter ("Process filters"). `python/examples/proc_start.py` hooks each program's entry point.
 
 From C, as `osi_linux` does:
 
@@ -131,7 +205,7 @@ if (hooks == NULL) {
     panda_require("hooks");
     hooks = panda_get_plugin_by_name("hooks");
 }
-void (*add_hook)(struct hook *) = (void (*)(struct hook *))dlsym(hooks, "add_hook");
+int (*add_hook)(struct hook *) = (int (*)(struct hook *))dlsym(hooks, "add_hook");
 
 struct hook h = {0};
 h.addr = addr;
