@@ -1540,12 +1540,13 @@ static void cov_proc_end(CovProc *r)
     }
 }
 
-#if defined(TARGET_MIPS)
+#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
 /*
- * mips's identifier (EntryHi.ASID) changes under a running process: Linux gives the current mm a
- * new ASID whenever it flushes the mm's TLB entries (drop_mmu_context: every fork, for the
- * parent's copy-on-write), and at each ASID generation rollover. A process seen under another
- * identifier without an exec is the same record, moved to its new address space.
+ * mips's and loongarch's identifiers (the ASID) change under a running process: Linux gives the
+ * current mm a new ASID whenever it flushes the mm's TLB entries (drop_mmu_context: every fork,
+ * for the parent's copy-on-write), at each ASID generation rollover, and (ASIDs being per CPU)
+ * on each CPU the process moves to. A process seen under another identifier without an exec is
+ * the same record, moved to its new address space.
  */
 static CovProc *cov_proc_find(int32_t pid, uint64_t start)
 {
@@ -1625,7 +1626,7 @@ static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid)
         probe.pid = pid;
         probe.start = start;
         r = g_hash_table_lookup(cov_live, &probe);
-#if defined(TARGET_MIPS)
+#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
         if (!r && (r = cov_proc_find(pid, start))) {
             cov_proc_move(r, asid);
         }
@@ -1685,7 +1686,7 @@ void panda_proc_program_started(CPUState *cpu)
     if (r) {
         cov_proc_end(r);
     }
-#if defined(TARGET_MIPS)
+#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
     /* the old program's record, under the old address space: not to be moved to the new one */
     while ((r = cov_proc_find(pid, start))) {
         cov_proc_end(r);

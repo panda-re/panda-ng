@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Wed, 2 Dec 2026 19:02:26 -0500
+Subject: [PATCH] panda: asid_changed on loongarch CSR.ASID writes
+
+CSR.ASID writes (csrwr and csrxchg) go through panda_asid_reg_write, as CR3, TTBR, EntryHi and
+satp writes do (0043, 0048): asid_changed gets process identifiers (panda_current_asid) and may
+veto the write. Linux writes CSR.ASID at every switch and whenever the current mm gets a new ASID
+(drop_mmu_context after a fork), the latter without a switch.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/loongarch/tcg/csr_helper.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/target/loongarch/tcg/csr_helper.c b/target/loongarch/tcg/csr_helper.c
+index 155482efc69343482b91f0b3ff5444e3e72d03b1..5ed7695e69da9e1ee9bd7e89bbc0f9c87f7f3999 100644
+--- a/target/loongarch/tcg/csr_helper.c
++++ b/target/loongarch/tcg/csr_helper.c
+@@ -16,6 +16,7 @@
+ #include "accel/tcg/cpu-ldst.h"
+ #include "hw/core/irq.h"
+ #include "cpu-csr.h"
++#include "panda/hooks.h"
+ #include "cpu-mmu.h"
+ 
+ target_ulong helper_csrwr_stlbps(CPULoongArchState *env, target_ulong val)
+@@ -124,9 +125,14 @@ target_ulong helper_csrwr_asid(CPULoongArchState *env, target_ulong val)
+ {
+     CPUSysState *sys = env_sys(env);
+     int64_t old_v = sys->CSR_ASID;
++    uint64_t new_v;
+ 
+     /* Only ASID filed of CSR_ASID can be written */
+-    sys->CSR_ASID = deposit64(sys->CSR_ASID, 0, 10, val);
++    new_v = deposit64(sys->CSR_ASID, 0, 10, val);
++    /* A PANDA plugin may veto a change of process (panda_current_asid). */
++    if (!panda_asid_reg_write(env_cpu(env), &sys->CSR_ASID, sizeof(sys->CSR_ASID), new_v)) {
++        sys->CSR_ASID = new_v;
++    }
+     if (old_v != sys->CSR_ASID) {
+         tlb_flush(env_cpu(env));
+     }
+-- 
+2.34.1
+

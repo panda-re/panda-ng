@@ -124,7 +124,10 @@ bool arm_get_vaddr_table(CPUState *cpu, uint32_t *table, uint32_t address)
  *            restores it; those writes set VPN2 too, and don't switch (mips_asid_switch).
  *   ppc      BookE/4xx: the PID register; 64-bit: PIDR (radix: the mm's context id; 0 under the
  *            hash MMU); 32-bit hash: SR0, whose VSID derives from the mm's context.
- *   loongarch CSR.ASID (unchanged).
+ *   loongarch CSR.ASID's 10-bit ASID, with the vCPU's index above it (cpu_index << 10 | ASID):
+ *            Linux numbers ASIDs per CPU, so the same ASID is live on two CPUs at once for
+ *            different processes. No register holds the page table's address (CSR.PGDL is
+ *            written apart from the switch, and not by kernel threads).
  *
  * Where it falls short:
  *   - arm64: a context switch goes through the reserved (empty) TTBR0 table, so asid_changed
@@ -141,6 +144,9 @@ bool arm_get_vaddr_table(CPUState *cpu, uint32_t *table, uint32_t address)
  *     generation and per CPU: not unique. Linux gives a process a new ASID at every fork and
  *     at each generation rollover, so a saved value goes stale. It is good as a change signal;
  *     to identify a process, use OSI's process key.
+ *   - loongarch: as mips, a process gets a new ASID at every fork (its own copy-on-write) and at
+ *     each generation rollover, and another one on each CPU it runs on, so its identifier
+ *     changes while it runs and when it migrates. TLBRD loads CSR.ASID without asid_changed.
  *   - ppc: no asid_changed call site. 64-bit hash MMU: 0 for every process.
  *   - riscv32: the address is truncated to 32 bits when the table is above 4 GiB.
  *   - Writes to registers that only select which table counts (TCR/TTBCR, HCR_EL2, CR4, EFER)
@@ -443,7 +449,8 @@ target_ulong panda_current_asid(CPUState *cpu) {
     return (target_ulong)((env->satp & ((1ULL << 44) - 1)) << 12);
   #elif defined(TARGET_LOONGARCH)
     CPUArchState *env = cpu_env(cpu);
-    return (env_sys(env)->CSR_ASID & 0xff);
+    /* Linux's ASIDs are per CPU: the vCPU's index above CSR.ASID's 10-bit field */
+    return ((target_ulong)cpu->cpu_index << 10) | (env_sys(env)->CSR_ASID & 0x3ff);
   #else
   #error "panda_current_asid() not implemented for target architecture."
     return 0;
