@@ -289,7 +289,7 @@ defined; `entries` is the vCPUs' call ids, and the rare cases are always counted
 | aarch64 | AArch64 SVC; AArch32 SVC (EABI) | — |
 | arm | AArch32 SVC (EABI, ARM and Thumb) under an AArch32 kernel | OABI |
 | riscv64 | ECALL | — |
-| mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a uniprocessor kernel (it reads `kernelsp` without an index: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
+| mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a 64-bit kernel that addresses `kernelsp` outside the 32-bit compatibility segment (without `KBUILD_64BIT_SYM32`: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
 | ppc, ppc64 | sc (64-bit tasks; 32-bit tasks on ppc64), scv | 32-bit PowerPC SMP is untested (the e500 machine boots one CPU) |
 | riscv32, loongarch64 | — | syscalls2 has no profile for them |
 | Windows and FreeBSD guests | — | syscalls2 tracks their returns with the hooks plugin, keyed by (return address, ASID) |

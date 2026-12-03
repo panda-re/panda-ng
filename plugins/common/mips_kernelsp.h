@@ -25,12 +25,16 @@
  * entry loads (get_saved_sp): "(d)mfc0 k0, Context or XContext; lui k1, %hi(kernelsp); (d)srl k0,
  * k0, n; (d)addu k1, k1, k0; lw/ld sp, %lo(kernelsp)(k1)". The array's address, the register and
  * the shift are read from that sequence in the kernel's text (scanned once, at physical 0-64 MiB);
- * the CPU's index is that register shifted. kernelsp is in KSEG0/CKSEG0. (A uniprocessor kernel
- * loads it without the index: not decoded, the call key is used.)
+ * the CPU's index is that register shifted. kernelsp is in KSEG0/CKSEG0. A uniprocessor kernel
+ * (CONFIG_SMP=n) has a single kernelsp and loads it without an index: "lui k1, %hi(kernelsp);
+ * [move k0, sp;] lw/ld sp or k1, %lo(kernelsp)(k1)". That form is used only when the SMP form is
+ * absent from the text. (Both have irq_stack[cpu] indexed like the SMP form, loaded into another
+ * register than sp or k1: not counted.)
  */
 struct MipsKsp {
     uint64_t pa;                            /* kernelsp's physical address; 0: not found */
-    unsigned reg, shift;                    /* CP0 4 (Context) or 20 (XContext), >> shift */
+    unsigned reg, shift;                    /* CP0 4 (Context) or 20 (XContext), >> shift;
+                                             * reg 0: uniprocessor, no index */
     uint32_t tmask;                         /* _THREAD_MASK (THREAD_SIZE - 1); 0: not found */
 };
 static std::atomic<int> mips_ksp_state{0};  /* 0 not scanned, 2 scanned */
@@ -43,6 +47,7 @@ static MipsKsp mips_find_kernelsp(void)
 {
     std::vector<uint8_t> buf(1 << 16);
     std::map<std::tuple<uint64_t, unsigned, unsigned>, unsigned> seen;
+    std::map<uint64_t, unsigned> up_seen;
     std::map<uint32_t, unsigned> masks;
     uint32_t w[8] = {};
     MipsKsp best = {};
@@ -63,6 +68,22 @@ static MipsKsp mips_find_kernelsp(void)
                 (w[6] & 0xffff) == (w[7] & 0xffff) && ((w[6] + 1) & w[6] & 0xffff) == 0) {
                 masks[w[6] & 0xffff]++;
             }
+            /* uniprocessor: the load of sp or k1 at w[7], off k1, after "lui k1, hi" at w[6], or
+             * at w[5] with "move k0, sp" (or, addu or daddu) at w[6] */
+            if ((w[7] >> 26 == 0x23 || w[7] >> 26 == 0x37) && ((w[7] >> 21) & 31) == 27 &&
+                (((w[7] >> 16) & 31) == 29 || ((w[7] >> 16) & 31) == 27)) {
+                uint32_t lui = 0;
+                if ((w[6] & 0xffff0000) == 0x3c1b0000) {
+                    lui = w[6];
+                } else if ((w[5] & 0xffff0000) == 0x3c1b0000 &&
+                           (w[6] == 0x03a0d025 || w[6] == 0x03a0d021 || w[6] == 0x03a0d02d)) {
+                    lui = w[5];
+                }
+                if (lui) {
+                    int64_t va = (int32_t)((lui & 0xffff) << 16) + (int16_t)(w[7] & 0xffff);
+                    up_seen[(uint64_t)va & 0x1fffffff]++;
+                }
+            }
             /* w[0] (d)mfc0 k0, rd; w[1] lui k1, hi; w[2] (d)srl(32) k0, k0, sa; w[3] (d)addu k1,
              * k1, k0; the load of the stack pointer within the next 4 */
             if ((w[0] & 0xffdf07ff) != 0x401a0000 || (w[1] & 0xffff0000) != 0x3c1b0000 ||
@@ -78,10 +99,14 @@ static MipsKsp mips_find_kernelsp(void)
                 continue;
             }
             for (unsigned k = 4; k < 8; k++) {
-                uint32_t op = w[k] >> 26, base = (w[k] >> 21) & 31;
+                uint32_t op = w[k] >> 26, base = (w[k] >> 21) & 31, rt = (w[k] >> 16) & 31;
                 if ((op == 0x23 || op == 0x37) && base == 27) {
-                    int64_t va = (int32_t)((w[1] & 0xffff) << 16) + (int16_t)(w[k] & 0xffff);
-                    seen[{(uint64_t)va & 0x1fffffff, (w[0] >> 11) & 31, sa}]++;
+                    /* get_saved_sp loads sp or k1; the same indexing loads irq_stack[cpu] into
+                     * another register, uniprocessor kernels included */
+                    if (rt == 29 || rt == 27) {
+                        int64_t va = (int32_t)((w[1] & 0xffff) << 16) + (int16_t)(w[k] & 0xffff);
+                        seen[{(uint64_t)va & 0x1fffffff, (w[0] >> 11) & 31, sa}]++;
+                    }
                     break;
                 }
             }
@@ -91,6 +116,13 @@ static MipsKsp mips_find_kernelsp(void)
         if (kv.second > n) {
             n = kv.second;
             best = { std::get<0>(kv.first), std::get<1>(kv.first), std::get<2>(kv.first), 0 };
+        }
+    }
+    /* no SMP entry sequence at all: a uniprocessor kernel's single kernelsp */
+    for (auto &kv : up_seen) {
+        if (seen.empty() && kv.second > n) {
+            n = kv.second;
+            best = { kv.first, 0, 0, 0 };
         }
     }
     n = 0;
@@ -131,7 +163,8 @@ static const MipsKsp &mips_ksp_get(bool retry = false)
 static uint64_t mips_kernelsp_addr(const MipsKsp &k, CPUState *cpu)
 {
     CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
-    uint64_t r = k.reg == 20 ? (uint64_t)env->CP0_XContext : (uint64_t)env->CP0_Context;
+    uint64_t r = k.reg == 20 ? (uint64_t)env->CP0_XContext
+                 : k.reg == 4 ? (uint64_t)env->CP0_Context : 0;
 
     return k.pa ? k.pa + (r >> k.shift) : 0;
 }
@@ -144,8 +177,8 @@ static uint64_t mips_kernelsp_addr(const MipsKsp &k, CPUState *cpu)
 }
 
 /* The running task's thread_info: kernelsp[cpu] (its kernel stack) without the stack's offset.
- * Its first member is the task_struct pointer. 0 while kernelsp or the mask is not found (a
- * uniprocessor kernel's kernelsp has no index), or before the kernel has set this CPU's entry. */
+ * Its first member is the task_struct pointer. 0 while kernelsp or the mask is not found, or
+ * before the kernel has set this CPU's entry. */
 static target_ulong mips_task_id(CPUState *cpu, bool retry = false)
 {
     const MipsKsp &k = mips_ksp_get(retry);
