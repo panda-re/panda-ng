@@ -507,6 +507,13 @@ void panda_enable_callback_helper(void *plugin, panda_cb_type type, panda_cb* cb
  */
 void panda_disable_callback_helper(void *plugin, panda_cb_type type, panda_cb* cb);
 
+/**
+ * panda_callback_set_proc_filter_helper() - panda_callback_set_proc_filter with the callback
+ * passed by pointer (for bindings).
+ */
+bool panda_callback_set_proc_filter_helper(void *plugin, panda_cb_type type, panda_cb *cb,
+                                           uint64_t mask);
+
 
 /**
  * rr_get_guest_instr_count_external() - Get instruction count for replay.

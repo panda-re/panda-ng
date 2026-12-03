@@ -388,14 +388,15 @@ the filters the current process satisfies, evaluated from the process provider (
 switches, program starts, snapshot loads and resets, cached per process; reading it is one load,
 and the proc_filter_changed callback runs when it changes. Per-process coverage's process
 filter is one of them. Nothing runs per switch while no filter is registered.
+Hooks and the block, instruction and memory execution callbacks can carry filters: the dispatcher skips them on a vCPU in another process.
 
 **Limits.** Needs a process provider (osi_isf). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read.
 
-**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `panda_proc_filter_add`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`
+**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `Panda.set_callback_proc_filter`, `panda_proc_filter_add`, `panda_callback_set_proc_filter`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`
 
 **Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
 
-**Tests:** `tests/proc_filter.py`, `tests/blockcov_smp.py`
+**Tests:** `tests/proc_filter.py`, `tests/cb_proc_filter.py`, `tests/blockcov_smp.py`
 
 
 <a id="kvm"></a>

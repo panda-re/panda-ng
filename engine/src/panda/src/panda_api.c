@@ -284,6 +284,12 @@ void panda_disable_callback_helper(void *plugin, panda_cb_type type, panda_cb* c
 	panda_disable_callback(plugin, type, cb_copy);
 }
 
+bool panda_callback_set_proc_filter_helper(void *plugin, panda_cb_type type, panda_cb *cb,
+                                           uint64_t mask)
+{
+    return panda_callback_set_proc_filter(plugin, type, *cb, mask);
+}
+
 //int panda_replay(char *replay_name) -> Now use panda_replay_being(char * replay_name)
 
 // uint64_t rr_get_guest_instr_count_external(void){
