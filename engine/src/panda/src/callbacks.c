@@ -18,6 +18,7 @@ PANDAENDCOMMENT */
 
 #include "config-host.h"
 #include "panda/plugin.h"
+#include "callbacks-int.h"
 #include "qobject/qdict.h"
 #include "qapi/error.h"
 #include "monitor/monitor.h"
@@ -75,12 +76,6 @@ WARNING: This is all gloriously thread-unsafe!!!
 panda_cb_list *panda_cbs[PANDA_CB_LAST];
 static QemuMutex panda_cbs_lock;
 
-/* Keep the public callback-list layout unchanged for native/Rust plugins. */
-typedef struct PandaCallbackEntry {
-    panda_cb_list cb;
-    uint32_t modes;
-    bool observe_only;
-} PandaCallbackEntry;
 
 uint32_t panda_callback_supported_modes(panda_cb_type type)
 {
@@ -1263,6 +1258,83 @@ void panda_disable_callback_with_context(void *plugin, panda_cb_type type, panda
     }
     // no callback found to disable
     assert(found);
+}
+
+bool panda_callback_proc_filter_supported(panda_cb_type type)
+{
+    switch (type) {
+    case PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT:
+    case PANDA_CB_BEFORE_BLOCK_EXEC:
+    case PANDA_CB_AFTER_BLOCK_EXEC:
+    case PANDA_CB_START_BLOCK_EXEC:
+    case PANDA_CB_END_BLOCK_EXEC:
+    case PANDA_CB_INSN_EXEC:
+    case PANDA_CB_VIRT_MEM_BEFORE_READ:
+    case PANDA_CB_VIRT_MEM_BEFORE_WRITE:
+    case PANDA_CB_VIRT_MEM_AFTER_READ:
+    case PANDA_CB_VIRT_MEM_AFTER_WRITE:
+    case PANDA_CB_PHYS_MEM_BEFORE_READ:
+    case PANDA_CB_PHYS_MEM_BEFORE_WRITE:
+    case PANDA_CB_PHYS_MEM_AFTER_READ:
+    case PANDA_CB_PHYS_MEM_AFTER_WRITE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool panda_callback_set_proc_filter_with_context(void *plugin, panda_cb_type type,
+                                                 panda_cb_with_context cb, void *context,
+                                                 uint64_t mask)
+{
+    if (type >= PANDA_CB_LAST) {
+        return false;
+    }
+    if (mask && !panda_callback_proc_filter_supported(type)) {
+        error_report("PANDA callback %s: a process filter is not supported for this type",
+                     callback_name(type));
+        return false;
+    }
+    QEMU_LOCK_GUARD(&panda_cbs_lock);
+    panda_cb_with_context trampoline = panda_get_cb_trampoline(type);
+    for (panda_cb_list *plist = panda_cbs[type]; plist != NULL; plist = plist->next) {
+        if (plist->owner == plugin &&
+            ((plist->entry.cbaddr == cb.cbaddr && plist->context == context) ||
+             (plist->entry.cbaddr == trampoline.cbaddr && cb.cbaddr == trampoline.cbaddr &&
+              TRAMP_CTXT(plist->context) == TRAMP_CTXT(context)))) {
+            qatomic_set(&((PandaCallbackEntry *)plist)->proc_mask, mask);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool panda_callback_set_proc_filter(void *plugin, panda_cb_type type, panda_cb cb,
+                                    uint64_t mask)
+{
+    if (type >= PANDA_CB_LAST) {
+        return false;
+    }
+    panda_cb_with_context trampoline = panda_get_cb_trampoline(type);
+    return panda_callback_set_proc_filter_with_context(plugin, type, trampoline, &cb, mask);
+}
+
+uint64_t panda_callback_get_proc_filter(void *plugin, panda_cb_type type, panda_cb cb)
+{
+    if (type >= PANDA_CB_LAST) {
+        return 0;
+    }
+    QEMU_LOCK_GUARD(&panda_cbs_lock);
+    panda_cb_with_context trampoline = panda_get_cb_trampoline(type);
+    for (panda_cb_list *plist = panda_cbs[type]; plist != NULL; plist = plist->next) {
+        if (plist->owner == plugin &&
+            (plist->entry.cbaddr == cb.cbaddr ||
+             (plist->entry.cbaddr == trampoline.cbaddr &&
+              ((panda_cb *)plist->context)->cbaddr == cb.cbaddr))) {
+            return qatomic_read(&((PandaCallbackEntry *)plist)->proc_mask);
+        }
+    }
+    return 0;
 }
 
 /**
