@@ -111,3 +111,4 @@
 11.1.2/0111-plugins-report-helper-filled-memory-to-memory-callba.patch
 11.1.2/0112-replay-stop-when-the-instruction-run-to-raise-a-reco.patch
 11.1.2/0113-plugins-let-the-embedding-emit-its-own-ops-at-TB-ent.patch
+11.1.2/0114-panda-asid_changed-on-loongarch-CSR.ASID-writes.patch
