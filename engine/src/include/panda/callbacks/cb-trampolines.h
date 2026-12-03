@@ -85,3 +85,4 @@ void panda_cb_trampoline_start_block_exec(void* context, CPUState *env, Translat
 void panda_cb_trampoline_end_block_exec(void* context, CPUState *env, TranslationBlock *tb);
 struct panda_hypercall_info;
 void panda_cb_trampoline_after_guest_hypercall(void* context, CPUState *env, struct panda_hypercall_info *hc);
+void panda_cb_trampoline_proc_filter_changed(void* context, CPUState *env, uint64_t old_mask, uint64_t new_mask);

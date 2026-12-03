@@ -101,6 +101,7 @@ typedef enum panda_cb_type {
     PANDA_CB_START_BLOCK_EXEC,
     PANDA_CB_END_BLOCK_EXEC,
     PANDA_CB_AFTER_GUEST_HYPERCALL, // every guest hypercall, with its answer
+    PANDA_CB_PROC_FILTER_CHANGED,   // a vCPU's process filter mask changed
 
     PANDA_CB_LAST
 } panda_cb_type;
@@ -1282,6 +1283,33 @@ typedef union panda_cb {
     */
     void (*after_guest_hypercall)(CPUState *env, panda_hypercall_info *hc);
 
+    /* Callback ID: PANDA_CB_PROC_FILTER_CHANGED
+
+       proc_filter_changed:
+        Runs when the set of process filters (panda_proc_filter_add in
+        panda_api.h) that a vCPU's current process satisfies changes: at a
+        task switch or program start the process provider reports, when
+        a filter is added or removed, and after a snapshot load or reset.
+        Only on a change, on the vCPU's thread. Costs nothing unless a
+        filter is registered.
+
+       Arguments:
+        CPUState *env:     the vCPU
+        uint64_t old_mask: the filters (bit id) its process satisfied
+        uint64_t new_mask: the filters it satisfies now
+
+       Helper call location: the process provider's task switch and
+       program start reports, and work run on the vCPU's thread
+
+       Return value:
+        none
+
+       Notes:
+        At a program start (exec) it runs before the new program's first
+        user instruction. panda_proc_filter_mask(env) is new_mask.
+    */
+    void (*proc_filter_changed)(CPUState *env, uint64_t old_mask, uint64_t new_mask);
+
     /* cbaddr is a dummy union member.
 
        This union only contains function pointers.
@@ -2431,6 +2459,33 @@ typedef union panda_cb_with_context {
         before the answer.
     */
     void (*after_guest_hypercall)(void* context, CPUState *env, panda_hypercall_info *hc);
+
+    /* Callback ID: PANDA_CB_PROC_FILTER_CHANGED
+
+       proc_filter_changed:
+        Runs when the set of process filters (panda_proc_filter_add in
+        panda_api.h) that a vCPU's current process satisfies changes: at a
+        task switch or program start the process provider reports, when
+        a filter is added or removed, and after a snapshot load or reset.
+        Only on a change, on the vCPU's thread. Costs nothing unless a
+        filter is registered.
+
+       Arguments:
+        CPUState *env:     the vCPU
+        uint64_t old_mask: the filters (bit id) its process satisfied
+        uint64_t new_mask: the filters it satisfies now
+
+       Helper call location: the process provider's task switch and
+       program start reports, and work run on the vCPU's thread
+
+       Return value:
+        none
+
+       Notes:
+        At a program start (exec) it runs before the new program's first
+        user instruction. panda_proc_filter_mask(env) is new_mask.
+    */
+    void (*proc_filter_changed)(void* context, CPUState *env, uint64_t old_mask, uint64_t new_mask);
 
     /* cbaddr is a dummy union member.
 

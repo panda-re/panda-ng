@@ -1,0 +1,206 @@
+"""The engine's process filters (panda_proc_filter_*): per-vCPU masks against the guest's processes.
+
+Run: panda-python tests/proc_filter.py <dir>/busybox-<arch>.json [--smp N]
+
+On a busybox test machine with osi_isf (the kernel's ISF next to it), registers filters by name
+(an exact name and a name of more than 15 characters), by name prefix, by pid (the agent's own),
+and, while the program runs, by pid and by exact process (pid, start time) for a program that a
+later process will replace at the same pid (pid_max lowered so that pids recycle). Copies of
+fastcov (tests/programs/fastcov_<arch>.S) run under those names, directly and through an exec from
+a shell, while a shell loop runs on the other vCPU. Checks:
+- at every task switch and program start osi_isf reports (after it reported them to the engine;
+  a vCPU's process changes only there), the vCPU's mask (panda.proc_filter_mask) is exactly the
+  filters osi's current process (pid, start time, name) satisfies, so the mask a program's first
+  user instruction runs with, also after an exec into a matching name, is exact; and in user mode,
+  at fastcov's own hypercalls (x86_64, aarch64, riscv64); proc_filter_match agrees with it. A
+  switch into a process in the middle of its exec (new name, program start not reported yet) may
+  still have the old program's mask if the program start that follows on that vCPU makes it exact;
+- proc_filter_changed runs only for a change, its old mask is the previous new mask of that vCPU,
+  and its new mask is the current process's;
+- the pid filter follows the pid into the next process, the exact-process filter does not;
+- adding a filter without a process provider fails (RuntimeError, -ENODEV).
+--smp 1 for the machines that boot one CPU (mips).
+"""
+import argparse
+import base64
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
+import testlib  # noqa: E402
+import fastcov_programs  # noqa: E402
+from testmachine import Agent, Machine, agent_key  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("image")
+ap.add_argument("--smp", type=int, default=2)
+ap.add_argument("--runs", type=int, default=3)
+opt = ap.parse_args()
+
+m = Machine(opt.image, smp=opt.smp)
+args = m.image["extra_args"]
+kernel = args[args.index("-kernel") + 1]
+isf = os.path.join(os.path.dirname(kernel), f"cosi.{os.path.basename(kernel).rsplit('.', 1)[1]}.json.xz")
+panda = m.panda()
+agent = Agent(panda)
+arch = panda.arch_name
+ffi = panda.ffi
+prog = agent_key(m.image)
+checks = testlib.Checks(arch)
+
+try:
+    panda.proc_filter_add(name="init")
+    noprov = "added"
+except RuntimeError as e:
+    noprov = str(e)
+checks.check("no provider: proc_filter_add fails", "No such device" in noprov, noprov)
+
+panda.load_plugin("osi", {"disable-autoload": "true"})
+panda.load_plugin("osi_isf", {"isf": isf})
+osi = panda.plugins["osi"]
+
+LONG = "pflongname_abcdefghij"      # comm: pflongname_abcd
+NAMES = {"pfexact": "/tmp/pfexact", "pfpre_a": "/tmp/pfpre_a", "pfpre_b": "/tmp/pfpre_b",
+         "pfother": "/tmp/pfother", LONG[:15]: "/tmp/" + LONG, "pfvictim": "/tmp/pfvictim"}
+F = {}          # filter id -> (kind, value)
+S = {"checks": {}, "prog": set(), "pending": {}, "midexec": 0, "bad": [], "events": 0, "badev": [], "last": {}, "firsts": {}, "victim": None, "reuse": 0, "victim_runs": set(), "matchbad": 0}
+
+
+def name_is(name, w):
+    return name == w or (len(w) > 15 and len(name) == 15 and w[:15] == name)
+
+
+def expected(pid, start, name):
+    mask = 0
+    for fid, (kind, v) in F.items():
+        ok = {"name": lambda: any(name_is(name, w) for w in v),
+              "prefix": lambda: any(name.startswith(w) if len(w) <= 15 else (len(name) == 15 and w[:15] == name)
+                                    for w in v),
+              "pid": lambda: pid == v, "proc": lambda: (pid, start) == v}[kind]()
+        mask |= ok << fid
+    return mask
+
+
+def add(kind, v, **kw):
+    F[panda.proc_filter_add(**kw)] = (kind, v)
+
+
+def truth(cpu):
+    p = osi.get_current_process(cpu)
+    if p == ffi.NULL:
+        return None
+    return (p.pid, p.create_time, ffi.string(p.name).decode(errors="replace") if p.name != ffi.NULL else "")
+
+
+@panda.cb_proc_filter_changed
+def changed(cpu, old, new):
+    # on the vCPU's thread, at the provider's switch or program start or a filter's refresh: the
+    # new mask is the current process's
+    i = cpu.cpu_index
+    S["events"] += 1
+    key = truth(cpu)
+    if old == new or old != S["last"].get(i, 0) or panda.proc_filter_mask(cpu) != new or \
+            (key is not None and expected(*key) != new):
+        S["badev"].append((i, key, hex(old), hex(new), hex(S["last"].get(i, 0))))
+    S["last"][i] = new
+
+
+def check(cpu, where):
+    key = truth(cpu)
+    if key is None:
+        return
+    i = cpu.cpu_index
+    if key[2] == "pfvictim":
+        if S["victim"] is None:
+            # the first victim: a pid filter and an exact-process filter for it, from here; every
+            # vCPU's mask is evaluated again before its next block
+            S["victim"] = key[:2]
+            add("pid", key[0], pid=key[0])
+            add("proc", key[:2], pid=key[0], start=key[1])
+            return
+        S["victim_runs"].add(key[:2])
+    mask, want = panda.proc_filter_mask(cpu), expected(*key)
+    S["checks"][where] = S["checks"].get(where, 0) + 1
+    if where == "exec" and key[2] in NAMES and key not in S["firsts"]:
+        S["firsts"][key] = mask == want     # the program's start (its exec), before its first instruction
+    pend = S["pending"].pop(i, None)
+    if pend and not (where == "exec" and key == pend[2] and mask == want):
+        S["bad"].append(pend)               # not a switch in the middle of an exec
+    elif pend:
+        S["midexec"] += 1
+    if mask != want and where == "switch" and key[2] in NAMES:
+        # A switch into a process in the middle of its exec (the kernel has set the new name, the
+        # program start is not reported yet) still has the old program's mask; fine if the
+        # program start that follows on this vCPU makes it exact, before any user instruction.
+        S["pending"][i] = (where, i, key, hex(mask), hex(want))
+    elif mask != want and len(S["bad"]) < 20:
+        S["bad"].append((where, i, key, hex(mask), hex(want)))
+    if any(panda.proc_filter_match(cpu, f) != bool(mask >> f & 1) for f in F):
+        S["matchbad"] += 1
+
+
+@panda.ppp("osi_isf", "on_osi_isf_program")
+def program(cpu, prog):
+    S["prog"].add(cpu.cpu_index)    # osi_isf: this, the engine's program start, then on_task_change
+
+
+@panda.ppp("osi", "on_task_change")
+def task_change(cpu):
+    # osi_isf reports a switch or a program start to the engine first, then here: a vCPU's
+    # process changes only at these points, so the mask now holds until the process's first user
+    # instruction and on
+    i = cpu.cpu_index
+    check(cpu, "exec" if i in S["prog"] else "switch")
+    S["prog"].discard(i)
+
+
+@panda.hypercall(testlib.MAGIC)
+def hypercall(cpu):     # fastcov's own hypercalls (x86_64, aarch64, riscv64): user mode, in the program
+    check(cpu, "user")
+
+
+@panda.queue_blocking
+def drive():
+    m.revert(panda, agent)
+    elf = base64.b64decode(fastcov_programs.PROGRAMS[prog])
+    for path in set(NAMES.values()):
+        agent.put(path, elf)
+    rc, out = agent.run("echo $PPID")
+    agent_pid = int(out.split()[-1])
+    add("name", ["pfexact", LONG], name=["pfexact", LONG])
+    add("prefix", ["pfpre_"], prefix="pfpre_")
+    add("pid", agent_pid, pid=agent_pid)
+    loop = "(while :; do /bin/true; done) & "
+    for _ in range(opt.runs):
+        agent.run(loop + "/tmp/pfexact; /tmp/pfpre_a; /tmp/pfpre_b; /tmp/pfother; /tmp/" + LONG +
+                  "; sh -c 'exec /tmp/pfexact'; sh -c 'exec /tmp/pfpre_b'; sh -c 'exec /tmp/pfother'; kill $!")
+    # pids recycle at 300 once pid_max is its least (RESERVED_PIDS + 1): the victims share one pid
+    agent.run("echo 301 > /proc/sys/kernel/pid_max; i=0; while [ $i -lt 320 ]; do (:); i=$((i+1)); done; "
+              "/tmp/pfvictim; /tmp/pfvictim; /tmp/pfvictim")
+    panda.end_analysis()
+
+
+panda.run()
+firsts = [v for k, v in S["firsts"].items()]
+by = {}
+for (pid, start, name), ok in S["firsts"].items():
+    by.setdefault(name, [0, 0])
+    by[name][0] += bool(ok)
+    by[name][1] += 1
+v = S["victim"]
+reused = [r for r in S["victim_runs"] if v and r[0] == v[0] and r[1] != v[1]]
+print("PROCFILTER", prog, f"smp={opt.smp} filters={len(F)} checks={dict(S['checks'])} bad={len(S['bad']) + len(S['pending'])} midexec={S['midexec']} "
+      f"events={S['events']} badev={len(S['badev'])} victim={v} reused={len(reused)} "
+      "firsts=" + ",".join(f"{n}:{a}/{b}" for n, (a, b) in sorted(by.items())), flush=True)
+checks.check("every switch and program start (and fastcov's user-mode hypercalls): mask exact",
+             not S["bad"] and not S["pending"], (S["bad"] + list(S["pending"].values()))[:5])
+checks.check("proc_filter_match agrees with the mask", S["matchbad"] == 0, S["matchbad"])
+checks.check("proc_filter_changed: only changes, chained per vCPU", S["events"] > 0 and not S["badev"],
+             (S["events"], S["badev"][:5]))
+want = {"pfexact", "pfpre_a", "pfpre_b", "pfother", LONG[:15], "pfvictim"}
+checks.check("every program ran and was checked", want <= set(by), sorted(by))
+checks.check("every program start (incl. exec from a shell): mask exact before its first instruction",
+             all(firsts) and len(firsts) >= 6, by)
+checks.check("pid reused by a later victim: pid filter on, exact-process filter off there", len(reused) >= 1,
+             (v, sorted(S["victim_runs"])))
+sys.exit(checks.report())

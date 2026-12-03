@@ -128,6 +128,7 @@ uint32_t panda_callback_supported_modes(panda_cb_type type)
     case PANDA_CB_UNASSIGNED_IO_READ:
     case PANDA_CB_UNASSIGNED_IO_WRITE:
     case PANDA_CB_BEFORE_HANDLE_INTERRUPT:
+    case PANDA_CB_PROC_FILTER_CHANGED:
         return tcg;
     case PANDA_CB_AFTER_MACHINE_INIT:
     case PANDA_CB_AFTER_LOADVM:
@@ -959,6 +960,7 @@ panda_cb_with_context panda_get_cb_trampoline(panda_cb_type type) {
         CASE_CB_TRAMPOLINE(START_BLOCK_EXEC,start_block_exec)
         CASE_CB_TRAMPOLINE(END_BLOCK_EXEC,end_block_exec)
         CASE_CB_TRAMPOLINE(AFTER_GUEST_HYPERCALL,after_guest_hypercall)
+        CASE_CB_TRAMPOLINE(PROC_FILTER_CHANGED,proc_filter_changed)
 
         default: assert(false);
     }

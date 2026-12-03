@@ -1778,6 +1778,17 @@ required_action = "Refuse coverage enable in vanilla and avoid translation/map u
 vanilla_verified = false
 
 [[overlay]]
+id = "process-filter"
+class = "runtime-gate"
+capability = "coverage"
+paths = ["engine/src/panda/src/panda_proc.c", "engine/src/panda/src/panda-proc-int.h"]
+functions = ["panda_proc_filter_add", "panda_proc_filter_remove", "panda_proc_filter_mask", "panda_proc_filter_match", "panda_proc_provider_register", "panda_proc_task_switched", "panda_proc_program_started", "panda_proc_filter_restored"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Explicit filter registration with a process provider (nothing runs per switch, and the provider does not watch for filters, until one is added); the snapshot-load and reset hooks return at once with no filter."
+required_action = "Refuse filter registration in vanilla; the provider then never watches on the filters' behalf."
+vanilla_verified = false
+
+[[overlay]]
 id = "public-control-api"
 class = "runtime-gate"
 capability = "embedding"

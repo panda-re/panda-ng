@@ -1,0 +1,421 @@
+/*
+ * The process provider's registry and the engine's process filters.
+ *
+ * An OS introspection plugin registers a provider (panda/proc-provider.h) and, while the engine
+ * asks it to watch, reports task switches and program starts. Two consumers ask: per-process
+ * coverage (panda_cov.c) and the process filters here (panda_api.h, panda_proc_filter_*).
+ *
+ * Filters: up to 64 specs (pid, names, name prefixes, an exact process). Per vCPU, a mask of the
+ * filters its current process satisfies, set on the vCPU's thread when the provider reports a
+ * switch or a program start, when coverage reads the process's name again, and after a snapshot
+ * load, a fast restore or a reset. Each process key (pid, start time) has a cached entry with its
+ * last name and its mask for the current set of filters (pf_gen), so the names are compared once
+ * per process (and again after an exec, a rename seen or a change of filters), and a switch costs
+ * a key read and a lookup. With no filter registered nothing runs per switch, and the provider
+ * does not watch on the filters' behalf.
+ */
+#include "qemu/osdep.h"
+#include "qemu/cutils.h"
+#include "qemu/thread.h"
+#include "hw/core/cpu.h"
+#include "system/reset.h"
+#include "cpu.h"
+#include "panda/plugin.h"
+#include "panda/panda_api.h"
+#include "panda/panda_qemu_plugin_helpers.h"
+#include "panda/callbacks/cb-support.h"
+#include "panda-proc-int.h"
+
+const PandaProcProvider *panda_proc_prov;
+
+typedef struct PfFilter {
+    uint32_t kind;
+    int32_t pid;
+    uint64_t start;
+    char **names;               /* NAME, PREFIX */
+} PfFilter;
+
+typedef struct PfProc {
+    int32_t pid;
+    uint64_t start;
+    uint64_t gen, mask;         /* mask: for the filters of generation gen */
+    bool named;
+    char name[64];
+} PfProc;
+
+/* per vCPU: one cache line each, written by that vCPU's thread only */
+typedef struct PfVcpu {
+    uint64_t mask;
+} QEMU_ALIGNED(64) PfVcpu;
+
+#define PF_CACHE_MAX 8192       /* process entries kept (all are dropped when full) */
+
+static QemuMutex pf_lock;       /* the filters, the cache, the watch count */
+static PfFilter pf[PANDA_PROC_FILTER_MAX];
+static uint64_t pf_used;        /* registered filters (read without the lock) */
+static unsigned pf_named;       /* registered NAME and PREFIX filters */
+static uint64_t pf_gen = 1;
+static GHashTable *pf_cache;    /* PfProc by key */
+static PfVcpu pf_vcpu[PANDA_COV_MAX_CPUS];
+static int pf_watchers;
+static bool pf_reset_registered;
+
+static void __attribute__((constructor)) pf_init(void)
+{
+    qemu_mutex_init(&pf_lock);
+}
+
+static inline PfVcpu *pf_v(CPUState *cpu)
+{
+    return &pf_vcpu[(unsigned)cpu->cpu_index % PANDA_COV_MAX_CPUS];
+}
+
+static void pf_refresh_all(void);
+
+/* ---- the provider ---- */
+
+int panda_proc_provider_register(const PandaProcProvider *p)
+{
+    if (panda_proc_prov && panda_proc_prov != p) {
+        return -1;
+    }
+    qemu_mutex_lock(&pf_lock);
+    panda_proc_prov = p;
+    if (pf_watchers && p->watch) {
+        p->watch(true);
+    }
+    qemu_mutex_unlock(&pf_lock);
+    return 0;
+}
+
+void panda_proc_provider_unregister(const PandaProcProvider *p)
+{
+    if (panda_proc_prov != p) {
+        return;
+    }
+    panda_cov_procs_stop();
+    qemu_mutex_lock(&pf_lock);
+    if (pf_watchers && p->watch) {
+        p->watch(false);
+    }
+    qatomic_set(&panda_proc_prov, NULL);
+    if (pf_cache) {
+        g_hash_table_remove_all(pf_cache);
+    }
+    qemu_mutex_unlock(&pf_lock);
+    /* the filters stay registered; without a provider no process satisfies them */
+    pf_refresh_all();
+}
+
+void panda_proc_watch(bool on)
+{
+    const PandaProcProvider *p;
+
+    qemu_mutex_lock(&pf_lock);
+    p = panda_proc_prov;
+    if (on ? pf_watchers++ == 0 : --pf_watchers == 0) {
+        if (p && p->watch) {
+            p->watch(on);
+        }
+    }
+    qemu_mutex_unlock(&pf_lock);
+}
+
+/* ---- the filters ---- */
+
+static bool pf_name_is(const char *name, const char *w)
+{
+    return !strcmp(name, w) || (strlen(w) > 15 && strlen(name) == 15 && !strncmp(name, w, 15));
+}
+
+static bool pf_prefix_of(const char *name, const char *w)
+{
+    size_t n = strlen(w);
+
+    if (n > 15) {
+        return strlen(name) == 15 && !strncmp(name, w, 15);
+    }
+    return !strncmp(name, w, n);
+}
+
+/* The registered filters @e satisfies. Under the lock. */
+static uint64_t pf_eval(const PfProc *e)
+{
+    uint64_t mask = 0;
+
+    for (uint64_t u = pf_used; u; u &= u - 1) {
+        int id = ctz64(u);
+        const PfFilter *f = &pf[id];
+        bool m = false;
+        switch (f->kind) {
+        case PANDA_PROC_FILTER_PID:
+            m = e->pid == f->pid;
+            break;
+        case PANDA_PROC_FILTER_PROCESS:
+            m = e->pid == f->pid && e->start == f->start;
+            break;
+        case PANDA_PROC_FILTER_NAME:
+        case PANDA_PROC_FILTER_PREFIX:
+            for (char **w = f->names; e->named && *w && !m; w++) {
+                m = f->kind == PANDA_PROC_FILTER_NAME ? pf_name_is(e->name, *w)
+                                                      : pf_prefix_of(e->name, *w);
+            }
+            break;
+        }
+        if (m) {
+            mask |= 1ULL << id;
+        }
+    }
+    return mask;
+}
+
+static guint pf_hash(gconstpointer k)
+{
+    const PfProc *e = k;
+    return g_int64_hash(&e->start) ^ (guint)e->pid * 0x9e3779b1u;
+}
+
+static gboolean pf_equal(gconstpointer a, gconstpointer b)
+{
+    const PfProc *x = a, *y = b;
+    return x->pid == y->pid && x->start == y->start;
+}
+
+/*
+ * The mask of the process (@pid, @start) that @cpu runs. Its name: @name if given, else read from
+ * the provider when a name filter needs it and it is not known or @reread (a program start).
+ */
+static uint64_t pf_lookup(CPUState *cpu, const PandaProcProvider *p, int32_t pid, uint64_t start,
+                          bool reread, const char *name)
+{
+    PfProc probe = { .pid = pid, .start = start }, *e;
+    uint64_t mask;
+
+    qemu_mutex_lock(&pf_lock);
+    if (!pf_cache) {
+        pf_cache = g_hash_table_new_full(pf_hash, pf_equal, g_free, NULL);
+    }
+    e = g_hash_table_lookup(pf_cache, &probe);
+    if (!e) {
+        if (g_hash_table_size(pf_cache) >= PF_CACHE_MAX) {
+            g_hash_table_remove_all(pf_cache);
+        }
+        e = g_new0(PfProc, 1);
+        e->pid = pid;
+        e->start = start;
+        g_hash_table_add(pf_cache, e);
+    }
+    if (name) {
+        if (!e->named || strcmp(e->name, name)) {
+            pstrcpy(e->name, sizeof(e->name), name);
+            e->named = true;
+            e->gen = 0;
+        }
+    } else if (pf_named && (reread || !e->named) && p->current_name) {
+        char buf[64] = "";
+        if (p->current_name(cpu, buf, sizeof(buf)) && (!e->named || strcmp(e->name, buf))) {
+            pstrcpy(e->name, sizeof(e->name), buf);
+            e->named = true;
+            e->gen = 0;
+        }
+    }
+    if (e->gen != pf_gen) {
+        e->mask = pf_eval(e);
+        e->gen = pf_gen;
+    }
+    mask = e->mask;
+    qemu_mutex_unlock(&pf_lock);
+    return mask;
+}
+
+/* @cpu's mask is now @mask (on @cpu's thread). */
+static void pf_set(CPUState *cpu, uint64_t mask)
+{
+    PfVcpu *v = pf_v(cpu);
+    uint64_t old = v->mask;
+
+    if (old != mask) {
+        qatomic_set(&v->mask, mask);
+        panda_callbacks_proc_filter_changed(cpu, old, mask);
+    }
+}
+
+/* Evaluate @cpu's process (on @cpu's thread). */
+static void pf_resolve(CPUState *cpu, bool reread)
+{
+    const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
+    uint64_t mask = 0;
+    int32_t pid;
+    uint64_t start;
+
+    if (qatomic_read(&pf_used) && p && p->current_key(cpu, &pid, &start)) {
+        mask = pf_lookup(cpu, p, pid, start, reread, NULL);
+    }
+    pf_set(cpu, mask);
+}
+
+static void pf_resolve_work(CPUState *cpu, run_on_cpu_data d)
+{
+    pf_resolve(cpu, false);
+}
+
+/* Every vCPU evaluates its process again before its next block. */
+static void pf_refresh_all(void)
+{
+    CPUState *cpu;
+
+    CPU_FOREACH(cpu) {
+        async_run_on_cpu(cpu, pf_resolve_work, RUN_ON_CPU_NULL);
+    }
+}
+
+static void pf_reset(void *opaque)
+{
+    if (qatomic_read(&pf_used)) {
+        pf_refresh_all();
+    }
+}
+
+void panda_proc_filter_restored(void)
+{
+    if (qatomic_read(&pf_used)) {
+        pf_refresh_all();
+    }
+}
+
+uint64_t panda_proc_filter_note(CPUState *cpu, int32_t pid, uint64_t start, const char *name)
+{
+    uint64_t mask = 0;
+
+    if (qatomic_read(&pf_used)) {
+        mask = pf_lookup(cpu, panda_proc_prov, pid, start, false, name);
+    }
+    if (cpu == current_cpu) {
+        pf_set(cpu, mask);
+    }
+    return mask;
+}
+
+int panda_proc_filter_add(const PandaProcFilterSpec *s)
+{
+    const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
+    char **names = NULL;
+    bool first;
+    int id;
+
+    if (!p || !p->watch || !p->current_key) {
+        return -ENODEV;
+    }
+    if (!s) {
+        return -EINVAL;
+    }
+    switch (s->kind) {
+    case PANDA_PROC_FILTER_PID:
+    case PANDA_PROC_FILTER_PROCESS:
+        if (s->pid < 0) {
+            return -EINVAL;
+        }
+        break;
+    case PANDA_PROC_FILTER_NAME:
+    case PANDA_PROC_FILTER_PREFIX: {
+        GPtrArray *a = g_ptr_array_new();
+        char **parts;
+        if (!s->name) {
+            g_ptr_array_free(a, true);
+            return -EINVAL;
+        }
+        parts = g_strsplit(s->name, ",", -1);
+        for (char **w = parts; *w; w++) {
+            if (**w) {
+                g_ptr_array_add(a, g_strdup(*w));
+            }
+        }
+        g_strfreev(parts);
+        if (!a->len) {
+            g_ptr_array_free(a, true);
+            return -EINVAL;
+        }
+        g_ptr_array_add(a, NULL);
+        names = (char **)g_ptr_array_free(a, false);
+        break;
+    }
+    default:
+        return -EINVAL;
+    }
+    qemu_mutex_lock(&pf_lock);
+    if (pf_used == ~0ULL) {
+        qemu_mutex_unlock(&pf_lock);
+        g_strfreev(names);
+        return -ENOSPC;
+    }
+    id = ctz64(~pf_used);
+    pf[id] = (PfFilter){ s->kind, s->pid, s->start, names };
+    pf_named += names != NULL;
+    pf_gen++;
+    first = !pf_used;
+    qatomic_set(&pf_used, pf_used | 1ULL << id);
+    if (!pf_reset_registered) {
+        qemu_register_reset(pf_reset, NULL);
+        pf_reset_registered = true;
+    }
+    qemu_mutex_unlock(&pf_lock);
+    if (first) {
+        panda_proc_watch(true);
+    }
+    pf_refresh_all();
+    return id;
+}
+
+int panda_proc_filter_remove(int id)
+{
+    bool last;
+
+    if (id < 0 || id >= PANDA_PROC_FILTER_MAX) {
+        return -EINVAL;
+    }
+    qemu_mutex_lock(&pf_lock);
+    if (!(pf_used & 1ULL << id)) {
+        qemu_mutex_unlock(&pf_lock);
+        return -EINVAL;
+    }
+    qatomic_set(&pf_used, pf_used & ~(1ULL << id));
+    pf_named -= pf[id].names != NULL;
+    g_strfreev(pf[id].names);
+    pf[id] = (PfFilter){ 0 };
+    pf_gen++;
+    last = !pf_used;
+    qemu_mutex_unlock(&pf_lock);
+    if (last) {
+        panda_proc_watch(false);
+    }
+    pf_refresh_all();
+    return 0;
+}
+
+uint64_t panda_proc_filter_mask(CPUState *cpu)
+{
+    return qatomic_read(&pf_v(cpu)->mask);
+}
+
+bool panda_proc_filter_match(CPUState *cpu, int id)
+{
+    return (qatomic_read(&pf_v(cpu)->mask) >> (id & 63)) & 1;
+}
+
+/* ---- the provider's reports ---- */
+
+void panda_proc_task_switched(CPUState *cpu)
+{
+    if (qatomic_read(&pf_used)) {
+        pf_resolve(cpu, false);
+    }
+    panda_cov_task_switched(cpu);
+}
+
+void panda_proc_program_started(CPUState *cpu)
+{
+    if (qatomic_read(&pf_used)) {
+        pf_resolve(cpu, true);  /* the process has the new program's name */
+    }
+    panda_cov_program_started(cpu);
+}
