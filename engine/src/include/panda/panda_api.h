@@ -249,21 +249,22 @@ uint64_t panda_cov_blocks_inserts(void);
 /*
  * Per-process block coverage written as drcov (panda_cov.c), over the block list: the engine
  * records the blocks, the process provider (panda/proc-provider.h; osi_isf registers itself when
- * loaded) names the processes and their program files. A record is one process's program in one
- * address space: (address space, pid, start time). The owner is checked at the first covered block
- * after the vCPU's address space changes or (while the provider reports them) after a task switch.
- * When the owner differs, the earlier owner's blocks are taken from the block list into its
- * record, so a vfork child before its exec and a reused page table are attributed correctly. A
- * program start (exec) ends the record of the process's address space, so a second exec that gets
- * a freed page table back starts a new record. When a new block lies outside the process's known
- * images, the provider's images are read again (snapshots only on demand). With @names, the
- * filter is per vCPU: a vCPU records only while it runs a wanted process.
+ * loaded) names the processes and their program files. A record is one process's program: the
+ * process key (pid, start time) from the provider, until the process starts another program
+ * (exec). Records do not depend on address space ids, so they are the same on targets where those
+ * are shared, per CPU or recycled. A vCPU's process is resolved at its first covered block after
+ * a task switch or program start the provider reports; until the provider knows it, nothing is
+ * recorded. While processes are tracked, the block list's context is the process record, not the
+ * address space (panda_cov_blocks_get reports record ids then). When a new block lies outside the
+ * process's known images, the provider's images are read again (snapshots only on demand). With
+ * @names, the filter is per vCPU: a vCPU records only while it runs a wanted process.
  */
 /**
  * panda_cov_procs_start() - Record blocks per process: panda_cov_blocks_enable(@lo, @hi, @flags)
  * plus the process tracking. @names: comma-separated process names to record (a name of more than
  * 15 characters also matches its first 15), or NULL for every process. From the main loop or a
- * blocking function (it flushes the translated code). Return: 0, -1 without a provider.
+ * blocking function (it flushes the translated code). Return: 0, -1 without a provider (or one
+ * that cannot report task switches).
  */
 int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *names);
 

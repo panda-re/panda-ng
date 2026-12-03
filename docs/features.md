@@ -30,7 +30,7 @@ ubuntu-24.04 images (see
 | [Snapshots](#snapshots) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
-| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el |
+| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
@@ -363,10 +363,11 @@ under CF_PCREL; PANDA's callbacks can be on at the same time.
 
 Which blocks ran, per process, written as drcov v2 files (module table and binary block table,
 which Lighthouse and Cartographer load) with an optional edges CSV. The engine records blocks per
-address space; an OS introspection plugin (osi_isf) is the process provider that names the owner
-and its program files. Owner changes in one address space (a vfork child before its exec, a reused
-page table, a second exec) start a new record. With a process filter, each vCPU records only while
-it runs a wanted process.
+process; an OS introspection plugin (osi_isf) is the process provider that reports task switches
+and program starts and names each process (pid, start time) and its program files. A record is a
+process's program until its next exec, whatever its address space id, so a vfork child before its
+exec is its own record. With a process filter, each vCPU records only while it runs a wanted
+process.
 
 **Limits.** TCG only. Needs osi_isf. Blocks in mappings without a file (the vDSO, JIT code) count as unmapped. Edges are per vCPU.
 
