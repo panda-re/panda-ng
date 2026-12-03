@@ -48,7 +48,7 @@ How returns are paired
 | aarch64 | AArch64 `svc`; AArch32 `svc` (EABI) | `SP_EL1` |
 | arm | `svc` (EABI, ARM and Thumb) | `SP_svc` (r13 of SVC mode) |
 | riscv64 | `ecall` | `sscratch` (`current` while in U-mode) |
-| mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code |
+| mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code (a uniprocessor kernel's single `kernelsp`, without an index) |
 | ppc | `sc` (errors flagged in CR0.SO) | `SPRG3` (`&current->thread`) |
 | ppc64 | `sc` from 64-bit and from 32-bit tasks, `scv` | the PACA's `kstack`, at an offset from `SPRG1` decoded from the system call entry |
 - A call the kernel restarts (the task traps again) has no return callback; its new entry gets one.
