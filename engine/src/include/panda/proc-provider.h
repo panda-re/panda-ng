@@ -42,8 +42,7 @@ typedef struct PandaProcProvider {
     PandaProcImage *(*current_images)(CPUState *cpu, uint32_t *count);
     void (*free_images)(PandaProcImage *images, uint32_t count);
     /* Start (true) or stop (false) calling panda_proc_task_switched and
-     * panda_proc_program_started. Optional: without it, the engine only sees address space
-     * changes. */
+     * panda_proc_program_started. Optional: without it, per-process coverage is not available. */
     void (*watch)(bool on);
 } PandaProcProvider;
 
