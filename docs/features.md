@@ -478,11 +478,12 @@ A Python wheel with the engine and plugins bundled, a Debian package, and the ni
 ## QEMU fixes
 
 Fixes to QEMU itself that analyses depend on: a longer kernel command line on MIPS Malta,
-cpu_exec_step_atomic under RCU, atomic updates of MIPS CP0 Cause, and system calls (and, where
+cpu_exec_step_atomic under RCU, atomic updates of MIPS CP0 Cause, the MIPS GIC delivering a
+compare interrupt that expired while masked as soon as it is unmasked, and system calls (and, where
 they touch only the vCPU's own state, other synchronous exceptions) taken without the BQL on
 Arm, PowerPC, RISC-V, LoongArch and x86 INT 0x80, so that guests' system calls scale with vCPUs
 under MTTCG.
 
 **Tests:** none yet.
 
-**Engine patches:** 0012, 0061, 0103-0109 ([series](reference/patches.md))
+**Engine patches:** 0012, 0061, 0103-0109, 0114 ([series](reference/patches.md))

@@ -1595,6 +1595,20 @@ current_gate = "Part of 0023's load path: cpu_post_load() re-arms the EL1 timers
 required_action = "Explicit vanilla must keep upstream's load path (no timer recompute in cpu_post_load), together with 0023."
 vanilla_verified = false
 
+[[patch]]
+id = "0114"
+file = "engine/patches/11.1.2/0114-hw-intc-mips_gic-re-evaluate-the-compare-pin-on-VP-m.patch"
+sha256 = "cdaee9f2414a2af55ccb8870856749c63a6fff7ad046df0b77c2aeb3c8f9d8cd"
+class = "upstream-fix-needs-off-path"
+capability = "mips-gic"
+paths = ["hw/intc/mips_gic.c"]
+functions = ["gic_update_vp_compare_pin", "gic_write_vp"]
+hunk_contexts = ["static void gic_timer_store_vp_compare(MIPSGICState *gic, uint32_t vp_index,", "static void gic_write_vp(MIPSGICState *gic, uint32_t vp_index, hwaddr addr,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Always on (MIPS GIC only): VP_SMASK, VP_RMASK and VP_COMPARE_MAP writes recompute the local compare's pin level (and the old pin's after a remap). Guest-visible: a compare that expired while masked is delivered at unmask instead of one counter wrap later."
+required_action = "Explicit vanilla must keep upstream's behavior of updating only the mask and map words on these writes."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"
