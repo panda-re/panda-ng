@@ -11,8 +11,8 @@ summary; osi_isf is its process provider (it names the processes and their progr
     ... run ...
     cov.write("out/")     # out/<name>-<pid>-<n>.drcov, .edges.csv, summary.json
 
-A record is one process's program in one address space. A vfork child before its exec, a reused
-page table and a second exec are separate records. Blocks outside every file mapping (the vDSO,
+A record is one process's program: the process (pid, start time) until its next exec, whatever its
+address space id. A vfork child before its exec and each exec are separate records. Blocks outside every file mapping (the vDSO,
 JIT code) are counted as unmapped in the summary and left out of the drcov file.
 """
 import json

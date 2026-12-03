@@ -148,8 +148,8 @@ panda.run()
 summary = cov.write("out/")   # out/md5sum-<pid>-0.drcov, .edges.csv, summary.json
 ```
 
-A record is one process's program in one address space: a vfork child before its exec and each
-exec are separate records. Tracking and writing are in C; the process filter is per vCPU. Blocks
+A record is one process's program: the process (pid, start time) until its next exec, whatever
+its address space id. A vfork child before its exec and each exec are separate records. Tracking and writing are in C; the process filter is per vCPU. Blocks
 in mappings without a file (the vDSO, JIT code) are counted as `unmapped` in the summary.
 osi_isf's services are also there for other analyses: `osi_isf_current_process_key`,
 `osi_isf_current_process_name`, `osi_isf_get_images` and the `on_osi_isf_program` event.
