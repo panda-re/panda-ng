@@ -44505,7 +44505,8 @@ pub const PANDA_CB_BEFORE_HANDLE_INTERRUPT: panda_cb_type = 49;
 pub const PANDA_CB_START_BLOCK_EXEC: panda_cb_type = 50;
 pub const PANDA_CB_END_BLOCK_EXEC: panda_cb_type = 51;
 pub const PANDA_CB_AFTER_GUEST_HYPERCALL: panda_cb_type = 52;
-pub const PANDA_CB_LAST: panda_cb_type = 53;
+pub const PANDA_CB_PROC_FILTER_CHANGED: panda_cb_type = 53;
+pub const PANDA_CB_LAST: panda_cb_type = 54;
 pub type panda_cb_type = ::std::os::raw::c_uint;
 pub const PANDA_HYPERCALL_UNANSWERED: panda_hypercall_answerer = 0;
 pub const PANDA_HYPERCALL_EMBEDDER: panda_hypercall_answerer = 1;
@@ -44767,6 +44768,9 @@ pub union panda_cb {
     pub after_guest_hypercall: ::std::option::Option<
         unsafe extern "C" fn(env: *mut CPUState, hc: *mut panda_hypercall_info),
     >,
+    pub proc_filter_changed: ::std::option::Option<
+        unsafe extern "C" fn(env: *mut CPUState, old_mask: u64, new_mask: u64),
+    >,
     pub cbaddr: ::std::option::Option<unsafe extern "C" fn()>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
@@ -44873,6 +44877,8 @@ const _: () = {
         [::std::mem::offset_of!(panda_cb, end_block_exec) - 0usize];
     ["Offset of field: panda_cb::after_guest_hypercall"]
         [::std::mem::offset_of!(panda_cb, after_guest_hypercall) - 0usize];
+    ["Offset of field: panda_cb::proc_filter_changed"]
+        [::std::mem::offset_of!(panda_cb, proc_filter_changed) - 0usize];
     ["Offset of field: panda_cb::cbaddr"][::std::mem::offset_of!(panda_cb, cbaddr) - 0usize];
 };
 #[repr(C)]
@@ -45257,6 +45263,14 @@ pub union panda_cb_with_context {
             hc: *mut panda_hypercall_info,
         ),
     >,
+    pub proc_filter_changed: ::std::option::Option<
+        unsafe extern "C" fn(
+            context: *mut ::std::os::raw::c_void,
+            env: *mut CPUState,
+            old_mask: u64,
+            new_mask: u64,
+        ),
+    >,
     pub cbaddr: ::std::option::Option<unsafe extern "C" fn()>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
@@ -45370,6 +45384,8 @@ const _: () = {
         [::std::mem::offset_of!(panda_cb_with_context, end_block_exec) - 0usize];
     ["Offset of field: panda_cb_with_context::after_guest_hypercall"]
         [::std::mem::offset_of!(panda_cb_with_context, after_guest_hypercall) - 0usize];
+    ["Offset of field: panda_cb_with_context::proc_filter_changed"]
+        [::std::mem::offset_of!(panda_cb_with_context, proc_filter_changed) - 0usize];
     ["Offset of field: panda_cb_with_context::cbaddr"]
         [::std::mem::offset_of!(panda_cb_with_context, cbaddr) - 0usize];
 };
@@ -48115,7 +48131,7 @@ unsafe extern "C" {
     pub static mut panda_use_memcb: bool;
 }
 unsafe extern "C" {
-    pub static mut panda_cbs: [*mut panda_cb_list; 53usize];
+    pub static mut panda_cbs: [*mut panda_cb_list; 54usize];
 }
 unsafe extern "C" {
     pub static mut panda_tb_chaining: bool;
@@ -48589,6 +48605,44 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn panda_cov_procs_stop();
+}
+pub const PANDA_PROC_FILTER_PID: PandaProcFilterKind = 1;
+pub const PANDA_PROC_FILTER_NAME: PandaProcFilterKind = 2;
+pub const PANDA_PROC_FILTER_PREFIX: PandaProcFilterKind = 3;
+pub const PANDA_PROC_FILTER_PROCESS: PandaProcFilterKind = 4;
+pub type PandaProcFilterKind = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaProcFilterSpec {
+    pub kind: u32,
+    pub pid: i32,
+    pub start: u64,
+    pub name: *const ::std::os::raw::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaProcFilterSpec"][::std::mem::size_of::<PandaProcFilterSpec>() - 24usize];
+    ["Alignment of PandaProcFilterSpec"][::std::mem::align_of::<PandaProcFilterSpec>() - 8usize];
+    ["Offset of field: PandaProcFilterSpec::kind"]
+        [::std::mem::offset_of!(PandaProcFilterSpec, kind) - 0usize];
+    ["Offset of field: PandaProcFilterSpec::pid"]
+        [::std::mem::offset_of!(PandaProcFilterSpec, pid) - 4usize];
+    ["Offset of field: PandaProcFilterSpec::start"]
+        [::std::mem::offset_of!(PandaProcFilterSpec, start) - 8usize];
+    ["Offset of field: PandaProcFilterSpec::name"]
+        [::std::mem::offset_of!(PandaProcFilterSpec, name) - 16usize];
+};
+unsafe extern "C" {
+    pub fn panda_proc_filter_add(spec: *const PandaProcFilterSpec) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_proc_filter_remove(id: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_proc_filter_mask(cpu: *mut CPUState) -> u64;
+}
+unsafe extern "C" {
+    pub fn panda_proc_filter_match(cpu: *mut CPUState, id: ::std::os::raw::c_int) -> bool;
 }
 unsafe extern "C" {
     pub fn panda_cov_snap();
