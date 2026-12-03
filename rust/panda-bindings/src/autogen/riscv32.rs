@@ -46357,6 +46357,33 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    pub fn panda_callback_set_proc_filter(
+        plugin: *mut ::std::os::raw::c_void,
+        type_: panda_cb_type,
+        cb: panda_cb,
+        mask: u64,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_callback_set_proc_filter_with_context(
+        plugin: *mut ::std::os::raw::c_void,
+        type_: panda_cb_type,
+        cb: panda_cb_with_context,
+        context: *mut ::std::os::raw::c_void,
+        mask: u64,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_callback_get_proc_filter(
+        plugin: *mut ::std::os::raw::c_void,
+        type_: panda_cb_type,
+        cb: panda_cb,
+    ) -> u64;
+}
+unsafe extern "C" {
+    pub fn panda_callback_proc_filter_supported(type_: panda_cb_type) -> bool;
+}
+unsafe extern "C" {
     pub fn panda_unregister_callbacks(plugin: *mut ::std::os::raw::c_void);
 }
 unsafe extern "C" {
@@ -47002,6 +47029,14 @@ unsafe extern "C" {
         type_: panda_cb_type,
         cb: *mut panda_cb,
     );
+}
+unsafe extern "C" {
+    pub fn panda_callback_set_proc_filter_helper(
+        plugin: *mut ::std::os::raw::c_void,
+        type_: panda_cb_type,
+        cb: *mut panda_cb,
+        mask: u64,
+    ) -> bool;
 }
 unsafe extern "C" {
     pub fn rr_get_guest_instr_count_external() -> u64;
