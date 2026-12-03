@@ -211,32 +211,53 @@ typedef struct CovTab {
     CovSlot e[];
 } CovTab;
 
+/*
+ * One context's sets on one vCPU. The context is the address space (panda_current_asid), or, with
+ * per-process tracking, the process record (CovProc.id: the process key, not its address space).
+ */
 typedef struct CovSpace {
-    uint64_t asid;
+    uint64_t id;                /* the context */
     uint64_t tag;               /* the inline dedup's context tag; renewed when the sets are emptied */
     CovTab *blocks, *edges;
+    bool ended;                 /* its process record ended: nothing more is added (cov_set_add) */
 } CovSpace;
 
 typedef struct CovDir {
     struct rcu_head rcu;
     uint32_t cap, n;            /* cap: power of two */
-    CovSpace *s[];              /* by asid, open addressing; never removed */
+    CovSpace *s[];              /* by id, open addressing; never removed */
 } CovDir;
+
+/*
+ * Per-process tracking, per vCPU: the process the vCPU runs, resolved from the provider's key at
+ * the first covered block after a task switch or program start (never per block), and the
+ * filter's verdict for it. The inline path reads neither: they decide the context (ctx, so the
+ * dedup tag) and whether it records, once per resolve.
+ */
+typedef struct CovVcpuProc {
+    int32_t pid;                /* -1: not known (resolved again at the next covered block) */
+    uint64_t start;
+    uint64_t ctx;               /* the record's id (CovProc.id), or COV_CTX_NONE */
+    uint64_t gen, epoch;        /* cov_procs_gen and switch_epoch when resolved */
+    bool want;                  /* the process is to be recorded */
+} CovVcpuProc;
+/* the context of a vCPU whose process is not known: it records nothing */
+#define COV_CTX_NONE  (~0ULL)
+#define COV_CTX_PROC  (1ULL << 63)
+static bool cov_procs_on;
+static QemuMutex cov_procs_lock;
+static GHashTable *cov_byid;            /* CovProc.id -> CovProc, not ended */
 
 typedef struct CovVcpu {
     CPUState *cpu;              /* set at this vCPU's first covered block */
     QemuSpin lock;
     CovDir *dir;
-    CovSpace *cur;              /* the address space of the last block (this vCPU's thread only) */
-    uint64_t prev_pc, prev_asid;
+    CovSpace *cur;              /* the context of the last block (this vCPU's thread only) */
+    uint64_t prev_pc, prev_ctx;
     bool prev_valid;
     uint64_t inserts;
-    /* per-process tracking: what this vCPU ran at its last covered block, whether that process is
-     * wanted (the filter is per vCPU), and task switches the provider reported */
-    uint64_t proc_asid, proc_gen, proc_start;
-    int32_t proc_pid;
-    bool want;
-    uint64_t switch_epoch, proc_epoch;
+    CovVcpuProc proc;           /* per-process tracking: the process this vCPU runs */
+    uint64_t switch_epoch;      /* task switches the provider reported */
 } CovVcpu;
 
 typedef struct CovBlocksCfg {
@@ -330,12 +351,19 @@ static void cov_tab_put(CovTab *t, uint64_t a, uint64_t b)
     }
 }
 
-/* The slow path: a first hit (for this vCPU and address space). Under the vCPU's lock. */
-static void G_NO_INLINE cov_set_add(CovVcpu *v, CovTab **tp, uint64_t a, uint64_t b)
+/* The slow path: a first hit (for this vCPU and context), added to the set at @tp of @s under the
+ * vCPU's lock. False if @s's process record ended (cov_proc_flush), which may happen on another
+ * thread between the caller's resolve and here: the caller then resolves again and adds it to the
+ * vCPU's next record. */
+static bool G_NO_INLINE cov_set_add(CovVcpu *v, CovSpace *s, CovTab **tp, uint64_t a, uint64_t b)
 {
     CovTab *t;
 
     qemu_spin_lock(&v->lock);
+    if (unlikely(s->ended)) {
+        qemu_spin_unlock(&v->lock);
+        return false;
+    }
     t = *tp;
     if ((t->n + 1) * 2 > t->cap) {
         CovTab *nt = cov_tab_new(MAX(t->cap * 2, 64));
@@ -351,15 +379,16 @@ static void G_NO_INLINE cov_set_add(CovVcpu *v, CovTab **tp, uint64_t a, uint64_
         cov_tab_put(t, a, b);
     }
     qemu_spin_unlock(&v->lock);
+    return true;
 }
 
-static CovSpace *cov_dir_find(CovDir *d, uint64_t asid)
+static CovSpace *cov_dir_find(CovDir *d, uint64_t id)
 {
     uint32_t mask = d->cap - 1;
 
-    for (uint32_t i = cov_slot_hash(asid) & mask;; i = (i + 1) & mask) {
+    for (uint32_t i = cov_slot_hash(id) & mask;; i = (i + 1) & mask) {
         CovSpace *s = qatomic_rcu_read(&d->s[i]);
-        if (!s || s->asid == asid) {
+        if (!s || s->id == id) {
             return s;
         }
     }
@@ -368,7 +397,7 @@ static CovSpace *cov_dir_find(CovDir *d, uint64_t asid)
 static void cov_dir_put(CovDir *d, CovSpace *s)
 {
     uint32_t mask = d->cap - 1;
-    uint32_t i = cov_slot_hash(s->asid) & mask;
+    uint32_t i = cov_slot_hash(s->id) & mask;
 
     while (d->s[i]) {
         i = (i + 1) & mask;
@@ -384,19 +413,28 @@ static CovDir *cov_dir_new(uint32_t cap)
     return d;
 }
 
-/* @asid's sets on @v, made if new (on @v's thread). */
-static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t asid)
+/* Context @id's sets on @v, made if new (on @v's thread). */
+static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t id)
 {
     CovDir *d = qatomic_rcu_read(&v->dir);
-    CovSpace *s = cov_dir_find(d, asid);
+    CovSpace *s = cov_dir_find(d, id);
+    bool proc;
 
     if (s) {
         return s;
     }
     s = g_new(CovSpace, 1);
-    s->asid = asid;
+    s->id = id;
     s->tag = cov_tag_new();
     s->blocks = s->edges = COV_EMPTY;
+    s->ended = false;
+    /* a process record's: made under cov_procs_lock, so a record that ended before (its vCPU had
+     * resolved to it just before that) gets an ended space, and one that ends after finds it */
+    proc = (id & COV_CTX_PROC) && id != COV_CTX_NONE && qatomic_read(&cov_procs_on);
+    if (proc) {
+        qemu_mutex_lock(&cov_procs_lock);
+        s->ended = !g_hash_table_contains(cov_byid, &id);
+    }
     qemu_spin_lock(&v->lock);
     d = v->dir;
     if ((d->n + 1) * 2 > d->cap) {
@@ -413,6 +451,9 @@ static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t asid)
         cov_dir_put(d, s);
     }
     qemu_spin_unlock(&v->lock);
+    if (proc) {
+        qemu_mutex_unlock(&cov_procs_lock);
+    }
     return s;
 }
 
@@ -493,7 +534,8 @@ bool panda_cov_blocks_block(uint32_t *size)
  * buffer only ever holds blocks of one context (address space, and process when tracking them),
  * because whatever may change the context drains the buffer into that context's sets first and
  * makes the next block take the slow path, which resolves the new context:
- *   - a guest write that changes panda_current_asid (panda_cov_asid_changing, before the write);
+ *   - a guest write that changes panda_current_asid (panda_cov_asid_changing, before the write),
+ *     unless processes are tracked (the context is then the process, whatever its address space);
  *   - a task switch or program start from the process provider;
  *   - the VM starting again (a snapshot load), a clear, an owner change, a reset.
  * Draining is the old per-block work (the set lookup, insert, image snapshot), done for a buffer
@@ -524,16 +566,16 @@ typedef struct CovRing {
     uint64_t prev;              /* edges: the previous block's pc in this context (COV_NOPREV: none) */
     CovSlot *eseen;             /* edges: COV_ESEEN_N slots {pc ^ tag, prev} (cov_eslot), or NULL */
     /* the rest only in C */
-    uint64_t wprev, wasid;      /* edges: prev and asid when the last recording context was left */
+    uint64_t wprev, wctx;       /* edges: prev and context when the last recording context was left */
     CovSlot *base, *lim;
     int resync;                 /* resolve the context again at the next block */
     bool init, record;          /* record: the context's blocks are wanted */
     bool direct;                /* each miss is recorded at once (per-process tracking) */
-    uint64_t asid;
+    uint64_t ctx;               /* the context's id (CovSpace.id) */
     CovSpace *space;
     CovVcpu *v;
     CPUState *cpu;
-    uint64_t stale;             /* full-buffer drains whose asid was not the context's */
+    uint64_t stale;             /* full-buffer drains whose asid was not the context's (no procs) */
     uint64_t execs;             /* PANDA_COV_DEBUG: covered blocks run (counted by the ops) */
     QemuMutex lock;             /* draining and resolving */
 } QEMU_ALIGNED(256) CovRing;
@@ -570,10 +612,16 @@ static uint32_t cov_tb_seq;
 static bool cov_vmstate_on;
 bool panda_cov_watch_asid;
 
-static void cov_proc_new_block(CPUState *cpu, uint64_t asid, uint64_t pc);
-static bool cov_procs_on;
+static void cov_proc_new_block(CPUState *cpu, uint64_t ctx, uint64_t pc);
 static uint64_t cov_procs_gen;
-static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid);
+static void cov_proc_enter(CPUState *cpu, CovVcpu *v);
+
+/* The vCPU's process is to be resolved again (a task switch, a program start, a restart). */
+static inline bool cov_proc_stale(CovVcpu *v)
+{
+    return v->proc.epoch != v->switch_epoch || v->proc.pid < 0 ||
+           v->proc.gen != qatomic_read(&cov_procs_gen);
+}
 
 /* Make @r resolve its context at its next block. Any thread. */
 static void cov_ring_force(CovRing *r, int why)
@@ -602,13 +650,15 @@ static void cov_rings_force(const CovSpace *only, int why)
     }
 }
 
-/* Record @r's entries in its context's set and empty it. Under r->lock. */
-static void cov_ring_drain(CovRing *r)
+/* Record @r's entries in its context's set and empty it. Under r->lock. True if the context's
+ * process record ended meanwhile (the entries from there on are dropped; see cov_ring_slow). */
+static bool cov_ring_drain(CovRing *r)
 {
     CovSlot *e = r->base, *end = (CovSlot *)(uintptr_t)qatomic_read(&r->cur);
+    bool ended = false;
 
     if (e == end) {
-        return;
+        return false;
     }
     if (unlikely(cov_dbg)) {
         CovStats *st = &cov_stats[r - cov_rings];
@@ -626,10 +676,13 @@ static void cov_ring_drain(CovRing *r)
                 continue;   /* a shared (CF_PCREL) block, run at an address outside the range */
             }
             if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-                cov_set_add(v, &s->blocks, pc, size);
+                if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+                    ended = true;
+                    break;
+                }
                 qatomic_set(&v->inserts, v->inserts + 1);
                 if (unlikely(procs)) {
-                    cov_proc_new_block(r->cpu, r->asid, pc);
+                    cov_proc_new_block(r->cpu, r->ctx, pc);
                 }
             } else if (unlikely(cov_dbg)) {
                 cov_stats[r - cov_rings].dups++;
@@ -637,6 +690,7 @@ static void cov_ring_drain(CovRing *r)
         }
     }
     qatomic_set(&r->cur, (uint64_t)(uintptr_t)r->base);
+    return ended;
 }
 
 /* The vCPU's context now. On its thread, under r->lock, with the buffer empty. */
@@ -644,32 +698,33 @@ static void cov_ring_resolve(CovRing *r)
 {
     CPUState *cpu = r->cpu;
     CovVcpu *v = r->v;
-    uint64_t asid = panda_current_asid(cpu);
+    uint64_t asid = panda_current_asid(cpu), ctx = asid;
     bool rec = qatomic_read(&cov_blk.on);
 
     if (r->record) {
         r->wprev = r->prev;     /* the context being left recorded: its last block */
-        r->wasid = r->asid;
+        r->wctx = r->ctx;
     }
     if (qatomic_read(&cov_procs_on)) {
-        if (asid != v->proc_asid || v->proc_epoch != v->switch_epoch || v->proc_pid < 0 ||
-            v->proc_gen != qatomic_read(&cov_procs_gen)) {
-            cov_proc_enter(cpu, v, asid);
+        /* the context is the process, whatever its address space id */
+        if (cov_proc_stale(v)) {
+            cov_proc_enter(cpu, v);
         }
-        rec = rec && v->want;
+        ctx = v->proc.ctx;
+        rec = rec && v->proc.want;
     }
     if (cov_blk.filter && asid != cov_blk.asid) {
         rec = false;
     }
-    if (!v->cur || v->cur->asid != asid) {
-        v->cur = cov_space(v, asid);
+    if (!v->cur || v->cur->id != ctx) {
+        v->cur = cov_space(v, ctx);
     }
-    r->asid = asid;
+    r->ctx = ctx;
     r->direct = cov_ring_direct();
     qatomic_set(&r->space, v->cur);
     r->record = rec;
-    /* an edge crosses a context change only within one address space, as on the callback path */
-    r->prev = rec && asid == r->wasid ? r->wprev : COV_NOPREV;
+    /* an edge crosses a context change only within one context, as on the callback path */
+    r->prev = rec && ctx == r->wctx ? r->wprev : COV_NOPREV;
     /* an unwanted context has its own tag: its blocks are appended once, then dropped */
     qatomic_set(&r->tag, qatomic_read(&v->cur->tag) ^ (rec ? 0 : COV_TAG_UNWANTED));
 }
@@ -710,7 +765,8 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
     if (unlikely(cov_dbg)) {
         cov_stats[r - cov_rings].slow++;
     }
-    if (!qatomic_read(&r->resync) && r->space && panda_current_asid(r->cpu) != r->asid) {
+    if (!qatomic_read(&r->resync) && r->space && !qatomic_read(&cov_procs_on) &&
+        panda_current_asid(r->cpu) != r->ctx) {
         r->stale++;     /* an address space change that panda_cov_asid_changing did not see */
     }
     cov_ring_drain(r);
@@ -727,7 +783,16 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
     e->b = size;
     qatomic_set(&r->cur, (uint64_t)(uintptr_t)(e + 1));
     if (r->direct) {
-        cov_ring_drain(r);      /* now, while the process's mappings are the ones it ran with */
+        /* now, while the process's mappings are the ones it ran with (one entry); if its record
+         * ended since the resolve above (cov_proc_end on another thread: a reset, a write, an exec
+         * on another vCPU), the block is the next record's */
+        for (int i = 0; cov_ring_drain(r) && i < 3; i++) {
+            cov_ring_resolve(r);
+            e = r->base;
+            e->a = pc;
+            e->b = size;
+            qatomic_set(&r->cur, (uint64_t)(uintptr_t)(e + 1));
+        }
     }
     qemu_mutex_unlock(&r->lock);
 }
@@ -743,6 +808,33 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
 static inline CovSlot *cov_eslot(CovRing *r, uint64_t prev, uint64_t key)
 {
     return &r->eseen[((rol64(prev, 17) ^ key) * 0x9e3779b97f4a7c15ULL) >> (64 - COV_ESEEN_BITS)];
+}
+
+/* cov_ring_edge's recording: false if the context's process record ended meanwhile */
+static bool cov_ring_edge_add(CovRing *r, uint64_t pc, uint64_t size, uint64_t prev)
+{
+    CovSpace *s = r->space;
+    CovVcpu *v = r->v;
+
+    RCU_READ_LOCK_GUARD();
+    if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
+        if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+            return false;
+        }
+        qatomic_set(&v->inserts, v->inserts + 1);
+        if (unlikely(qatomic_read(&cov_procs_on))) {
+            cov_proc_new_block(r->cpu, r->ctx, pc);
+        }
+    } else if (unlikely(cov_dbg)) {
+        cov_stats[r - cov_rings].dups++;
+    }
+    if (prev != COV_NOPREV && !cov_tab_has(qatomic_rcu_read(&s->edges), prev, ~pc)) {
+        if (!cov_set_add(v, s, &s->edges, prev, ~pc)) {
+            return false;
+        }
+        qatomic_set(&v->inserts, v->inserts + 1);
+    }
+    return true;
 }
 
 /*
@@ -762,31 +854,20 @@ static void cov_ring_edge(CovRing *r, uint64_t pc, uint64_t size)
         st->slow++;
         st->misses++;
     }
-    while (qatomic_xchg(&r->resync, 0)) {
-        cov_ring_resolve(r);
-    }
-    tag = qatomic_read(&r->tag);
-    prev = r->prev;
-    if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
-        goto out;   /* a shared (CF_PCREL) block run outside the range: every run misses */
-    }
-    if (r->record && r->space) {
-        CovSpace *s = r->space;
-        CovVcpu *v = r->v;
-        RCU_READ_LOCK_GUARD();
-        if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-            cov_set_add(v, &s->blocks, pc, size);
-            qatomic_set(&v->inserts, v->inserts + 1);
-            if (unlikely(qatomic_read(&cov_procs_on))) {
-                cov_proc_new_block(r->cpu, r->asid, pc);
-            }
-        } else if (unlikely(cov_dbg)) {
-            cov_stats[r - cov_rings].dups++;
+    for (int i = 0;; i++) {
+        while (qatomic_xchg(&r->resync, 0)) {
+            cov_ring_resolve(r);
         }
-        if (prev != COV_NOPREV && !cov_tab_has(qatomic_rcu_read(&s->edges), prev, ~pc)) {
-            cov_set_add(v, &s->edges, prev, ~pc);
-            qatomic_set(&v->inserts, v->inserts + 1);
+        tag = qatomic_read(&r->tag);
+        prev = r->prev;
+        if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
+            goto out;   /* a shared (CF_PCREL) block run outside the range: every run misses */
         }
+        if (!r->record || !r->space || cov_ring_edge_add(r, pc, size, prev) || i == 3) {
+            break;
+        }
+        /* the record ended since the resolve (as in cov_ring_slow): the next record's */
+        qatomic_set(&r->resync, 1);
     }
     /* in an unwanted context too, as the hit path does: its slots then hit (nothing recorded) */
     r->prev = pc;
@@ -1025,9 +1106,17 @@ static void cov_ring_ctx_change(CPUState *cpu, int why)
 /* A guest write is about to change panda_current_asid (cb-support.c's panda_asid_reg_write). */
 void panda_cov_asid_changing(CPUState *cpu)
 {
-    if (qatomic_read(&cov_inline)) {
-        cov_ring_ctx_change(cpu, COV_F_ASID);
+    if (!qatomic_read(&cov_inline)) {
+        return;
     }
+    /* With processes tracked, the context is the process: it changes at a task switch or a
+     * program start, not here. Unless an address space filter is on, or the process is not known
+     * yet (then try again in the new address space). */
+    if (qatomic_read(&cov_procs_on) && !qatomic_read(&cov_blk.filter) &&
+        cov_vcpu(cpu->cpu_index % PANDA_COV_MAX_CPUS)->proc.pid >= 0) {
+        return;
+    }
+    cov_ring_ctx_change(cpu, COV_F_ASID);
 }
 
 /* panda_fast_restore: drain the blocks run before the restore, resolve contexts again after. */
@@ -1085,26 +1174,28 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
 {
     CovVcpu *v = cov_vcpu(cpu_index % PANDA_COV_MAX_CPUS);
     CPUState *cpu;
-    uint64_t pc, asid, size = (uintptr_t)udata;
+    uint64_t pc, asid, ctx, size = (uintptr_t)udata;
     CovSpace *s;
+    int tries = 0;
 
     if (unlikely(!v->cpu)) {
         v->cpu = current_cpu;   /* a thread-local: read once, not at every block */
     }
     cpu = likely(cpu_index < PANDA_COV_MAX_CPUS) ? v->cpu : current_cpu;
     pc = cov_pc(cpu);
-    asid = panda_current_asid(cpu);
+again:
+    ctx = asid = panda_current_asid(cpu);
 
     if (unlikely(qatomic_read(&cov_procs_on))) {
-        /* Another address space, or a task switch, shows at the first covered block after it:
-         * the provider's current process is the one running it by then. */
-        if (asid != v->proc_asid || v->proc_epoch != v->switch_epoch || v->proc_pid < 0 ||
-            v->proc_gen != qatomic_read(&cov_procs_gen)) {
-            cov_proc_enter(cpu, v, asid);
+        /* A task switch or program start shows at the first covered block after it: the
+         * provider's current process is the one running it by then. */
+        if (cov_proc_stale(v)) {
+            cov_proc_enter(cpu, v);
         }
-        if (!v->want) {
+        if (!v->proc.want) {
             return;
         }
+        ctx = v->proc.ctx;
     }
     if (cov_blk.filter && asid != cov_blk.asid) {
         return;
@@ -1113,24 +1204,30 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
         return;     /* a shared (CF_PCREL) block, running at an address outside the range */
     }
     s = v->cur;
-    if (unlikely(!s || s->asid != asid)) {
-        s = v->cur = cov_space(v, asid);
+    if (unlikely(!s || s->id != ctx)) {
+        s = v->cur = cov_space(v, ctx);
     }
     if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-        cov_set_add(v, &s->blocks, pc, size);
+        if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+            /* its record ended since the resolve (cov_proc_end, which made it stale) */
+            if (++tries <= 3) {
+                goto again;
+            }
+            return;
+        }
         v->inserts++;
         if (unlikely(cov_procs_on)) {
-            cov_proc_new_block(cpu, asid, pc);
+            cov_proc_new_block(cpu, ctx, pc);
         }
     }
     if (cov_blk.edges) {
-        if (v->prev_valid && v->prev_asid == asid &&
-            !cov_tab_has(qatomic_rcu_read(&s->edges), v->prev_pc, ~pc)) {
-            cov_set_add(v, &s->edges, v->prev_pc, ~pc);
+        if (v->prev_valid && v->prev_ctx == ctx &&
+            !cov_tab_has(qatomic_rcu_read(&s->edges), v->prev_pc, ~pc) &&
+            cov_set_add(v, s, &s->edges, v->prev_pc, ~pc)) {
             v->inserts++;
         }
         v->prev_pc = pc;
-        v->prev_asid = asid;
+        v->prev_ctx = ctx;
         v->prev_valid = true;
     }
 }
@@ -1246,7 +1343,7 @@ static void cov_space_append(GArray *all, CovSpace *s, bool edges)
         if (!b) {
             continue;
         }
-        e.asid = s->asid;
+        e.asid = s->id;
         e.a = t->e[j].a;
         e.b = edges ? ~b : b;
         g_array_append_val(all, e);
@@ -1387,12 +1484,16 @@ bool panda_cov_blocks_active(void)
 
 /* ---------------------------------------------------------------------------------------------
  * Per-process coverage as drcov (panda_cov_procs_*): see panda_api.h.
- * One record per (address space, owner). Its images (one per file path: lowest base, highest
+ * One record per process program: the process key (pid, start time) until an exec. The block
+ * list's context is the record (CovProc.id), not the address space: address space ids can be the
+ * same for every process (ppc64's hash MMU), live on two CPUs at once (loongarch's per-CPU ASIDs)
+ * or change under a running process (mips ASIDs at fork and rollover). Its images (one per file path: lowest base, highest
  * end, as drcov's module table has them) grow from the provider's snapshots, taken only when a new
  * block of the record lies outside all of them (and not on a page already found unmapped).
  * --------------------------------------------------------------------------------------------- */
 typedef struct CovProc {
-    uint64_t asid, start;
+    uint64_t id;            /* the block list's context: COV_CTX_PROC | a counter */
+    uint64_t asid, start;   /* asid: the address space id when the record was made (reported) */
     int32_t pid;
     char name[64];
     bool wanted;
@@ -1408,10 +1509,9 @@ typedef struct CovImg {
 } CovImg;
 
 static const PandaProcProvider *cov_prov;
-static QemuMutex cov_procs_lock;
 static bool cov_procs_lock_init;
-static GHashTable *cov_live;            /* CovProc by (asid, pid, start): not ended */
-static GHashTable *cov_owner;           /* asid -> the CovProc whose blocks the block list holds */
+static GHashTable *cov_live;            /* CovProc by (pid, start): not ended */
+static uint64_t cov_proc_ids;
 static GPtrArray *cov_done;             /* CovProc, ended, with blocks */
 static char **cov_want;                 /* NULL: every process */
 static uint64_t cov_switches, cov_snapshots;
@@ -1446,13 +1546,13 @@ void panda_proc_task_switched(CPUState *cpu)
 static guint cov_proc_hash(gconstpointer p)
 {
     const CovProc *r = p;
-    return cov_key_hash(r->asid, r->start, (uint32_t)r->pid);
+    return cov_key_hash(0, r->start, (uint32_t)r->pid);
 }
 
 static gboolean cov_proc_equal(gconstpointer a, gconstpointer b)
 {
     const CovProc *x = a, *y = b;
-    return x->asid == y->asid && x->pid == y->pid && x->start == y->start;
+    return x->pid == y->pid && x->start == y->start;
 }
 
 static bool cov_wanted(const char *name)
@@ -1482,9 +1582,10 @@ static void cov_proc_free(gpointer p)
     g_free(r);
 }
 
-/* The block list's entries of @r's address space are @r's: move them into @r (or drop them if
- * @r is not wanted). Each vCPU's sets of that address space are swapped out under its lock, so a
- * block a vCPU inserts meanwhile is either moved or stays. Under cov_procs_lock. */
+/* The block list's entries of @r's context: move them into @r (or drop them if @r is not
+ * wanted). Each vCPU's sets of that context are swapped out and marked ended under its lock, so a
+ * block a vCPU adds meanwhile is either moved or refused (and added to the vCPU's next record).
+ * Under cov_procs_lock. */
 static void cov_proc_flush(CovProc *r)
 {
     GArray *all[2] = { r->blocks, r->edges };
@@ -1498,7 +1599,7 @@ static void cov_proc_flush(CovProc *r)
             continue;
         }
         qemu_spin_lock(&v->lock);
-        s = cov_dir_find(v->dir, r->asid);
+        s = cov_dir_find(v->dir, r->id);
         if (!s) {
             qemu_spin_unlock(&v->lock);
             continue;
@@ -1508,6 +1609,7 @@ static void cov_proc_flush(CovProc *r)
         qatomic_rcu_set(&s->blocks, COV_EMPTY);
         qatomic_rcu_set(&s->edges, COV_EMPTY);
         qatomic_set(&s->tag, cov_tag_new());
+        s->ended = true;
         qemu_spin_unlock(&v->lock);
         cov_rings_force(s, COV_F_OWNER);
         for (int k = 0; k < 2; k++) {
@@ -1515,7 +1617,7 @@ static void cov_proc_flush(CovProc *r)
                 for (uint32_t j = 0; j < t[k]->cap; j++) {
                     uint64_t b = t[k]->e[j].b;
                     if (b) {
-                        CovEntry e = { r->asid, t[k]->e[j].a, k ? ~b : b };
+                        CovEntry e = { r->id, t[k]->e[j].a, k ? ~b : b };
                         g_array_append_val(all[k], e);
                     }
                 }
@@ -1525,13 +1627,16 @@ static void cov_proc_flush(CovProc *r)
     }
 }
 
-/* @r ended (its program was replaced, or the records are being written). Under the lock. */
+/* @r ended (its program was replaced, or the records are being written or reset). Under the lock.
+ * Every vCPU resolves its process again (cov_proc_stale) before it records another block, before
+ * @r's sets are moved: a vCPU running @r's process (the forced rings of cov_proc_flush, a thread
+ * on another vCPU when @r's program was replaced) then gets the process's next record, never @r. */
 static void cov_proc_end(CovProc *r)
 {
-    if (g_hash_table_lookup(cov_owner, &r->asid) == r) {
-        cov_proc_flush(r);
-        g_hash_table_remove(cov_owner, &r->asid);
-    }
+    qatomic_inc(&cov_procs_gen);
+    smp_mb();
+    cov_proc_flush(r);
+    g_hash_table_remove(cov_byid, &r->id);
     g_hash_table_remove(cov_live, r);
     if (r->blocks->len) {
         g_ptr_array_add(cov_done, r);
@@ -1540,126 +1645,68 @@ static void cov_proc_end(CovProc *r)
     }
 }
 
-#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
-/*
- * mips's and loongarch's identifiers (the ASID) change under a running process: Linux gives the
- * current mm a new ASID whenever it flushes the mm's TLB entries (drop_mmu_context: every fork,
- * for the parent's copy-on-write), at each ASID generation rollover, and (ASIDs being per CPU)
- * on each CPU the process moves to. A process seen under another identifier without an exec is
- * the same record, moved to its new address space.
- */
-static CovProc *cov_proc_find(int32_t pid, uint64_t start)
+/* Resolve the process @v runs (its key, its record, whether it is wanted). */
+static void cov_proc_enter(CPUState *cpu, CovVcpu *v)
 {
-    GHashTableIter it;
-    gpointer k;
-
-    if (!start) {
-        return NULL;    /* no start times: a pid alone is not a process */
-    }
-    g_hash_table_iter_init(&it, cov_live);
-    while (g_hash_table_iter_next(&it, &k, NULL)) {
-        CovProc *r = k;
-        if (r->pid == pid && r->start == start) {
-            return r;
-        }
-    }
-    return NULL;
-}
-
-/* Move @r (live) to @asid: what it ran under its old one is its own. Under the lock. */
-static void cov_proc_move(CovProc *r, uint64_t asid)
-{
-    GArray *all[2] = { r->blocks, r->edges };
-
-    if (g_hash_table_lookup(cov_owner, &r->asid) == r) {
-        cov_proc_flush(r);
-        g_hash_table_remove(cov_owner, &r->asid);
-    }
-    g_hash_table_remove(cov_live, r);
-    r->asid = asid;
-    for (int k = 0; k < 2; k++) {
-        for (guint j = 0; j < all[k]->len; j++) {
-            g_array_index(all[k], CovEntry, j).asid = asid;
-        }
-    }
-    g_hash_table_add(cov_live, r);
-}
-#endif
-
-static void cov_proc_enter(CPUState *cpu, CovVcpu *v, uint64_t asid)
-{
+    CovVcpuProc *p = &v->proc;
     int32_t pid;
     uint64_t start;
     char name[64] = "?";
     CovProc *r, probe;
     uint64_t gen = qatomic_read(&cov_procs_gen);
 
-    v->proc_epoch = v->switch_epoch;
+    p->epoch = v->switch_epoch;
     if (!cov_prov->current_key(cpu, &pid, &start)) {
-        /* not known (yet): blocks stay with the address space's owner, if any */
-        v->proc_asid = asid;
-        v->proc_gen = gen;
-        v->proc_pid = -1;
-        v->want = !cov_want;
+        /* not known (yet): nothing is recorded until it is */
+        p->gen = gen;
+        p->pid = -1;
+        p->ctx = COV_CTX_NONE;
+        p->want = false;
         return;
     }
-    if (asid == v->proc_asid && gen == v->proc_gen && pid == v->proc_pid && start == v->proc_start) {
+    if (gen == p->gen && pid == p->pid && start == p->start) {
         return;     /* switched back to the same process (another thread, or a kernel thread) */
     }
-    v->proc_asid = asid;
-    v->proc_gen = gen;
-    v->proc_pid = pid;
-    v->proc_start = start;
+    p->gen = gen;
+    p->pid = pid;
+    p->start = start;
     if (cov_prov->current_name) {
         cov_prov->current_name(cpu, name, sizeof(name));
     }
     qemu_mutex_lock(&cov_procs_lock);
     cov_switches++;
-    r = g_hash_table_lookup(cov_owner, &asid);
-    if (!r || r->pid != pid || r->start != start) {
-        /* Another owner: a reused page table, a vfork child (or its parent again), a CLONE_VM
-         * process. The blocks so far are the earlier owner's. */
-        if (r) {
-            cov_proc_flush(r);
-        }
-        probe.asid = asid;
-        probe.pid = pid;
-        probe.start = start;
-        r = g_hash_table_lookup(cov_live, &probe);
-#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
-        if (!r && (r = cov_proc_find(pid, start))) {
-            cov_proc_move(r, asid);
-        }
-#endif
-        if (!r) {
-            r = g_new0(CovProc, 1);
-            r->asid = asid;
-            r->pid = pid;
-            r->start = start;
-            r->imgs = g_array_new(false, false, sizeof(CovImg));
-            r->nomap = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-            r->blocks = g_array_new(false, false, sizeof(CovEntry));
-            r->edges = g_array_new(false, false, sizeof(CovEntry));
-            pstrcpy(r->name, sizeof(r->name), name);
-            r->wanted = cov_wanted(name);
-            g_hash_table_add(cov_live, r);
-        }
-        g_hash_table_replace(cov_owner, &r->asid, r);
+    probe.pid = pid;
+    probe.start = start;
+    r = g_hash_table_lookup(cov_live, &probe);
+    if (!r) {
+        r = g_new0(CovProc, 1);
+        r->id = COV_CTX_PROC | ++cov_proc_ids;
+        r->asid = panda_current_asid(cpu);
+        r->pid = pid;
+        r->start = start;
+        r->imgs = g_array_new(false, false, sizeof(CovImg));
+        r->nomap = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+        r->blocks = g_array_new(false, false, sizeof(CovEntry));
+        r->edges = g_array_new(false, false, sizeof(CovEntry));
+        pstrcpy(r->name, sizeof(r->name), name);
+        r->wanted = cov_wanted(name);
+        g_hash_table_add(cov_live, r);
+        g_hash_table_insert(cov_byid, &r->id, r);
     }
     if (strcmp(r->name, name)) {
         pstrcpy(r->name, sizeof(r->name), name);     /* renamed (prctl) */
         r->wanted = r->wanted || cov_wanted(name);
     }
-    v->want = r->wanted;
+    p->ctx = r->id;
+    p->want = r->wanted;
     qemu_mutex_unlock(&cov_procs_lock);
 }
 
 void panda_proc_program_started(CPUState *cpu)
 {
-    uint64_t asid, start;
+    uint64_t start;
     int32_t pid;
     CovProc *r, probe;
-    CovVcpu *v;
 
     if (!qatomic_read(&cov_procs_on)) {
         return;
@@ -1667,33 +1714,19 @@ void panda_proc_program_started(CPUState *cpu)
     if (cov_inline) {
         cov_ring_ctx_change(cpu, COV_F_PROG);   /* the blocks so far are the old program's */
     }
+    cov_vcpu(cpu->cpu_index % PANDA_COV_MAX_CPUS)->proc.pid = -1;   /* resolve again */
     if (!cov_prov->current_key(cpu, &pid, &start)) {
         return;
     }
-    asid = panda_current_asid(cpu);
-    v = cov_vcpu(cpu->cpu_index % PANDA_COV_MAX_CPUS);
+    /* the key survives the exec: the old program's record ends, the next block starts a new one */
     qemu_mutex_lock(&cov_procs_lock);
-    /* The new program's address space may be a freed one again, even one this process had
-     * before: whatever it held belongs to earlier records. */
-    r = g_hash_table_lookup(cov_owner, &asid);
-    if (r) {
-        cov_proc_end(r);
-    }
-    probe.asid = asid;
     probe.pid = pid;
     probe.start = start;
     r = g_hash_table_lookup(cov_live, &probe);
     if (r) {
         cov_proc_end(r);
     }
-#if defined(TARGET_MIPS) || defined(TARGET_LOONGARCH)
-    /* the old program's record, under the old address space: not to be moved to the new one */
-    while ((r = cov_proc_find(pid, start))) {
-        cov_proc_end(r);
-    }
-#endif
     qemu_mutex_unlock(&cov_procs_lock);
-    v->proc_pid = -1;       /* enter again at the program's first covered block */
 }
 
 static int cov_img_find(GArray *imgs, uint64_t pc)
@@ -1752,13 +1785,13 @@ static void cov_proc_snapshot(CPUState *cpu, CovProc *r)
     }
 }
 
-static void cov_proc_new_block(CPUState *cpu, uint64_t asid, uint64_t pc)
+static void cov_proc_new_block(CPUState *cpu, uint64_t ctx, uint64_t pc)
 {
     CovProc *r;
     uint64_t page = pc & ~(uint64_t)0xfff;
 
     qemu_mutex_lock(&cov_procs_lock);
-    r = g_hash_table_lookup(cov_owner, &asid);
+    r = g_hash_table_lookup(cov_byid, &ctx);
     if (r && r->wanted && cov_img_find(r->imgs, pc) < 0 && !g_hash_table_contains(r->nomap, &page)) {
         cov_proc_snapshot(cpu, r);
         if (cov_img_find(r->imgs, pc) < 0) {
@@ -1772,7 +1805,7 @@ static void cov_proc_new_block(CPUState *cpu, uint64_t asid, uint64_t pc)
 
 int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *names)
 {
-    if (!cov_prov) {
+    if (!cov_prov || !cov_prov->watch) {
         return -1;
     }
     if (!cov_procs_lock_init) {
@@ -1782,7 +1815,7 @@ int panda_cov_procs_start(uint64_t lo, uint64_t hi, uint32_t flags, const char *
     qemu_mutex_lock(&cov_procs_lock);
     if (!cov_live) {
         cov_live = g_hash_table_new(cov_proc_hash, cov_proc_equal);
-        cov_owner = g_hash_table_new(g_int64_hash, g_int64_equal);
+        cov_byid = g_hash_table_new(g_int64_hash, g_int64_equal);
         cov_done = g_ptr_array_new();
     }
     g_strfreev(cov_want);
