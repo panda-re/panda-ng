@@ -219,6 +219,7 @@ typedef struct CovSpace {
     uint64_t id;                /* the context */
     uint64_t tag;               /* the inline dedup's context tag; renewed when the sets are emptied */
     CovTab *blocks, *edges;
+    bool ended;                 /* its process record ended: nothing more is added (cov_set_add) */
 } CovSpace;
 
 typedef struct CovDir {
@@ -242,6 +243,10 @@ typedef struct CovVcpuProc {
 } CovVcpuProc;
 /* the context of a vCPU whose process is not known: it records nothing */
 #define COV_CTX_NONE  (~0ULL)
+#define COV_CTX_PROC  (1ULL << 63)
+static bool cov_procs_on;
+static QemuMutex cov_procs_lock;
+static GHashTable *cov_byid;            /* CovProc.id -> CovProc, not ended */
 
 typedef struct CovVcpu {
     CPUState *cpu;              /* set at this vCPU's first covered block */
@@ -346,12 +351,19 @@ static void cov_tab_put(CovTab *t, uint64_t a, uint64_t b)
     }
 }
 
-/* The slow path: a first hit (for this vCPU and address space). Under the vCPU's lock. */
-static void G_NO_INLINE cov_set_add(CovVcpu *v, CovTab **tp, uint64_t a, uint64_t b)
+/* The slow path: a first hit (for this vCPU and context), added to the set at @tp of @s under the
+ * vCPU's lock. False if @s's process record ended (cov_proc_flush), which may happen on another
+ * thread between the caller's resolve and here: the caller then resolves again and adds it to the
+ * vCPU's next record. */
+static bool G_NO_INLINE cov_set_add(CovVcpu *v, CovSpace *s, CovTab **tp, uint64_t a, uint64_t b)
 {
     CovTab *t;
 
     qemu_spin_lock(&v->lock);
+    if (unlikely(s->ended)) {
+        qemu_spin_unlock(&v->lock);
+        return false;
+    }
     t = *tp;
     if ((t->n + 1) * 2 > t->cap) {
         CovTab *nt = cov_tab_new(MAX(t->cap * 2, 64));
@@ -367,6 +379,7 @@ static void G_NO_INLINE cov_set_add(CovVcpu *v, CovTab **tp, uint64_t a, uint64_
         cov_tab_put(t, a, b);
     }
     qemu_spin_unlock(&v->lock);
+    return true;
 }
 
 static CovSpace *cov_dir_find(CovDir *d, uint64_t id)
@@ -405,6 +418,7 @@ static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t id)
 {
     CovDir *d = qatomic_rcu_read(&v->dir);
     CovSpace *s = cov_dir_find(d, id);
+    bool proc;
 
     if (s) {
         return s;
@@ -413,6 +427,14 @@ static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t id)
     s->id = id;
     s->tag = cov_tag_new();
     s->blocks = s->edges = COV_EMPTY;
+    s->ended = false;
+    /* a process record's: made under cov_procs_lock, so a record that ended before (its vCPU had
+     * resolved to it just before that) gets an ended space, and one that ends after finds it */
+    proc = (id & COV_CTX_PROC) && id != COV_CTX_NONE && qatomic_read(&cov_procs_on);
+    if (proc) {
+        qemu_mutex_lock(&cov_procs_lock);
+        s->ended = !g_hash_table_contains(cov_byid, &id);
+    }
     qemu_spin_lock(&v->lock);
     d = v->dir;
     if ((d->n + 1) * 2 > d->cap) {
@@ -429,6 +451,9 @@ static CovSpace *G_NO_INLINE cov_space(CovVcpu *v, uint64_t id)
         cov_dir_put(d, s);
     }
     qemu_spin_unlock(&v->lock);
+    if (proc) {
+        qemu_mutex_unlock(&cov_procs_lock);
+    }
     return s;
 }
 
@@ -588,7 +613,6 @@ static bool cov_vmstate_on;
 bool panda_cov_watch_asid;
 
 static void cov_proc_new_block(CPUState *cpu, uint64_t ctx, uint64_t pc);
-static bool cov_procs_on;
 static uint64_t cov_procs_gen;
 static void cov_proc_enter(CPUState *cpu, CovVcpu *v);
 
@@ -626,13 +650,15 @@ static void cov_rings_force(const CovSpace *only, int why)
     }
 }
 
-/* Record @r's entries in its context's set and empty it. Under r->lock. */
-static void cov_ring_drain(CovRing *r)
+/* Record @r's entries in its context's set and empty it. Under r->lock. True if the context's
+ * process record ended meanwhile (the entries from there on are dropped; see cov_ring_slow). */
+static bool cov_ring_drain(CovRing *r)
 {
     CovSlot *e = r->base, *end = (CovSlot *)(uintptr_t)qatomic_read(&r->cur);
+    bool ended = false;
 
     if (e == end) {
-        return;
+        return false;
     }
     if (unlikely(cov_dbg)) {
         CovStats *st = &cov_stats[r - cov_rings];
@@ -650,7 +676,10 @@ static void cov_ring_drain(CovRing *r)
                 continue;   /* a shared (CF_PCREL) block, run at an address outside the range */
             }
             if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-                cov_set_add(v, &s->blocks, pc, size);
+                if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+                    ended = true;
+                    break;
+                }
                 qatomic_set(&v->inserts, v->inserts + 1);
                 if (unlikely(procs)) {
                     cov_proc_new_block(r->cpu, r->ctx, pc);
@@ -661,6 +690,7 @@ static void cov_ring_drain(CovRing *r)
         }
     }
     qatomic_set(&r->cur, (uint64_t)(uintptr_t)r->base);
+    return ended;
 }
 
 /* The vCPU's context now. On its thread, under r->lock, with the buffer empty. */
@@ -753,7 +783,16 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
     e->b = size;
     qatomic_set(&r->cur, (uint64_t)(uintptr_t)(e + 1));
     if (r->direct) {
-        cov_ring_drain(r);      /* now, while the process's mappings are the ones it ran with */
+        /* now, while the process's mappings are the ones it ran with (one entry); if its record
+         * ended since the resolve above (cov_proc_end on another thread: a reset, a write, an exec
+         * on another vCPU), the block is the next record's */
+        for (int i = 0; cov_ring_drain(r) && i < 3; i++) {
+            cov_ring_resolve(r);
+            e = r->base;
+            e->a = pc;
+            e->b = size;
+            qatomic_set(&r->cur, (uint64_t)(uintptr_t)(e + 1));
+        }
     }
     qemu_mutex_unlock(&r->lock);
 }
@@ -769,6 +808,33 @@ static void cov_ring_slow(CovRing *r, uint64_t pc, uint64_t size)
 static inline CovSlot *cov_eslot(CovRing *r, uint64_t prev, uint64_t key)
 {
     return &r->eseen[((rol64(prev, 17) ^ key) * 0x9e3779b97f4a7c15ULL) >> (64 - COV_ESEEN_BITS)];
+}
+
+/* cov_ring_edge's recording: false if the context's process record ended meanwhile */
+static bool cov_ring_edge_add(CovRing *r, uint64_t pc, uint64_t size, uint64_t prev)
+{
+    CovSpace *s = r->space;
+    CovVcpu *v = r->v;
+
+    RCU_READ_LOCK_GUARD();
+    if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
+        if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+            return false;
+        }
+        qatomic_set(&v->inserts, v->inserts + 1);
+        if (unlikely(qatomic_read(&cov_procs_on))) {
+            cov_proc_new_block(r->cpu, r->ctx, pc);
+        }
+    } else if (unlikely(cov_dbg)) {
+        cov_stats[r - cov_rings].dups++;
+    }
+    if (prev != COV_NOPREV && !cov_tab_has(qatomic_rcu_read(&s->edges), prev, ~pc)) {
+        if (!cov_set_add(v, s, &s->edges, prev, ~pc)) {
+            return false;
+        }
+        qatomic_set(&v->inserts, v->inserts + 1);
+    }
+    return true;
 }
 
 /*
@@ -788,31 +854,20 @@ static void cov_ring_edge(CovRing *r, uint64_t pc, uint64_t size)
         st->slow++;
         st->misses++;
     }
-    while (qatomic_xchg(&r->resync, 0)) {
-        cov_ring_resolve(r);
-    }
-    tag = qatomic_read(&r->tag);
-    prev = r->prev;
-    if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
-        goto out;   /* a shared (CF_PCREL) block run outside the range: every run misses */
-    }
-    if (r->record && r->space) {
-        CovSpace *s = r->space;
-        CovVcpu *v = r->v;
-        RCU_READ_LOCK_GUARD();
-        if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-            cov_set_add(v, &s->blocks, pc, size);
-            qatomic_set(&v->inserts, v->inserts + 1);
-            if (unlikely(qatomic_read(&cov_procs_on))) {
-                cov_proc_new_block(r->cpu, r->ctx, pc);
-            }
-        } else if (unlikely(cov_dbg)) {
-            cov_stats[r - cov_rings].dups++;
+    for (int i = 0;; i++) {
+        while (qatomic_xchg(&r->resync, 0)) {
+            cov_ring_resolve(r);
         }
-        if (prev != COV_NOPREV && !cov_tab_has(qatomic_rcu_read(&s->edges), prev, ~pc)) {
-            cov_set_add(v, &s->edges, prev, ~pc);
-            qatomic_set(&v->inserts, v->inserts + 1);
+        tag = qatomic_read(&r->tag);
+        prev = r->prev;
+        if (cov_blk.hi && (pc < cov_blk.lo || pc >= cov_blk.hi)) {
+            goto out;   /* a shared (CF_PCREL) block run outside the range: every run misses */
         }
+        if (!r->record || !r->space || cov_ring_edge_add(r, pc, size, prev) || i == 3) {
+            break;
+        }
+        /* the record ended since the resolve (as in cov_ring_slow): the next record's */
+        qatomic_set(&r->resync, 1);
     }
     /* in an unwanted context too, as the hit path does: its slots then hit (nothing recorded) */
     r->prev = pc;
@@ -1121,12 +1176,14 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
     CPUState *cpu;
     uint64_t pc, asid, ctx, size = (uintptr_t)udata;
     CovSpace *s;
+    int tries = 0;
 
     if (unlikely(!v->cpu)) {
         v->cpu = current_cpu;   /* a thread-local: read once, not at every block */
     }
     cpu = likely(cpu_index < PANDA_COV_MAX_CPUS) ? v->cpu : current_cpu;
     pc = cov_pc(cpu);
+again:
     ctx = asid = panda_current_asid(cpu);
 
     if (unlikely(qatomic_read(&cov_procs_on))) {
@@ -1151,7 +1208,13 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
         s = v->cur = cov_space(v, ctx);
     }
     if (!cov_tab_has(qatomic_rcu_read(&s->blocks), pc, size)) {
-        cov_set_add(v, &s->blocks, pc, size);
+        if (!cov_set_add(v, s, &s->blocks, pc, size)) {
+            /* its record ended since the resolve (cov_proc_end, which made it stale) */
+            if (++tries <= 3) {
+                goto again;
+            }
+            return;
+        }
         v->inserts++;
         if (unlikely(cov_procs_on)) {
             cov_proc_new_block(cpu, ctx, pc);
@@ -1159,8 +1222,8 @@ void panda_cov_blocks_exec(unsigned int cpu_index, void *udata)
     }
     if (cov_blk.edges) {
         if (v->prev_valid && v->prev_ctx == ctx &&
-            !cov_tab_has(qatomic_rcu_read(&s->edges), v->prev_pc, ~pc)) {
-            cov_set_add(v, &s->edges, v->prev_pc, ~pc);
+            !cov_tab_has(qatomic_rcu_read(&s->edges), v->prev_pc, ~pc) &&
+            cov_set_add(v, s, &s->edges, v->prev_pc, ~pc)) {
             v->inserts++;
         }
         v->prev_pc = pc;
@@ -1446,11 +1509,8 @@ typedef struct CovImg {
 } CovImg;
 
 static const PandaProcProvider *cov_prov;
-static QemuMutex cov_procs_lock;
 static bool cov_procs_lock_init;
-#define COV_CTX_PROC  (1ULL << 63)
 static GHashTable *cov_live;            /* CovProc by (pid, start): not ended */
-static GHashTable *cov_byid;            /* CovProc.id -> CovProc, not ended */
 static uint64_t cov_proc_ids;
 static GPtrArray *cov_done;             /* CovProc, ended, with blocks */
 static char **cov_want;                 /* NULL: every process */
@@ -1523,8 +1583,9 @@ static void cov_proc_free(gpointer p)
 }
 
 /* The block list's entries of @r's context: move them into @r (or drop them if @r is not
- * wanted). Each vCPU's sets of that context are swapped out under its lock, so a block a vCPU
- * inserts meanwhile is either moved or stays. Under cov_procs_lock. */
+ * wanted). Each vCPU's sets of that context are swapped out and marked ended under its lock, so a
+ * block a vCPU adds meanwhile is either moved or refused (and added to the vCPU's next record).
+ * Under cov_procs_lock. */
 static void cov_proc_flush(CovProc *r)
 {
     GArray *all[2] = { r->blocks, r->edges };
@@ -1548,6 +1609,7 @@ static void cov_proc_flush(CovProc *r)
         qatomic_rcu_set(&s->blocks, COV_EMPTY);
         qatomic_rcu_set(&s->edges, COV_EMPTY);
         qatomic_set(&s->tag, cov_tag_new());
+        s->ended = true;
         qemu_spin_unlock(&v->lock);
         cov_rings_force(s, COV_F_OWNER);
         for (int k = 0; k < 2; k++) {
@@ -1565,9 +1627,14 @@ static void cov_proc_flush(CovProc *r)
     }
 }
 
-/* @r ended (its program was replaced, or the records are being written). Under the lock. */
+/* @r ended (its program was replaced, or the records are being written or reset). Under the lock.
+ * Every vCPU resolves its process again (cov_proc_stale) before it records another block, before
+ * @r's sets are moved: a vCPU running @r's process (the forced rings of cov_proc_flush, a thread
+ * on another vCPU when @r's program was replaced) then gets the process's next record, never @r. */
 static void cov_proc_end(CovProc *r)
 {
+    qatomic_inc(&cov_procs_gen);
+    smp_mb();
     cov_proc_flush(r);
     g_hash_table_remove(cov_byid, &r->id);
     g_hash_table_remove(cov_live, r);
