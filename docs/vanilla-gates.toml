@@ -1595,6 +1595,20 @@ current_gate = "Part of 0023's load path: cpu_post_load() re-arms the EL1 timers
 required_action = "Explicit vanilla must keep upstream's load path (no timer recompute in cpu_post_load), together with 0023."
 vanilla_verified = false
 
+[[patch]]
+id = "0114"
+file = "engine/patches/11.1.2/0114-plugins-load-cpu_index-at-run-time-when-vCPUs-share-.patch"
+sha256 = "4f5341327741da4d84bc958a2fca3e6fffa524a552c7bbb003b054313194bbb3"
+class = "upstream-fix-needs-off-path"
+capability = "plugin-vcpu-index"
+paths = ["accel/tcg/plugin-gen.c"]
+functions = ["gen_single_vcpu", "gen_cpu_index"]
+hunk_contexts = ["", "static void gen_disable_mem_helper(void)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Always on: a TB carries its vCPU index as a constant only when it cannot run on another vCPU (user mode, or a system machine with max_cpus == 1); round-robin TCG with several vCPUs loads cpu_index from CPUState. Single-vCPU and MTTCG code is unchanged."
+required_action = "Explicit vanilla must keep upstream's constant index for every vCPU without CF_PARALLEL (the translating vCPU's index under round-robin SMP)."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

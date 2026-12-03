@@ -481,8 +481,9 @@ Fixes to QEMU itself that analyses depend on: a longer kernel command line on MI
 cpu_exec_step_atomic under RCU, atomic updates of MIPS CP0 Cause, and system calls (and, where
 they touch only the vCPU's own state, other synchronous exceptions) taken without the BQL on
 Arm, PowerPC, RISC-V, LoongArch and x86 INT 0x80, so that guests' system calls scale with vCPUs
-under MTTCG.
+under MTTCG, and plugin callbacks that name the running vCPU (not the one that translated the
+block) under round-robin TCG with several vCPUs.
 
 **Tests:** none yet.
 
-**Engine patches:** 0012, 0061, 0103-0109 ([series](reference/patches.md))
+**Engine patches:** 0012, 0061, 0103-0109, 0114 ([series](reference/patches.md))

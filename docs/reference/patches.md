@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 114 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -119,3 +119,4 @@ QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0111 | plugins: report helper-filled memory to memory callbacks | [callbacks](../features.md#callbacks) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0112 | replay: stop when the instruction run to raise a recorded exception completes | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0113 | target/arm: don't drive the timer lines while loading the CPU's state | [kvm-tcg](../features.md#kvm-tcg) | new | GPL-2.0-or-later |
+| 0114 | plugins: load cpu_index at run time when vCPUs share TBs | [qemu-fixes](../features.md#qemu-fixes) | new | GPL-2.0-or-later |
