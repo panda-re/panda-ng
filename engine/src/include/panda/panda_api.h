@@ -325,7 +325,15 @@ typedef struct PandaProcFilterSpec {
  */
 int panda_proc_filter_add(const PandaProcFilterSpec *spec);
 
-/** panda_proc_filter_remove() - Unregister filter @id (its bit clears in every mask). 0, or -EINVAL. */
+/**
+ * panda_proc_filter_remove() - Unregister filter @id (its bit clears in every mask). 0, or -EINVAL.
+ * A later panda_proc_filter_add() may return the same id: a callback or hook that still has the
+ * bit then runs for the new filter, so clear it there first.
+ *
+ * Unloading the provider leaves the filters registered: every mask becomes 0 (a
+ * PANDA_CB_PROC_FILTER_CHANGED where it was not), filtered callbacks and hooks stop running, and
+ * new filters fail with -ENODEV.
+ */
 int panda_proc_filter_remove(int id);
 
 /** panda_proc_filter_mask() - The filters @cpu's current process satisfies (bit id). */
