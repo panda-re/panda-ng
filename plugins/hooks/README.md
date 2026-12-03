@@ -133,9 +133,12 @@ into a matching name runs from its first instruction.
 A hook gets one in either of two ways:
 
 - `proc_mask`: the bits of filters the caller made, and keeps. Removing the filter is the
-  caller's business; its bit then never matches.
+  caller's business; its bit then matches nothing, until a new filter gets the same id.
 - `proc`: a spec. Hooks adds the filter when the hook is added and removes it when the hook is
   removed (disabled) or the plugin unloads. The caller's spec is only read during the call.
+
+If the provider unloads, the filters stay registered but no process satisfies them: hooks with a
+process filter stop running, the others go on.
 
 Cost: a site whose hooks have no process filter never reads the mask. A site with one reads the
 vCPU's mask once per hit (one load, no lock) and tests each filtered hook's bits. The address is
