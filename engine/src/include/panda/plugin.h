@@ -219,6 +219,36 @@ void panda_enable_callback(void *plugin, panda_cb_type type, panda_cb cb);
  */
 void panda_enable_callback_with_context(void *plugin, panda_cb_type type, panda_cb_with_context cb, void* context);
 
+/**
+ * panda_callback_set_proc_filter() - Run a registered callback only in some processes.
+ * @plugin: Pointer to plugin.
+ * @type: Type of callback.
+ * @cb: The callback, as registered.
+ * @mask: Engine process filter ids (bit id, from panda_proc_filter_add); 0 removes the filter.
+ *
+ * The dispatcher skips the callback on a vCPU whose current process satisfies none of the
+ * filters in @mask, (mask & panda_proc_filter_mask(cpu)) == 0, before calling it. The check is
+ * made only for a callback that has a filter. Supported for the block, instruction and memory
+ * execution callbacks (panda_callback_proc_filter_supported()). A filter removed later clears
+ * its bit in every vCPU's mask, so a callback whose filters are all removed no longer runs.
+ * Independent of enable/disable. Any thread.
+ *
+ * Return: true; false if the callback is not registered, or @mask is not 0 and @type does not
+ * support a process filter.
+ */
+bool panda_callback_set_proc_filter(void *plugin, panda_cb_type type, panda_cb cb, uint64_t mask);
+
+/** panda_callback_set_proc_filter_with_context() - panda_callback_set_proc_filter, with context. */
+bool panda_callback_set_proc_filter_with_context(void *plugin, panda_cb_type type,
+                                                 panda_cb_with_context cb, void *context,
+                                                 uint64_t mask);
+
+/** panda_callback_get_proc_filter() - A registered callback's process filter mask (0: none). */
+uint64_t panda_callback_get_proc_filter(void *plugin, panda_cb_type type, panda_cb cb);
+
+/** panda_callback_proc_filter_supported() - Whether @type's dispatcher checks a process filter. */
+bool panda_callback_proc_filter_supported(panda_cb_type type);
+
 
 /**
  * panda_unregister_callbacks() - Unregister all callbacks for this plugin.
