@@ -85,7 +85,7 @@ constexpr int MAX_PATH_DEPTH = 64;
 Offsets off;
 Caps cap;
 
-enum class Current { None, PerCpu, Global, StackArm, StackArm64, StackMips, RegRiscv } current_kind;
+enum class Current { None, PerCpu, Global, StackArm, StackArm64, StackMips, RegRiscv, PacaPpc64, ThreadPpc32 } current_kind;
 enum class StartTime { None, Ns, Timespec } start_kind;
 enum class Mappings { None, Maple, List } map_kind;
 enum class Modules { None, Mem, CoreLayout, ModuleCore } mod_kind;
@@ -93,6 +93,8 @@ bool mount_struct;  // mount_paths through struct mount (3.3+), else vfsmount
 
 // Symbol addresses with the KASLR slide applied; 0 where absent.
 uint64_t sym_init_task, sym_per_cpu_offset, sym_current, sym_modules, sym_banner, sym_kernelsp, sym_fts;
+// The current task's field in its holder: paca_struct.__current (ppc64), task_struct.thread (ppc32).
+int64_t current_off;
 
 /* ******************************************************************
  Guest memory
@@ -186,8 +188,15 @@ uint64_t current_task(CPUState *cpu) {
         ts = ptr_at(cpu, sym_current);
         break;
     case Current::StackMips:
-        // kernelsp[cpu]: the current task's stack, saved at every switch.
-        ts = task_from_stack(cpu, ptr_at(cpu, sym_kernelsp + (uint64_t)cpu->cpu_index * prof.pointer_size));
+        if (ARCH == osicaps::Arch::loongarch) {
+            // The per-CPU kernelsp: the current task's stack top (at most THREAD_SIZE above the
+            // stack's base, so one byte below it is in the stack), saved at every switch.
+            uint64_t ksp = ptr_at(cpu, per_cpu_base(cpu) + sym_kernelsp);
+            ts = ksp ? task_from_stack(cpu, ksp - 1) : 0;
+        } else {
+            // kernelsp[cpu]: the current task's stack, saved at every switch.
+            ts = task_from_stack(cpu, ptr_at(cpu, sym_kernelsp + (uint64_t)cpu->cpu_index * prof.pointer_size));
+        }
         break;
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
     case Current::StackArm: {
@@ -214,6 +223,33 @@ uint64_t current_task(CPUState *cpu) {
         CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
         uint64_t tp = env->gpr[4];
         ts = (env->priv != 0 /* PRV_U */ && is_kernel_ptr(tp)) ? tp : env->sscratch;
+        break;
+    }
+#endif
+#if defined(TARGET_PPC)
+    case Current::PacaPpc64: {
+        // SPRG1 (SPRN_SPRG_PACA) holds the PACA in both modes.
+        // 0 (or not yet the linear map) early in boot.
+        CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
+        uint64_t paca = env->spr[0x111 /* SPRG1 */];
+        ts = is_kernel_ptr(paca) ? ptr_at(cpu, paca + current_off) : 0;
+        break;
+    }
+    case Current::ThreadPpc32: {
+        // SPRG3 (SPRN_SPRG_THREAD) is &current->thread, written by _switch: virtual on BookE
+        // and 40x, physical (tophys) on book3s/32, where PAGE_OFFSET is init_task's virtual
+        // address less its physical one.
+        static uint64_t page_offset;
+        CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
+        uint64_t th = (uint32_t)env->spr[0x113 /* SPRG3 */];
+        if (th && !is_kernel_ptr(th)) {
+            if (!page_offset) {
+                hwaddr pa = panda_virt_to_phys(cpu, (target_ulong)sym_init_task);
+                if (pa != (hwaddr)-1 && pa < sym_init_task) page_offset = sym_init_task - pa;
+            }
+            th = page_offset ? th + page_offset : 0;
+        }
+        ts = th ? (uint32_t)(th - current_off) : 0;
         break;
     }
 #endif
@@ -690,9 +726,29 @@ bool paired(CPUState *cpu) {
         return true;
     }
     pair_tries++;
-    if (panda_in_kernel_mode(cpu)) {
+    bool in_kernel = panda_in_kernel_mode(cpu);
+    uint64_t pc = in_kernel ? panda_current_pc(cpu) : 0;
+#if defined(TARGET_LOONGARCH64)
+    // LoongArch has no address-space change callback, so pairing is asked for in user mode too.
+    // The exception entry (CSR.EENTRY) is the kernel's exception_handlers array (in .bss, not in
+    // the text; per-CPU pages instead with NUMA), so it gives the slide directly, in either mode.
+    {
+        static uint64_t eentry_tried;   // tried once per value
+        CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
+        uint64_t ee = env->sys_state ? env->sys_state->CSR_EENTRY : 0;
+        uint64_t eh = syms.get("exception_handlers").value_or(0);
+        if (ee && eh && ee != eentry_tried) {
+            eentry_tried = ee;
+            uint64_t s = ee - eh;
+            if (!(s & (PAGE_SIZE_GUEST - 1)) && try_slide(cpu, banner, s)) {
+                pair_done(cpu, s, "banner, init_task, KASLR slide from the exception entry");
+                return true;
+            }
+        }
+    }
+#endif
+    if (pc && is_kernel_ptr(pc)) {
         // The kernel image moved by s: [_stext, _etext] + s holds the pc.
-        uint64_t pc = panda_current_pc(cpu);
         uint64_t stext = sym_or("_stext", "_text"), etext = sym_or("_etext", "__end_rodata");
         uint64_t lo, hi;
         if (stext && etext > stext) {
@@ -761,6 +817,22 @@ void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, s
     h.km = MODE_KERNEL_ONLY;
     h.enabled = true;
     add_hook(&h);
+    if (ARCH == osicaps::Arch::ppc && prof.pointer_size == 8) {
+        // 64-bit ELFv2 PowerPC: a function that sets up its TOC pointer from r12 ("addis r2,
+        // r12, hi; addi r2, r2, lo") has a local entry 8 bytes in, where calls from within the
+        // kernel enter; hook it too. The kernel is at physical 0 (its linear map's offset).
+        uint8_t b[8];
+        if (panda_physical_memory_read(addr & 0x0fffffffffffffffull, b, sizeof(b)) != 0) return;
+        auto insn = [&](int i) {
+            const uint8_t *p = b + 4 * i;
+            return prof.big_endian ? (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]
+                                   : (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0];
+        };
+        if ((insn(0) & 0xffff0000) == 0x3c4c0000 && (insn(1) & 0xffff0000) == 0x38420000) {
+            h.addr = addr + 8;
+            add_hook(&h);
+        }
+    }
 }
 
 void add_task_switch_hook() {
@@ -962,6 +1034,12 @@ void choose() {
             current_kind = Current::StackMips;
         } else if (cs == "tp/sscratch") {
             current_kind = Current::RegRiscv;
+        } else if (cs == "paca __current" && prof.pointer_size == 8) {
+            current_kind = Current::PacaPpc64;
+            current_off = o("paca_struct", "__current");
+        } else if (cs == "SPRG3 thread" && prof.pointer_size == 4) {
+            current_kind = Current::ThreadPpc32;
+            current_off = o("task_struct", "thread");
         }
     }
     facts_choose();
@@ -1318,6 +1396,12 @@ PandaProcImage *provider_images(CPUState *cpu, uint32_t *count) {
 
 void provider_watch(bool on) {
     engine_watching.store(on, std::memory_order_relaxed);
+#if defined(TARGET_LOONGARCH64)
+    // No address-space change callback here to pair at: pair now (from CSR.EENTRY, or the pc).
+    if (on && pair_state == Pair::Pending) {
+        if (CPUState *cpu = panda_cpu_by_index(0)) paired(cpu);
+    }
+#endif
     if (on) install_hooks_if_wanted();
 }
 

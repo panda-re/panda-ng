@@ -2,6 +2,8 @@
  * input is 0, on the stack), 32 rounds, then exit(0). */
     .globl _start
 _start:
+    stw 1, -16(1)           /* first touch of the stack slot, at the entry: a TLB miss or page fault
+                             * here restarts the entry block, not a block of its own (as on mips) */
     li 3, 0
     stw 3, -16(1)
     lwz 10, -16(1)

@@ -19,9 +19,9 @@
 
 enum { HC_HELLO = 1, HC_POLL = 2, HC_REPLY = 3 };
 enum { OP_PUT = 1, OP_RUN = 2, OP_GET = 3 };
-#if defined(__mips__) || (defined(__powerpc__) && !defined(__powerpc64__))
-/* MIPS and 32-bit PowerPC (BookE): the host reaches user memory only through the TLB (software-
- * refilled): a buffer the TLB holds (16 pages), touched again before each hypercall */
+#if defined(__mips__) || (defined(__powerpc__) && !defined(__powerpc64__)) || defined(__loongarch64)
+/* MIPS, 32-bit PowerPC (BookE) and LoongArch: the host reaches user memory only through the TLB
+ * (software-refilled): a buffer the TLB holds (16 pages), touched again before each hypercall */
 #define SOFT_TLB 1
 #define BUF (64ul << 10)
 #else

@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 114 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -119,3 +119,4 @@ QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0111 | plugins: report helper-filled memory to memory callbacks | [callbacks](../features.md#callbacks) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0112 | replay: stop when the instruction run to raise a recorded exception completes | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0113 | plugins: let the embedding emit its own ops at TB entry | [process-coverage](../features.md#process-coverage) | ? | ? |
+| 0114 | panda: asid_changed on loongarch CSR.ASID writes | [callbacks](../features.md#callbacks) | new | GPL-2.0-or-later |
