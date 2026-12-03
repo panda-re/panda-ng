@@ -77,7 +77,7 @@ static uint64_t sc2_slow_word(CPUState *cpu, unsigned i);
 #endif
 
 #if SYSCALLS2_HOOK_RETURNS
-void (*hooks_add_hook)(struct hook*);
+int (*hooks_add_hook)(struct hook*);
 #endif
 extern "C" {
 bool init_plugin(void *);
@@ -1303,7 +1303,7 @@ static void sc2_hook_enter(CPUState *cpu, ProfileType p, target_ulong pc, int st
     if (noret || !(R || sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)) || sc2_get(SC2_XLIST(SC2_L_RETURN2)))) {
         return;
     }
-    struct hook h;
+    struct hook h = {};
     h.addr = ctx.retaddr;
     h.asid = ctx.asid;
     h.cb.before_tcg_codegen = hook_syscall_return;
@@ -2286,7 +2286,7 @@ bool init_plugin(void *self) {
             panda_require("hooks");
             hooks = panda_get_plugin_by_name("hooks");
         }
-        hooks_add_hook = (void(*)(struct hook*)) dlsym(hooks, "add_hook");
+        hooks_add_hook = (int(*)(struct hook*)) dlsym(hooks, "add_hook");
         if (!hooks_add_hook) {
             std::cerr << PANDA_MSG "syscalls2 requires the hooks plugin" << std::endl;
             // Failed initialization does not run uninit_plugin.

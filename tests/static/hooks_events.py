@@ -57,7 +57,7 @@ PLUGIN_STUBS = {
 extern "C" {
 typedef uint64_t target_ulong;
 typedef uint64_t target_ptr_t;
-typedef struct CPUState { uint64_t asid; bool kernel; } CPUState;
+typedef struct CPUState { uint64_t asid; bool kernel; uint64_t procs; } CPUState;
 typedef struct TranslationBlock { int id; } TranslationBlock;
 struct qemu_plugin_tb;
 typedef enum panda_cb_type {
@@ -70,6 +70,12 @@ void panda_require(const char *name);
 void panda_enable_precise_pc(void);
 bool panda_in_kernel_external(const CPUState *cpu);
 target_ulong panda_current_asid(CPUState *cpu);
+typedef struct PandaProcFilterSpec {
+    uint32_t kind; int32_t pid; uint64_t start; const char *name;
+} PandaProcFilterSpec;
+int panda_proc_filter_add(const PandaProcFilterSpec *spec);
+int panda_proc_filter_remove(int id);
+uint64_t panda_proc_filter_mask(CPUState *cpu);
 }
 ''',
 }
@@ -207,6 +213,30 @@ extern "C" void panda_enable_precise_pc(void) {}
 extern "C" bool panda_in_kernel_external(const CPUState *cpu) { return cpu->kernel; }
 static int get_ids;
 extern "C" target_ulong panda_current_asid(CPUState *cpu) { get_ids++; return cpu->asid; }
+/* The engine's process filters: ids handed out lowest first, while a provider is registered. */
+static bool provider;
+static uint64_t filters;
+static int mask_reads;
+extern "C" int panda_proc_filter_add(const PandaProcFilterSpec *spec)
+{
+    if (!provider) {
+        return -ENODEV;
+    }
+    for (int i = 0; i < 64; i++) {
+        if (!(filters >> i & 1)) {
+            filters |= 1ull << i;
+            return i;
+        }
+    }
+    return -ENOSPC;
+}
+extern "C" int panda_proc_filter_remove(int id)
+{
+    CHECK(filters >> id & 1, "removing filter %d, not registered", id);
+    filters &= ~(1ull << id);
+    return 0;
+}
+extern "C" uint64_t panda_proc_filter_mask(CPUState *cpu) { mask_reads++; return cpu->procs; }
 
 /* --- hook functions and a subscriber --------------------------------------------------------- */
 
@@ -271,6 +301,8 @@ static struct hook mk(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, 
     h.km = km;
     h.enabled = true;
     h.context = (void *)ctx;
+    h.proc_mask = 0;
+    h.proc = NULL;
     return h;
 }
 
@@ -425,6 +457,49 @@ int main(void)
     hit(&other, 0x500000);
     CHECK(joined() == "asid2000user@5242880 any@5242880 user@5242880", "user, asid 2000");
     CHECK(get_ids == 3, "asid read once per hit: %d", get_ids);
+    CHECK(mask_reads == 0, "no process filter, no mask read: %d", mask_reads);
+
+    /* Process filters: by the caller's filter ids (a mask), or by a spec the hook owns. Without
+     * a provider a spec is refused, and so is its hook; unfiltered hooks are unaffected. */
+    PandaProcFilterSpec spec = {2 /* NAME */, 0, 0, "busybox"};
+    struct hook p1 = mk(0x580000, fa, 0, MODE_ANY, "p1");
+    p1.proc = &spec;
+    CHECK(add_hook(&p1) == -ENODEV, "a spec without a provider is refused");
+    CHECK(live_engine_hooks(0x580000) == 0 && sites.count(0x580000) == 0, "and not added");
+    struct hook p0 = mk(0x580000, fa, 0, MODE_ANY, "any");
+    CHECK(add_hook(&p0) == 0, "an unfiltered hook is still added");
+    provider = true;
+    filters = 1;                            /* filter 0: someone else's */
+    expect_cpu = &other;
+    other.procs = 0;
+    CHECK(add_hook(&p1) == 0 && filters == 3, "a spec makes filter 1");
+    struct hook p2 = mk(0x580000, fa, 0, MODE_ANY, "mask0");
+    p2.proc_mask = 1;
+    CHECK(add_hook(&p2) == 0 && add_hook(&p2) == 0, "by id; the duplicate is ignored");
+    CHECK(sites[0x580000]->list->n == 3 && sites[0x580000]->list->any_proc, "three hooks");
+    CHECK(sites[0x580000]->list->h[1]->proc_mask == 2 && sites[0x580000]->list->h[1]->proc == NULL,
+          "the copy has its filter's bit and no spec");
+    hit(&other, 0x580000);
+    CHECK(joined() == "any@5767168", "no filter satisfied: %d", mask_reads);
+    other.procs = 2;
+    hit(&other, 0x580000);
+    CHECK(joined() == "any@5767168 p1@5767168", "filter 1");
+    other.procs = 3;
+    hit(&other, 0x580000);
+    CHECK(joined() == "any@5767168 p1@5767168 mask0@5767168", "filters 0 and 1");
+    CHECK(mask_reads == 3, "the mask read once per hit: %d", mask_reads);
+    sites[0x580000]->list->h[1]->enabled = false;
+    hit(&other, 0x580000);
+    joined();
+    grace();
+    CHECK(filters == 1, "the hook's own filter goes with it: %" PRIx64, filters);
+    sites[0x580000]->list->h[1]->enabled = false;
+    hit(&other, 0x580000);
+    joined();
+    CHECK(filters == 1, "a filter by id stays the caller's");
+    other.procs = 0;
+    provider = false;
+    filters = 0;
     expect_cpu = &user;
     CHECK(panda_sub_enable(sub, true), "loud");
 

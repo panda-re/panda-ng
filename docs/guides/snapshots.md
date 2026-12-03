@@ -184,6 +184,10 @@ counts for the one switched out; user code is always attributed to its own proce
 user-mode-only filter: kernel threads match by pid or name like processes. A rename (prctl) is
 seen when a name is read again: at an exec, or at coverage's next resolve of the process.
 
+Hooks take a process filter too: `panda.hook(addr, procname="md5sum")` (or `pid=`, or
+`proc_filter=fid` for a filter made as above) runs only in that process; in C, `struct hook`'s
+`proc` (a spec) or `proc_mask` (filter ids). See plugins/hooks/README.md, "Process filters".
+
 ### Limits
 
 - TCG only, and not while recording or replaying: both calls return -1 there (under
