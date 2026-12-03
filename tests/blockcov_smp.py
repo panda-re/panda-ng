@@ -81,6 +81,7 @@ print("SMPCOV", prog, f"records={len(procs)} switches={sm['switches']} stray={sm
 checks = testlib.Checks(arch)
 checks.check("only fastcov", all(p["name"] == "fastcov" for p in procs), [p["name"] for p in procs])
 checks.check(f"{opt.runs} fastcov records", len(procs) == opt.runs, len(procs))
+checks.check("every recorded block in a process record", sm["stray_blocks"] == 0, sm["stray_blocks"])
 bad, sets = [], []
 elf = base64.b64decode(fastcov_programs.PROGRAMS[prog])
 entry = int.from_bytes(elf[24:24 + 4 * elf[4]], "big" if elf[5] == 2 else "little") - 0x400000   # e_entry
