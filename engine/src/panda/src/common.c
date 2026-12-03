@@ -7,6 +7,7 @@
 #include "panda/plugin.h"
 #include "panda/common.h"
 #include "translate-int.h"
+#include "panda-proc-int.h"
 #if defined(TARGET_ARM)
 #include "target/arm/internals.h"
 #endif
@@ -372,6 +373,7 @@ void panda_asid_written(CPUState *cpu, uint64_t val)
  * it with interrupts off). */
 void panda_asid_after_restore(void)
 {
+    panda_proc_filter_restored();   /* every vCPU's process is evaluated again */
 #if defined(TARGET_MIPS)
     CPUState *c;
     CPU_FOREACH(c) {

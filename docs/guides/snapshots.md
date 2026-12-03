@@ -154,6 +154,36 @@ in mappings without a file (the vDSO, JIT code) are counted as `unmapped` in the
 osi_isf's services are also there for other analyses: `osi_isf_current_process_key`,
 `osi_isf_current_process_name`, `osi_isf_get_images` and the `on_osi_isf_program` event.
 
+### Process filters
+
+The process filter that per-process coverage uses is an engine service of its own: up to 64
+filters, each by pid, by name (comm; a name of more than 15 characters also matches its first
+15), by name prefix, or by exact process (pid, start time). Per vCPU, the engine keeps a mask of
+the filters the current process satisfies, from the process provider (osi_isf):
+
+```python
+panda.load_plugin("osi", {"disable-autoload": "true"})
+panda.load_plugin("osi_isf")
+fid = panda.proc_filter_add(name="md5sum")       # or pid=, prefix=, pid= and start=
+
+@panda.cb_proc_filter_changed
+def changed(cpu, old, new):                     # only when the vCPU's mask changes
+    if (old ^ new) >> fid & 1:
+        print("md5sum", "on" if new >> fid & 1 else "off", "on vCPU", cpu.cpu_index)
+```
+
+`panda.proc_filter_match(cpu, fid)` and `panda.proc_filter_mask(cpu)` read the mask (in C,
+`panda_proc_filter_match` and `panda_proc_filter_mask`: one load). The mask is evaluated when the
+provider reports a task switch or a program start, so an exec into a matching name matches from
+the program's first instruction, and again after a snapshot load or a reset. Each process's result
+is cached by its key, so a name is compared once per process, not at every switch. With no filter
+registered nothing runs per switch. Without a provider, `proc_filter_add` fails (-ENODEV in C).
+A pid filter matches whichever process holds the pid; `pid=` with `start=` pins one process. The
+mask is decided at the provider's switch point, so kernel code on the way into a process still
+counts for the one switched out; user code is always attributed to its own process. There is no
+user-mode-only filter: kernel threads match by pid or name like processes. A rename (prctl) is
+seen when a name is read again: at an exec, or at coverage's next resolve of the process.
+
 ### Limits
 
 - TCG only, and not while recording or replaying: both calls return -1 there (under

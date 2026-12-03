@@ -391,6 +391,25 @@ tests = ["tests/blockcov.py", "tests/blockcov_smp.py"]
 patches = ["0114"]
 
 [[feature]]
+id = "process-filter"
+name = "Process filters"
+status = "experimental"
+accel = ["TCG"]
+tested_on = ["x86_64", "aarch64", "riscv64", "mipsel", "loongarch64"]
+summary = """
+Up to 64 filters by pid, name, name prefix or exact process (pid, start time). Per vCPU, a mask of
+the filters the current process satisfies, evaluated from the process provider (osi_isf) at task
+switches, program starts, snapshot loads and resets, cached per process; reading it is one load,
+and the proc_filter_changed callback runs when it changes. Per-process coverage's process
+filter is one of them. Nothing runs per switch while no filter is registered.
+"""
+limits = "Needs a process provider (osi_isf). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read."
+api = ["py:Panda.proc_filter_add", "py:Panda.proc_filter_match", "c:panda_proc_filter_add",
+       "c:panda_proc_filter_match", "c:panda_proc_filter_mask", "c:panda_proc_filter_remove"]
+docs = ["docs/guides/snapshots.md#process-filters"]
+tests = ["tests/proc_filter.py", "tests/blockcov_smp.py"]
+
+[[feature]]
 id = "kvm"
 name = "KVM"
 status = "experimental"

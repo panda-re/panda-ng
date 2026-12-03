@@ -161,5 +161,6 @@ void panda_callbacks_start_block_exec(CPUState *env, TranslationBlock *tb);
 void panda_callbacks_end_block_exec(CPUState *env, TranslationBlock *tb);
 struct panda_hypercall_info;
 void panda_callbacks_after_guest_hypercall(CPUState *env, struct panda_hypercall_info *hc);
+void panda_callbacks_proc_filter_changed(CPUState *env, uint64_t old_mask, uint64_t new_mask);
 
 void panda_install_block_callbacks(CPUState* cpu, TranslationBlock* tb);

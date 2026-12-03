@@ -281,6 +281,59 @@ int panda_cov_procs_write(const char *outdir);
 /** panda_cov_procs_stop() - Stop the tracking and the block list (the records are kept). */
 void panda_cov_procs_stop(void);
 
+/*
+ * Process filters (panda_proc.c): which of up to 64 registered filters the process a vCPU runs
+ * satisfies, as a per-vCPU mask, from the process provider (panda/proc-provider.h). The mask is
+ * evaluated when the provider reports a task switch or a program start (exec renames the
+ * process), when a name is read again (coverage's resolve), and after a snapshot load or a
+ * reset; the result is cached per process key (pid, start time), so a process's name is compared
+ * once, not at every switch. Reading the mask is one load. PANDA_CB_PROC_FILTER_CHANGED runs on
+ * the vCPU's thread when its mask changes. With no filter registered, nothing runs per switch.
+ * A process's mask is decided at its switch in, so kernel code on the way in (before the
+ * provider's switch point) still counts for the process switched out; user code is always
+ * attributed to its own process. A switch into a process in the middle of its exec (the kernel
+ * has set the new name, the program start is not reported yet) keeps the old program's mask until
+ * the program start, which comes before the new program's first instruction. Kernel threads have
+ * a key and a name, so they match like processes; there is no user-mode-only filter. A rename
+ * (prctl) is seen at the next program start or when coverage reads the name again.
+ */
+typedef enum PandaProcFilterKind {
+    PANDA_PROC_FILTER_PID = 1,      /* whichever process holds @pid (pids are reused) */
+    PANDA_PROC_FILTER_NAME = 2,     /* @name, comma-separated names: the process's name (comm) is
+                                       one of them; a name of more than 15 characters also
+                                       matches a 15-character comm that is its first 15 */
+    PANDA_PROC_FILTER_PREFIX = 3,   /* @name, comma-separated prefixes: the name starts with one
+                                       (a prefix of more than 15 characters: as for NAME) */
+    PANDA_PROC_FILTER_PROCESS = 4,  /* exactly the process (@pid, @start): survives exec, not
+                                       pid reuse */
+} PandaProcFilterKind;
+
+typedef struct PandaProcFilterSpec {
+    uint32_t kind;                  /* PandaProcFilterKind */
+    int32_t pid;
+    uint64_t start;                 /* the provider's start time (PROCESS) */
+    const char *name;               /* NAME, PREFIX; copied */
+} PandaProcFilterSpec;
+
+#define PANDA_PROC_FILTER_MAX 64
+
+/**
+ * panda_proc_filter_add() - Register a filter. Any thread. Every vCPU's mask is evaluated again
+ * before it runs its next block. Return: the filter's id (0-63); -ENODEV without a process
+ * provider (or one that cannot report task switches), -ENOSPC when 64 are registered, -EINVAL
+ * for a bad spec.
+ */
+int panda_proc_filter_add(const PandaProcFilterSpec *spec);
+
+/** panda_proc_filter_remove() - Unregister filter @id (its bit clears in every mask). 0, or -EINVAL. */
+int panda_proc_filter_remove(int id);
+
+/** panda_proc_filter_mask() - The filters @cpu's current process satisfies (bit id). */
+uint64_t panda_proc_filter_mask(CPUState *cpu);
+
+/** panda_proc_filter_match() - Whether @cpu's current process satisfies filter @id. */
+bool panda_proc_filter_match(CPUState *cpu, int id);
+
 
 /* Not an API function: panda_fast_snap/restore save and restore coverage's prev. */
 void panda_cov_snap(void);
