@@ -14,7 +14,7 @@ a shell, while a shell loop runs on the other vCPU. Checks:
   user instruction runs with, also after an exec into a matching name, is exact; and in user mode,
   at fastcov's own hypercalls (x86_64, aarch64, riscv64); proc_filter_match agrees with it. A
   switch into a process in the middle of its exec (new name, program start not reported yet) may
-  still have the old program's mask if the program start that follows on that vCPU makes it exact;
+  still have the old program's mask if that process's program start makes it exact;
 - proc_filter_changed runs only for a change, its old mask is the previous new mask of that vCPU,
   and its new mask is the current process's;
 - the pid filter follows the pid into the next process, the exact-process filter does not;
@@ -123,16 +123,17 @@ def check(cpu, where):
     S["checks"][where] = S["checks"].get(where, 0) + 1
     if where == "exec" and key[2] in NAMES and key not in S["firsts"]:
         S["firsts"][key] = mask == want     # the program's start (its exec), before its first instruction
-    pend = S["pending"].pop(i, None)
-    if pend and not (where == "exec" and key == pend[2] and mask == want):
-        S["bad"].append(pend)               # not a switch in the middle of an exec
-    elif pend:
+    pend = S["pending"].pop(key, None)
+    if pend and where == "exec" and mask == want:
         S["midexec"] += 1
+    elif pend and where != "switch":
+        S["bad"].append(pend)               # user code ran with it: not a switch in an exec
     if mask != want and where == "switch" and key[2] in NAMES:
         # A switch into a process in the middle of its exec (the kernel has set the new name, the
-        # program start is not reported yet) still has the old program's mask; fine if the
-        # program start that follows on this vCPU makes it exact, before any user instruction.
-        S["pending"][i] = (where, i, key, hex(mask), hex(want))
+        # program start is not reported yet; it may sleep and switch more than once there) still
+        # has the old program's mask; fine if its program start makes it exact, before any user
+        # instruction.
+        S["pending"][key] = pend or (where, i, key, hex(mask), hex(want))
     elif mask != want and len(S["bad"]) < 20:
         S["bad"].append((where, i, key, hex(mask), hex(want)))
     if any(panda.proc_filter_match(cpu, f) != bool(mask >> f & 1) for f in F):
