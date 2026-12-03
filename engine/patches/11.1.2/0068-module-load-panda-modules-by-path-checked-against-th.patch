@@ -43,11 +43,11 @@ as it does from the engine .so (libpanda-*, libqemu-system-*).
 Startup-only: nothing runs unless a module is named; the hook is NULL
 otherwise (one test per type registration, at startup).
 
-From the extboard probe (lane-scratch/observe/gate/extboard), with the ABI
-check in place of the probe's none.
+From an external-board probe, with the ABI check in place of the probe's
+none.
 
 SPDX-License-Identifier: GPL-2.0-only AND GPL-2.0-or-later
-Origin: ac88u
+Origin: new
 ---
  include/qemu/module.h |  13 +++
  include/qom/object.h  |  21 +++++

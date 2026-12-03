@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 115 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -73,8 +73,8 @@ QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0065 | replay: the replay mutex pairs on its holder, not on replay_mode | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
 | 0066 | accel/tcg: rr vCPU loop takes the replay mutex if replay started under it | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND MIT |
 | 0067 | replay: the replay vmstate registers once and saves with no log open; a second begin works | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND MIT |
-| 0068 | module: load panda modules by path, checked against their target and a panda ABI hash | [machines](../features.md#machines) | ac88u | GPL-2.0-only AND GPL-2.0-or-later |
-| 0069 | vl: -M PATH[:NAME] and -module PATH load panda modules | [machines](../features.md#machines) | ac88u | GPL-2.0-or-later AND MIT |
+| 0068 | module: load panda modules by path, checked against their target and a panda ABI hash | [machines](../features.md#machines) | new | GPL-2.0-only AND GPL-2.0-or-later |
+| 0069 | vl: -M PATH[:NAME] and -module PATH load panda modules | [machines](../features.md#machines) | new | GPL-2.0-or-later AND MIT |
 | 0070 | hw/core: build the configurable machine and its QAPI schema | [machines](../features.md#machines) | new | GPL-2.0-or-later |
 | 0071 | replay: a snapshot load judges its virtual timers at the loaded clock | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND MIT |
 | 0072 | replay: mark the begin-record start snapshot; refuse loads while recording | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND MIT |
@@ -119,3 +119,5 @@ QEMU 11.1.2 plus 113 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0111 | plugins: report helper-filled memory to memory callbacks | [callbacks](../features.md#callbacks) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0112 | replay: stop when the instruction run to raise a recorded exception completes | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0113 | target/arm: don't drive the timer lines while loading the CPU's state | [kvm-tcg](../features.md#kvm-tcg) | new | GPL-2.0-or-later |
+| 0114 | replay: stop when a refused exception can never be replayed | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
+| 0115 | replay: x-rr-begin-record refuses a writable disk not behind blkreplay | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |

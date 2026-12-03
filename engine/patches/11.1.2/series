@@ -111,3 +111,5 @@
 11.1.2/0111-plugins-report-helper-filled-memory-to-memory-callba.patch
 11.1.2/0112-replay-stop-when-the-instruction-run-to-raise-a-reco.patch
 11.1.2/0113-target-arm-don-t-drive-the-timer-lines-while-loading.patch
+11.1.2/0114-replay-stop-when-a-refused-exception-can-never-be-re.patch
+11.1.2/0115-replay-x-rr-begin-record-refuses-a-writable-disk-not.patch

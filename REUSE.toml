@@ -111,6 +111,8 @@ path = [
   "engine/patches/11.1.2/0110-target-translate-for-debug-as-the-guest-kernel-sees-.patch",
   "engine/patches/11.1.2/0111-plugins-report-helper-filled-memory-to-memory-callba.patch",
   "engine/patches/11.1.2/0112-replay-stop-when-the-instruction-run-to-raise-a-reco.patch",
+  "engine/patches/11.1.2/0114-replay-stop-when-a-refused-exception-can-never-be-re.patch",
+  "engine/patches/11.1.2/0115-replay-x-rr-begin-record-refuses-a-writable-disk-not.patch",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = ["The PANDA authors", "The penguin authors", "The QEMU contributors"]
