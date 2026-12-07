@@ -44,11 +44,30 @@ typedef struct PandaProcProvider {
     /* Start (true) or stop (false) calling panda_proc_task_switched and
      * panda_proc_program_started. Optional: without it, per-process coverage is not available. */
     void (*watch)(bool on);
+    /* Whether it can follow tasks, i.e. report every task switch and program start with the
+     * process's key and name: PANDA_PROC_FOLLOW_*. On NO, *why (may be NULL) is set to what is
+     * missing, a string valid while the provider is registered. Not called per block or per
+     * switch: when a filter is added and after panda_proc_follow_changed. Optional: without it,
+     * the provider is taken to follow tasks once it watches. */
+    int (*can_follow)(const char **why);
 } PandaProcProvider;
+
+/* can_follow's answers. PENDING: not decided yet (an OS introspection provider that has not
+ * paired its kernel description with the running kernel); filters are accepted meanwhile. */
+enum {
+    PANDA_PROC_FOLLOW_NO = -1,
+    PANDA_PROC_FOLLOW_PENDING = 0,
+    PANDA_PROC_FOLLOW_YES = 1,
+};
 
 /* Register @p (static storage) as the process provider; 0, or -1 when another one is registered. */
 int panda_proc_provider_register(const PandaProcProvider *p);
 void panda_proc_provider_unregister(const PandaProcProvider *p);
+
+/* From the provider, on any thread and with any of its locks held: what can_follow answers has
+ * changed (decided, or the task-switch report could not be put in). With filters registered and
+ * the answer NO, the engine logs why; holders see it in panda_proc_filter_status. */
+void panda_proc_follow_changed(void);
 
 /* From the provider, while watching: @cpu now runs another task (after the switch). */
 void panda_proc_task_switched(CPUState *cpu);
