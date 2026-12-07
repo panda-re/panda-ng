@@ -10,9 +10,14 @@
  * switch or a program start, when coverage reads the process's name again, and after a snapshot
  * load, a fast restore or a reset. Each process key (pid, start time) has a cached entry with its
  * last name and its mask for the current set of filters (pf_gen), so the names are compared once
- * per process (and again after an exec, a rename seen or a change of filters), and a switch costs
+ * per process (and again after an exec, a rename or a change of filters), and a switch costs
  * a key read and a lookup. With no filter registered nothing runs per switch, and the provider
  * does not watch on the filters' behalf.
+ *
+ * A name is the process's (its thread group leader's comm). While a name filter is registered,
+ * the provider reports renames (watch_names: prctl, a comm file, the name an exec gives), which
+ * update the process's entry and every vCPU running it; a provider that cannot has the name read
+ * again at every task switch instead. With no name filter, neither.
  *
  * Filters do not need a provider to exist yet: one added before any provider registers (a plugin
  * loaded later, or pandare2 loading osi_isf on demand) is kept, pending, and the provider adopts
@@ -62,6 +67,9 @@ typedef struct PfProc {
 /* per vCPU: one cache line each, written by that vCPU's thread only */
 typedef struct PfVcpu {
     uint64_t mask;
+    uint64_t start;             /* the key of the process the mask is for (keyed) */
+    int32_t pid;
+    bool keyed;
 } QEMU_ALIGNED(64) PfVcpu;
 
 #define PF_CACHE_MAX 8192       /* process entries kept (all are dropped when full) */
@@ -70,6 +78,8 @@ static QemuMutex pf_lock;       /* the filters, the cache, the watch count */
 static PfFilter pf[PANDA_PROC_FILTER_MAX];
 static uint64_t pf_used;        /* registered filters (read without the lock) */
 static unsigned pf_named;       /* registered NAME and PREFIX filters */
+static bool pf_poll_names;      /* name filters, and the provider does not report renames: the
+                                   name is read again at every switch */
 static uint64_t pf_gen = 1;
 static GHashTable *pf_cache;    /* PfProc by key */
 static PfVcpu pf_vcpu[PANDA_COV_MAX_CPUS];
@@ -112,6 +122,18 @@ static bool pf_usable(const PandaProcProvider *p)
     return p && p->watch && p->current_key;
 }
 
+/* Renames reported (@on: a name filter is registered) or, if @p cannot, names read again at every
+ * switch. Under the lock. */
+static void pf_watch_names(const PandaProcProvider *p, bool on)
+{
+    bool reported = false;
+
+    if (p && p->watch_names) {
+        reported = p->watch_names(on) && on;
+    }
+    qatomic_set(&pf_poll_names, on && !reported);
+}
+
 int panda_proc_provider_register(const PandaProcProvider *p)
 {
     if (panda_proc_prov && panda_proc_prov != p) {
@@ -122,6 +144,7 @@ int panda_proc_provider_register(const PandaProcProvider *p)
     if (pf_watchers && p->watch) {
         p->watch(true);
     }
+    pf_watch_names(p, pf_named > 0);
     qemu_mutex_unlock(&pf_lock);
     if (qatomic_read(&pf_used)) {
         /* filters added before it (pending) follow from here: ask whether it can, and evaluate
@@ -142,6 +165,7 @@ void panda_proc_provider_unregister(const PandaProcProvider *p)
     if (pf_watchers && p->watch) {
         p->watch(false);
     }
+    pf_watch_names(p, false);
     qatomic_set(&panda_proc_prov, NULL);
     qatomic_set(&pf_told, NULL);
     qatomic_set(&pf_cannot, false);
@@ -372,9 +396,16 @@ static void pf_resolve(CPUState *cpu, bool reread)
     int32_t pid;
     uint64_t start;
 
+    PfVcpu *v = pf_v(cpu);
+    bool keyed = false;
+
     if (qatomic_read(&pf_used) && pf_usable(p) && p->current_key(cpu, &pid, &start)) {
         mask = pf_lookup(cpu, p, pid, start, reread, NULL);
+        keyed = true;
+        qatomic_set(&v->pid, pid);
+        qatomic_set(&v->start, start);
     }
+    qatomic_set(&v->keyed, keyed);
     pf_set(cpu, mask);
 }
 
@@ -415,6 +446,10 @@ uint64_t panda_proc_filter_note(CPUState *cpu, int32_t pid, uint64_t start, cons
         mask = pf_lookup(cpu, panda_proc_prov, pid, start, false, name);
     }
     if (cpu == current_cpu) {
+        PfVcpu *v = pf_v(cpu);
+        qatomic_set(&v->pid, pid);
+        qatomic_set(&v->start, start);
+        qatomic_set(&v->keyed, true);
         pf_set(cpu, mask);
     }
     return mask;
@@ -477,7 +512,9 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     }
     id = ctz64(~pf_used);
     pf[id] = (PfFilter){ s->kind, s->pid, s->start, names };
-    pf_named += names != NULL;
+    if (names && pf_named++ == 0) {
+        pf_watch_names(p, true);
+    }
     pf_gen++;
     first = !pf_used;
     qatomic_set(&pf_used, pf_used | 1ULL << id);
@@ -517,7 +554,9 @@ int panda_proc_filter_remove(int id)
         return -EINVAL;
     }
     qatomic_set(&pf_used, pf_used & ~(1ULL << id));
-    pf_named -= pf[id].names != NULL;
+    if (pf[id].names && --pf_named == 0) {
+        pf_watch_names(panda_proc_prov, false);
+    }
     g_strfreev(pf[id].names);
     pf[id] = (PfFilter){ 0 };
     pf_gen++;
@@ -545,7 +584,7 @@ bool panda_proc_filter_match(CPUState *cpu, int id)
 void panda_proc_task_switched(CPUState *cpu)
 {
     if (qatomic_read(&pf_used)) {
-        pf_resolve(cpu, false);
+        pf_resolve(cpu, qatomic_read(&pf_poll_names));
     }
     panda_cov_task_switched(cpu);
 }
@@ -556,6 +595,52 @@ void panda_proc_program_started(CPUState *cpu)
         pf_resolve(cpu, true);  /* the process has the new program's name */
     }
     panda_cov_program_started(cpu);
+}
+
+void panda_proc_renamed(CPUState *cpu, int32_t pid, uint64_t start, const char *name)
+{
+    PfProc probe = { .pid = pid, .start = start }, *e;
+    CPUState *c;
+
+    if (!qatomic_read(&pf_named) || qatomic_read(&pf_cannot)) {
+        return;
+    }
+    qemu_mutex_lock(&pf_lock);
+    e = pf_cache ? g_hash_table_lookup(pf_cache, &probe) : NULL;
+    if (e && name && e->named && !strcmp(e->name, name)) {
+        qemu_mutex_unlock(&pf_lock);
+        return;                 /* the same name: nothing changes */
+    }
+    if (e) {
+        e->named = name != NULL;
+        if (name) {
+            pstrcpy(e->name, sizeof(e->name), name);
+        }
+        e->gen = 0;
+    } else if (name && pf_cache && g_hash_table_size(pf_cache) < PF_CACHE_MAX) {
+        /* not cached (no vCPU ran it since the filters changed): keep the name, which a read
+         * now could still miss (a provider that reports before the kernel writes it) */
+        e = g_new0(PfProc, 1);
+        e->pid = pid;
+        e->start = start;
+        e->named = true;
+        pstrcpy(e->name, sizeof(e->name), name);
+        g_hash_table_add(pf_cache, e);
+    }
+    qemu_mutex_unlock(&pf_lock);
+    /* the vCPUs running it evaluate it again: this one now, the others before their next block */
+    CPU_FOREACH(c) {
+        PfVcpu *v = pf_v(c);
+        if (!qatomic_read(&v->keyed) || qatomic_read(&v->pid) != pid ||
+            qatomic_read(&v->start) != start) {
+            continue;
+        }
+        if (c == cpu && cpu == current_cpu) {
+            pf_resolve(cpu, false);
+        } else {
+            async_run_on_cpu(c, pf_resolve_work, RUN_ON_CPU_NULL);
+        }
+    }
 }
 
 /* ---- the startup report ---- */
