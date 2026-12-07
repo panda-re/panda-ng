@@ -210,11 +210,16 @@ def load_hookc(churn_addr=0):
     so = os.path.join(tmp, "hookc.so")
     subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-o", so, os.path.join(HERE, "hooks_c.c")],
                    check=True)
+    # Loaded from a memfd: TMPDIR can be on a noexec mount (CI runners), where dlopen fails.
+    fd = os.memfd_create("hookc.so")
+    with open(so, "rb") as f:
+        os.write(fd, f.read())
+    shutil.rmtree(tmp)
     ffi = cffi.FFI()
     ffi.cdef("void hookc_setup(void *add_hook, int type, uint64_t addr);"
              "void hookc_add(uint64_t addr, int fn, int counter); uint64_t hookc_get(int i);")
-    hookc = ffi.dlopen(so)
-    shutil.rmtree(tmp)          # mapped: the file is no longer needed
+    hookc = ffi.dlopen(f"/proc/self/fd/{fd}")
+    os.close(fd)                # mapped: the file is no longer needed
     path = next(line.split()[-1] for line in open("/proc/self/maps") if "libpanda-hooks_" in line)
     add = ctypes.cast(ctypes.CDLL(path, mode=os.RTLD_NOLOAD | os.RTLD_NOW).add_hook, ctypes.c_void_p)
     hookc.hookc_setup(ffi.cast("void *", add.value), panda.libpanda.PANDA_CB_BEFORE_TCG_CODEGEN,
@@ -387,6 +392,9 @@ def expect(name, want):
     C.check(f"{name}: {want} hits per phase", per.get(name, ZERO) == want, per.get(name, ZERO))
 
 
+if case in ("c", "unload", "smp") and hookc is None:
+    C.check("the C hooks loaded", False, out.get("error"))
+    sys.exit(C.report(f"HOOKS {case} arch={arch} smp{opt.smp}"))
 if case != "smp":
     C.check("hypercalls 1, 3, 4, 2", st["hc"][-4:] == [1, 3, 4, 2], st["hc"])
 if case.startswith("type-"):
