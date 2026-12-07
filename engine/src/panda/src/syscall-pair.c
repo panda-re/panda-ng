@@ -25,6 +25,7 @@
 #include "tcg/tcg-op.h"
 #include "exec/helper-head.h.inc"
 #include "syscall-pair-int.h"
+#include "task-locator-int.h"
 
 uint32_t panda_sc_forms;
 bool panda_sc_armed;
@@ -1250,6 +1251,23 @@ bool panda_syscall_consumer(void *owner, PandaSyscallFn fn, void *ctx, uint32_t 
     return true;
 }
 
+bool sc_task_key_valid(const PandaTaskKeyDecl *d)
+{
+    /* the target's task key form and register (a WORD key needs its resolver) */
+    return d && d->size >= sizeof(*d) && SC_TASK_FORM != PANDA_TASK_KEY_NONE &&
+           d->form == SC_TASK_FORM && d->reg == (uint32_t)SC_TASK_REG &&
+           (d->form != PANDA_TASK_KEY_WORD || d->resolve);
+}
+
+static void sc_key_set(ScState *P, const PandaTaskKeyDecl *d, const PandaTaskLocator *src)
+{
+    P->key_form = d ? d->form : PANDA_TASK_KEY_CALL;
+    P->key_reg = d ? d->reg : 0;
+    P->resolve = d ? d->resolve : NULL;
+    P->rctx = d ? d->ctx : NULL;
+    P->key_src = src;
+}
+
 bool panda_task_key_declare(void *owner, const PandaTaskKeyDecl *d)
 {
     ScState *P = qatomic_read(&sc);
@@ -1257,16 +1275,39 @@ bool panda_task_key_declare(void *owner, const PandaTaskKeyDecl *d)
     if (!P || P->owner != owner || !d || d->size < sizeof(*d) || panda_sc_forms) {
         return false;
     }
-    /* the target's task key form and register (a WORD key needs its resolver) */
-    if (SC_TASK_FORM == PANDA_TASK_KEY_NONE || d->form != SC_TASK_FORM ||
-        d->reg != (uint32_t)SC_TASK_REG || (d->form == PANDA_TASK_KEY_WORD && !d->resolve)) {
+    if (d->form == PANDA_TASK_KEY_CALL) {
+        sc_key_set(P, NULL, NULL);
+    } else if (sc_task_key_valid(d)) {
+        sc_key_set(P, d, NULL);
+    } else {
         return false;
     }
-    P->key_form = d->form;
-    P->key_reg = d->reg;
-    P->resolve = d->resolve;
-    P->rctx = d->ctx;
+    P->key_own = true;
     return true;
+}
+
+/* The first ABI: the registered locator's key, unless the consumer declared its own */
+static void sc_key_adopt(ScState *P)
+{
+    const PandaTaskLocator *l = panda_task_locator_get();
+
+    if (!P->key_own && !P->key_src && l && l->key.form != PANDA_TASK_KEY_NONE &&
+        sc_task_key_valid(&l->key)) {
+        sc_key_set(P, &l->key, l);
+    }
+}
+
+void sc_task_locator_dropped(const PandaTaskLocator *l)
+{
+    ScState *P = qatomic_read(&sc);
+
+    if (!P || P->key_src != l) {
+        return;
+    }
+    /* vCPUs stopped: no code runs that reads the key; the calls kept under it cannot pair */
+    sc_key_set(P, NULL, NULL);
+    panda_syscall_pair_reset();
+    sc_flush();
 }
 
 static uint8_t *sc_set_copy(const uint8_t *set, uint32_t nbits)
@@ -1307,6 +1348,9 @@ int panda_syscall_abi_declare(void *owner, const PandaSyscallAbi *a)
     QEMU_LOCK_GUARD(&P->lock);
     if (P->abi[form] || P->by_id[a->id]) {
         return -1;
+    }
+    if (!panda_sc_forms) {
+        sc_key_adopt(P);
     }
     A = g_new0(ScAbi, 1);
     A->abi = *a;
@@ -1484,6 +1528,8 @@ void panda_syscall_consumer_release(void *owner) {}
 int panda_syscall_abi_declare(void *owner, const PandaSyscallAbi *abi) { return -1; }
 void panda_syscall_want(int abi, int64_t nr, uint32_t want) {}
 bool panda_task_key_declare(void *owner, const PandaTaskKeyDecl *decl) { return false; }
+bool sc_task_key_valid(const PandaTaskKeyDecl *d) { return false; }
+void sc_task_locator_dropped(const PandaTaskLocator *l) {}
 uint32_t panda_task_key(CPUState *cpu, uint64_t *key) { return PANDA_TASK_KEY_NONE; }
 void panda_syscall_stats(PandaSyscallStats *out) { memset(out, 0, sizeof(*out)); }
 void panda_syscall_route(int abi, int64_t nr, PandaSyscallFn enter, PandaSyscallFn ret,

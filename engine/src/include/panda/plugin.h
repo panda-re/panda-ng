@@ -104,6 +104,8 @@ void panda_disable_plugin(void *plugin);
 #include "panda/analysis-effect.h"
 /* Guest writes that record/replay logs (docs/design/rr-guest-mutation-api.md) */
 #include "panda/guest-write.h"
+/* Where the guest OS keeps the running task (an OS plugin registers it) */
+#include "panda/task-locator.h"
 
 // Structure to store metadata about a plugin
 typedef struct panda_plugin {

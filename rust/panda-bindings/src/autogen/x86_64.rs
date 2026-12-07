@@ -46844,6 +46844,85 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn panda_guest_write_strerror(result: GuestWriteResult) -> *const ::std::os::raw::c_char;
 }
+pub const PANDA_TASK_KEY_NONE: _bindgen_ty_56 = 0;
+pub const PANDA_TASK_KEY_CALL: _bindgen_ty_56 = 1;
+pub const PANDA_TASK_KEY_REG: _bindgen_ty_56 = 2;
+pub const PANDA_TASK_KEY_WORD: _bindgen_ty_56 = 3;
+pub type _bindgen_ty_56 = ::std::os::raw::c_uint;
+pub const PANDA_TASK_REG_ARM_SP_EL1: _bindgen_ty_57 = 0;
+pub const PANDA_TASK_REG_X86_KERNEL_GS_BASE: _bindgen_ty_57 = 1;
+pub const PANDA_TASK_REG_ARM_SP_SVC: _bindgen_ty_57 = 2;
+pub const PANDA_TASK_REG_RISCV_SSCRATCH: _bindgen_ty_57 = 3;
+pub const PANDA_TASK_REG_PPC_SPRG3: _bindgen_ty_57 = 4;
+pub const PANDA_TASK_REG_X86_TR_BASE: _bindgen_ty_57 = 5;
+pub const PANDA_TASK_REG_PPC_SPRG1: _bindgen_ty_57 = 6;
+pub const PANDA_TASK_REG_MIPS_EBASE: _bindgen_ty_57 = 7;
+pub type _bindgen_ty_57 = ::std::os::raw::c_uint;
+pub type PandaTaskKeyResolveFn = ::std::option::Option<
+    unsafe extern "C" fn(ctx: *mut ::std::os::raw::c_void, cpu: *mut CPUState, base: u64) -> u64,
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaTaskKeyDecl {
+    pub size: u32,
+    pub form: u32,
+    pub reg: u32,
+    pub resolve: PandaTaskKeyResolveFn,
+    pub ctx: *mut ::std::os::raw::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaTaskKeyDecl"][::std::mem::size_of::<PandaTaskKeyDecl>() - 32usize];
+    ["Alignment of PandaTaskKeyDecl"][::std::mem::align_of::<PandaTaskKeyDecl>() - 8usize];
+    ["Offset of field: PandaTaskKeyDecl::size"]
+        [::std::mem::offset_of!(PandaTaskKeyDecl, size) - 0usize];
+    ["Offset of field: PandaTaskKeyDecl::form"]
+        [::std::mem::offset_of!(PandaTaskKeyDecl, form) - 4usize];
+    ["Offset of field: PandaTaskKeyDecl::reg"]
+        [::std::mem::offset_of!(PandaTaskKeyDecl, reg) - 8usize];
+    ["Offset of field: PandaTaskKeyDecl::resolve"]
+        [::std::mem::offset_of!(PandaTaskKeyDecl, resolve) - 16usize];
+    ["Offset of field: PandaTaskKeyDecl::ctx"]
+        [::std::mem::offset_of!(PandaTaskKeyDecl, ctx) - 24usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaTaskLocator {
+    pub size: u32,
+    pub name: *const ::std::os::raw::c_char,
+    pub key: PandaTaskKeyDecl,
+    pub current_task: ::std::option::Option<
+        unsafe extern "C" fn(ctx: *mut ::std::os::raw::c_void, cpu: *mut CPUState) -> u64,
+    >,
+    pub ctx: *mut ::std::os::raw::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaTaskLocator"][::std::mem::size_of::<PandaTaskLocator>() - 64usize];
+    ["Alignment of PandaTaskLocator"][::std::mem::align_of::<PandaTaskLocator>() - 8usize];
+    ["Offset of field: PandaTaskLocator::size"]
+        [::std::mem::offset_of!(PandaTaskLocator, size) - 0usize];
+    ["Offset of field: PandaTaskLocator::name"]
+        [::std::mem::offset_of!(PandaTaskLocator, name) - 8usize];
+    ["Offset of field: PandaTaskLocator::key"]
+        [::std::mem::offset_of!(PandaTaskLocator, key) - 16usize];
+    ["Offset of field: PandaTaskLocator::current_task"]
+        [::std::mem::offset_of!(PandaTaskLocator, current_task) - 48usize];
+    ["Offset of field: PandaTaskLocator::ctx"]
+        [::std::mem::offset_of!(PandaTaskLocator, ctx) - 56usize];
+};
+unsafe extern "C" {
+    pub fn panda_task_locator_register(l: *const PandaTaskLocator) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_task_locator_unregister(l: *const PandaTaskLocator);
+}
+unsafe extern "C" {
+    pub fn panda_task_locator_name() -> *const ::std::os::raw::c_char;
+}
+unsafe extern "C" {
+    pub fn panda_task_current(cpu: *mut CPUState) -> u64;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct panda_plugin {
@@ -47452,8 +47531,8 @@ const _: () = {
     ["Offset of field: PandaCovEdge::from"][::std::mem::offset_of!(PandaCovEdge, from) - 8usize];
     ["Offset of field: PandaCovEdge::to"][::std::mem::offset_of!(PandaCovEdge, to) - 16usize];
 };
-pub const PANDA_COV_BLOCKS_EDGES: _bindgen_ty_56 = 1;
-pub type _bindgen_ty_56 = ::std::os::raw::c_uint;
+pub const PANDA_COV_BLOCKS_EDGES: _bindgen_ty_58 = 1;
+pub type _bindgen_ty_58 = ::std::os::raw::c_uint;
 unsafe extern "C" {
     pub fn panda_cov_blocks_enable(lo: u64, hi: u64, flags: u32) -> ::std::os::raw::c_int;
 }

@@ -165,6 +165,8 @@ typedef struct ScState {
     uint32_t key_reg;
     PandaTaskKeyResolveFn resolve;
     void *rctx;
+    const PandaTaskLocator *key_src;    /* the locator the key was taken from, or NULL */
+    bool key_own;                       /* the consumer declared its key (task_key_declare) */
     bool child;                         /* some ABI has a shared_child set */
     bool a32;                           /* A32_SVC declared: returns to AArch32 EL0 checked */
     unsigned nret;                      /* (ABI, number)s whose return is wanted */
