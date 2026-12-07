@@ -6,7 +6,7 @@
 # for tests/hypercall_rr.py, flushsmp_<arch>.S for tests/flush_smp.py, agent.c for tests/testmachine.py,
 # sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py,
 # scstress.c for tests/syscall_pressure.py, tests/syscall_unload.py and tests/syscall_skip.py,
-# osifacts.c for tests/osi_isf_facts.py,
+# osifacts.c for tests/osi_isf_facts.py, rename.c for tests/proc_rename.py,
 # hooks_<arch>.S for tests/hooks.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
 # tests/syscall_gaps.py (thumb, oabi: arm; micromips: mipsel; x86_64).
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
@@ -15,7 +15,7 @@
 # The ELFs are static, text at 0x400000 (the agent's at 0x10000000, hooks' at 0x20000000), stripped. Arguments: the names to build (default: all).
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts hooks zeroing abigaps}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename hooks zeroing abigaps}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -30,7 +30,7 @@ for name in $names; do
     # mips64el-n32 and mips64-n32: n32 programs, run on the mips64 kernels
     scpaths | scwork) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le mips64el-n32 mips64-n32"
       src=${name}.c ;;
-    scrace | scstress) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
+    scrace | scstress | rename) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
       src=${name}.c ;;
     sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
