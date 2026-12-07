@@ -163,7 +163,7 @@ Arguments
 Dependencies
 ------------
 
-`osi_linux` is an introspection provider for the `osi` plugin. It uses `syscalls2`, `hooks`, `hw_proc_id` on mips, `hypercaller` with `hypercall`, and `proc_start_linux` once something subscribes to `on_task_change` (below).
+`osi_linux` is an introspection provider for the `osi` plugin. It uses `syscalls2`, `hooks`, `hypercaller` with `hypercall`, and `proc_start_linux` once something subscribes to `on_task_change` (below). On mips it finds the current task with the task locator `linux_task` (`panda_task_current`: the kernel's `kernelsp[cpu]`, read when it is asked for; `syscalls2` uses the same one, so the kernel is scanned once); it does not load `hw_proc_id`.
 
 APIs and Callbacks
 ------------------

@@ -28,7 +28,10 @@
 #include "endian_helpers.h"
 
 #ifdef TARGET_MIPS
-#include "hw_proc_id/hw_proc_id_ext.h"
+/* The running task's thread_info (its first member is the task), from the task locator
+ * (linux_task: kernelsp[cpu]); 0 until the kernel's kernelsp is found and this CPU's entry is
+ * set. */
+target_ulong osi_linux_mips_thread_info(CPUState *cpu);
 #endif
 
 #define OG_printf(...)

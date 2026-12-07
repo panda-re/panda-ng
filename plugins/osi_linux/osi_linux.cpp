@@ -41,7 +41,13 @@ const uint32_t MAPPING_TYPE_UNKNOWN = 1 << 3;
 const uint32_t MAPPING_TYPE_ALL     = (1 << 4) - 1;
 
 #ifdef TARGET_MIPS
-#include "hw_proc_id/hw_proc_id_ext.h"
+#include "panda/task-locator.h"
+
+/* From the task locator (linux_task, kernelsp[cpu]), read when asked: nothing runs per block. A
+ * query before the kernel's text is in memory scans again later (linux_task's retry). */
+target_ulong osi_linux_mips_thread_info(CPUState *cpu) {
+    return (target_ulong)panda_task_current(cpu);
+}
 #endif
 
 /*
@@ -457,13 +463,11 @@ bool osi_guest_is_ready(CPUState *cpu, void** ret) {
     // wait until first sycall and try again
     if (first_osi_check) {
         #ifdef TARGET_MIPS
-        if (!get_id(cpu)){
-            // If we're on MIPS, we need to wait until r28 is set before
-            // moving to a syscall strategy
-            if (!id_is_initialized()){
-                *ret = NULL;
-                return false;
-            }
+        if (!osi_linux_mips_thread_info(cpu)){
+            // Wait until kernelsp is found and this CPU's entry is set
+            // before moving to a syscall strategy
+            if (ret) *ret = NULL;
+            return false;
         }
         #elif defined(TARGET_AARCH64)
         if (PROFILE_KVER_GE(ki, 4, 6, 0)){
@@ -1470,8 +1474,8 @@ bool init_plugin(void *self) {
     }
 
 #if defined(TARGET_MIPS) // 32 or 64 bit
-        panda_require("hw_proc_id");
-        assert(init_hw_proc_id_api());
+        // the current task (osi_linux_mips_thread_info); syscalls2 loads it too
+        panda_require("linux_task");
 #endif
 
 #if defined(OSI_LINUX_TEST)
