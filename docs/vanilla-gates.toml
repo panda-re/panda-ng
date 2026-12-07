@@ -1612,7 +1612,7 @@ vanilla_verified = false
 [[patch]]
 id = "0115"
 file = "engine/patches/11.1.2/0115-panda-asid_changed-on-loongarch-CSR.ASID-writes.patch"
-sha256 = "aeab01986d28ccc41ef086ef4785803170f33edca763debee2f108b455ad81df"
+sha256 = "7b4e09f7c771796f2f7b1d7615f90e238e4d11dd5f90c033f0b7a1fcbfdcebaa"
 class = "runtime-gate"
 capability = "asid-observation"
 paths = ["target/loongarch/tcg/csr_helper.c"]
