@@ -30,6 +30,7 @@ from math import ceil
 from shlex import quote as shlex_quote, split as shlex_split
 from time import sleep
 from cffi import FFI
+import functools
 from functools import lru_cache
 from sys import _getframe
 from struct import unpack as struct_unpack
@@ -92,6 +93,122 @@ def _wrapper_maker(nargs, kind, observe_only=False, rr_check=False):
             _OBSERVER_CODES.add(id(ns["make"](None, None, None, None, None).__code__))
         _WRAPPER_MAKERS[key] = ns["make"]
     return _WRAPPER_MAKERS[key]
+
+
+class ProcFilter(int):
+    '''
+    An engine process filter, as `Panda.proc_filter_add` returns it. It is its id (0-63), an int,
+    so `1 << pf` and every API that takes filter ids accept it. remove() unregisters it, as
+    `Panda.proc_filter_remove`, and first clears it from the callbacks that use it.
+    '''
+    def __new__(cls, fid, panda):
+        self = super().__new__(cls, fid)
+        self._panda = panda
+        return self
+
+    def remove(self):
+        ''' Unregister this filter (`Panda.proc_filter_remove`). '''
+        self._panda.proc_filter_remove(self)
+
+    def __repr__(self):
+        return f"ProcFilter({int(self)})"
+
+
+class Callback:
+    '''
+    A registered callback, as `panda.cb_XYZ` (a decorator, with or without arguments, or called on
+    a function) and `Panda.register_callback` return it. Calling it calls the function. It is the
+    callback's identity: each registration returns its own, so a callback registered in a loop
+    keeps one without needing a name for later.
+
+    - `proc_filter`: the process filters it runs under, a tuple of filter ids (`proc_filter_add`),
+      or None for every process. Set it to an id, a list of ids, or None. Only the block,
+      instruction and memory execution callbacks take a filter (ValueError otherwise). The engine
+      checks the filter before the call, so a vCPU in another process never enters the callback.
+      A callback whose last filter is removed (`ProcFilter.remove`) is disabled.
+    - `enable()`, `disable()`, `delete()`: as `enable_callback`, `disable_callback` and
+      `delete_callback` on its name, which stays an alias.
+    - `enabled`, `deleted`, `name`, `type` (the callback type's name).
+
+    Once the callback is deleted (delete(), delete_callback, its name registered again, or run()
+    has returned), enable(), disable() and setting proc_filter raise RuntimeError and delete()
+    does nothing. During end_analysis, enable() and disable() do nothing. All of them can be
+    called from any thread, including from inside a callback.
+    '''
+    def __init__(self, panda, name, record, fun):
+        self._panda = panda
+        self._rec = record
+        self._ids = ()
+        self._wrap(fun)
+        self._name = name
+
+    def _wrap(self, fun):
+        self._fn = fun
+        functools.update_wrapper(self, fun)
+
+    def __call__(self, *args, **kwargs):
+        return self._fn(*args, **kwargs)
+
+    def __repr__(self):
+        return f"<Callback {self.type} {self._name!r}{'' if self._live() else ' deleted'}>"
+
+    def _live(self):
+        return self._panda.registered_callbacks.get(self._name) is self._rec
+
+    def _check(self, what):
+        if not self._live():
+            raise RuntimeError(f"callback {self._name!r}: {what} after it was deleted")
+
+    @property
+    def name(self):
+        return self._name
+
+    @property
+    def type(self):
+        return self._rec['callback'].name
+
+    @property
+    def enabled(self):
+        return self._live() and self._rec['enabled']
+
+    @property
+    def deleted(self):
+        return not self._live()
+
+    def enable(self):
+        if self._panda.ending:
+            return
+        self._check("enable()")
+        self._panda.enable_callback(self._name)
+
+    def disable(self):
+        if self._panda.ending:
+            return
+        self._check("disable()")
+        self._panda.disable_callback(self._name)
+
+    def delete(self):
+        if self._live():
+            self._panda.delete_callback(self._name)
+
+    @property
+    def proc_filter(self):
+        return self._ids or None
+
+    @proc_filter.setter
+    def proc_filter(self, proc_filter):
+        self._check("setting proc_filter")
+        self._set_filter(*self._panda._proc_filter_ids(self._rec['callback'], proc_filter))
+
+    def _set_filter(self, ids, mask):
+        ''' Write mask to the engine; ids are the filters it was made from. '''
+        rec = self._rec
+        if not self._panda.libpanda.panda_callback_set_proc_filter_helper(
+                rec['handle'], rec['callback'].number, rec['pcb'], mask):
+            raise ValueError(f"callback {self._name!r}: a process filter is not supported "
+                             f"for {rec['callback'].name}")
+        self._ids = ids
+        rec['proc_filter'] = mask
 
 
 class EngineInUseError(RuntimeError):
@@ -1072,7 +1189,8 @@ class Panda(TaintMixin):
 
     def proc_filter_add(self, pid=None, name=None, prefix=None, start=None):
         '''
-        Register an engine process filter (C: panda_proc_filter_add) and return its id (0-63).
+        Register an engine process filter (C: panda_proc_filter_add) and return it: a ProcFilter,
+        which is its id (0-63) as an int, with remove().
         Give one of: pid (whichever process holds it), name (a comm, or a list of them; a name of
         more than 15 characters also matches its first 15), prefix (a name prefix, or a list),
         or pid and start (exactly that process, by the provider's start time; pids are reused).
@@ -1087,7 +1205,7 @@ class Panda(TaintMixin):
             import os
             raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
                                + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else ""))
-        return rc
+        return ProcFilter(rc, self)
 
     def _proc_filter_spec(self, what, pid, name, prefix, start):
         ''' A PandaProcFilterSpec for proc_filter_add's arguments, and the cdata it points to. '''
@@ -1112,7 +1230,19 @@ class Panda(TaintMixin):
         return spec, keep
 
     def proc_filter_remove(self, fid):
-        ''' Unregister process filter fid (C: panda_proc_filter_remove). '''
+        '''
+        Unregister process filter fid (C: panda_proc_filter_remove). It is cleared first from the
+        callbacks that use it, since a later filter may get the same id; a callback left with no
+        filter is disabled.
+        '''
+        for rec in list(self.registered_callbacks.values()):
+            h = rec.get('cb_handle')
+            if h is None or fid not in h._ids:
+                continue
+            ids = tuple(i for i in h._ids if i != fid)
+            if not ids and rec['enabled'] and not self.ending:
+                h.disable()
+            h._set_filter(ids, sum(1 << i for i in ids))
         if self.libpanda.panda_proc_filter_remove(fid) != 0:
             raise ValueError(f"proc_filter_remove: no filter {fid}")
 
@@ -1124,28 +1254,18 @@ class Panda(TaintMixin):
         ''' The filters cpu's current process satisfies, as a bit mask (C: panda_proc_filter_mask). '''
         return self.libpanda.panda_proc_filter_mask(cpu)
 
-    def set_callback_proc_filter(self, name, proc_filter):
-        '''
-        Run the registered callback name only on a vCPU whose current process satisfies one of
-        the process filters proc_filter: an id from proc_filter_add, a list of ids, or None (or
-        []) for every process again (C: panda_callback_set_proc_filter). The engine checks the
-        filter before the call, so a vCPU in another process never enters the callback.
-        Block, instruction and memory execution callbacks only; ValueError otherwise.
-        '''
-        if name not in self.registered_callbacks:
-            raise RuntimeError(f"No callback has been registered with name {name!r}")
-        ids = [] if proc_filter is None else (
-            [proc_filter] if isinstance(proc_filter, int) else list(proc_filter))
+    def _proc_filter_ids(self, cb, proc_filter):
+        ''' The ids in proc_filter (an id, a list of ids, or None) and their mask, for callback type cb. '''
+        ids = () if proc_filter is None else (
+            (proc_filter,) if isinstance(proc_filter, int) else tuple(proc_filter))
         mask = 0
         for fid in ids:
-            if not 0 <= fid < 64:
-                raise ValueError(f"set_callback_proc_filter: bad filter id {fid}")
+            if isinstance(fid, bool) or not isinstance(fid, int) or not 0 <= fid < 64:
+                raise ValueError(f"callback {cb.name}: bad process filter id {fid!r}")
             mask |= 1 << fid
-        reg = self.registered_callbacks[name]
-        if not self.libpanda.panda_callback_set_proc_filter_helper(
-                reg['handle'], reg['callback'].number, reg['pcb'], mask):
-            raise ValueError(f"callback {name!r}: a process filter is not supported for "
-                             f"{reg['callback'].name}")
+        if mask and not self.libpanda.panda_callback_proc_filter_supported(cb.number):
+            raise ValueError(f"callback {cb.name}: a process filter is not supported for this type")
+        return tuple(dict.fromkeys(ids)), mask
 
     def _finish_timer(self, start, msg):
         ''' Print how long some (main_loop_wait) task took '''
@@ -2862,8 +2982,10 @@ class Panda(TaintMixin):
         Setup callbacks and generate self.cb_XYZ functions for cb decorators
         XXX Don't add any other methods with names starting with 'cb_'
         Callbacks can be called as @panda.cb_XYZ in which case they'll take default arguments and be named the same as the decorated function
-        Or they can be called as @panda.cb_XYZ(name='A', procname='B', enabled=True). Defaults: name is function name, procname=None, enabled=True unless procname set
-        The decorator registers the function and returns it unchanged.
+        Or they can be called as @panda.cb_XYZ(name='A', procname='B', enabled=True, proc_filter=fid), or as
+        panda.cb_XYZ(fun, name='A', ...). Defaults: name is function name, procname=None, enabled=True unless procname set
+        Each form registers the function and returns a Callback: a handle that calls the function
+        when called, and has enable(), disable(), delete() and proc_filter.
 
         A callback panda-ng doesn't call (`pandare2.callbacks`: no call site, or aborts at
         registration) has a cb_XYZ that raises NotImplementedError, saying why. So does one that
@@ -2882,25 +3004,24 @@ class Panda(TaintMixin):
                 continue
             def closure(closed_cb_name, closed_pandatype): # Closure on cb_name and pandatype
                 def f(*args, **kwargs):
-                    if len(args): # Called as @panda.cb_XYZ without ()s- no arguments to decorator but we get the function name instead
-                        # Call our decorator with only a name argument ON the function itself
-                        fun = args[0]
-                        return self._generated_callback(closed_pandatype, **{"name": fun.__name__})(fun)
+                    if len(args): # @panda.cb_XYZ, or panda.cb_XYZ(fun, name=..., ...): register fun now
+                        return self._generated_callback(closed_pandatype, *args[1:], **kwargs)(args[0])
                     else:
-                        # Otherwise, we were called as @panda.cb_XYZ() with potential args - Just return the decorator and it's applied to the function
-                        return self._generated_callback(closed_pandatype, *args, **kwargs)
+                        # Called as @panda.cb_XYZ(...): return the decorator
+                        return self._generated_callback(closed_pandatype, **kwargs)
                 return f
 
             setattr(self, 'cb_'+cb_name, closure(cb_name, pandatype))
 
     def _generated_callback(self, pandatype, name=None, procname=None, enabled=True,
-                            modes=None, observe_only=False):
+                            modes=None, observe_only=False, proc_filter=None):
         '''
         Actual implementation of self.cb_XYZ. pandatype is pcb.XYZ
         name must uniquely describe a callback
         if procname is specified, callback will only be enabled when that asid is running (requires OSI support)
         modes names compatible contexts (analysis, fuzz, rr, kvm); defaults to
         the type's supported contexts. Record/replay requires observe_only=True.
+        proc_filter: process filter ids (proc_filter_add), as Callback.proc_filter.
         '''
 
         cb_name = self.callback_dictionary[pandatype].name
@@ -2911,14 +3032,18 @@ class Panda(TaintMixin):
             self._register_internal_asid_changed_cb()
 
         def decorator(fun):
+            if isinstance(fun, Callback):   # stacked decorators: register the function again
+                fun = fun._fn
             local_name = fun.__name__ if name is None else name
             cb_name = self.callback_dictionary[pandatype].name
             result = self._cb_ftypes[cb_name].result
             wrapped = self._catching(fun, len(self._cb_ftypes[cb_name].args), result,
                                      passthrough=cb_name in PASSTHROUGH, observe_only=observe_only)
-            self.register_callback(pandatype, pandatype(wrapped), local_name, enabled=enabled,
-                                    procname=procname, modes=modes, observe_only=observe_only)
-            return fun
+            h = self.register_callback(pandatype, pandatype(wrapped), local_name, enabled=enabled,
+                                       procname=procname, modes=modes, observe_only=observe_only,
+                                       proc_filter=proc_filter)
+            h._wrap(fun)
+            return h
         return decorator
 
     def _check_rr_observers(self):
@@ -3094,10 +3219,13 @@ class Panda(TaintMixin):
         self._registered_asid_changed_internal_cb = True
 
     def register_callback(self, callback, function, name, enabled=True, procname=None,
-                           modes=None, observe_only=False):
-        # CB   = self.callback.main_loop_wait
-        # func = main_loop_wait_cb
-        # name = main_loop_wait
+                           modes=None, observe_only=False, proc_filter=None):
+        '''
+        Register function (a cffi callback of type callback) under name, and return its Callback
+        handle. A callback already registered under name is deleted. proc_filter: process filter
+        ids (proc_filter_add), as Callback.proc_filter; the filter is in place before the callback
+        is first enabled.
+        '''
 
         cb = self.callback_dictionary[callback]
         if cb.name in ABORTS:
@@ -3107,6 +3235,7 @@ class Panda(TaintMixin):
         supported = self.libpanda.panda_callback_supported_modes(cb.number)
         if not supported:
             raise NotImplementedError(f"callback {cb.name}: no supported call site")
+        ids, mask = self._proc_filter_ids(cb, proc_filter)
         if modes is None:
             modes = supported
         else:
@@ -3135,19 +3264,25 @@ class Panda(TaintMixin):
 
         # A callback registered disabled is in the engine's list disabled from the start: not
         # registered enabled and then disabled, which lets a running vCPU call it in between.
-        register = (self.libpanda.panda_register_callback_modes_helper if enabled
+        # A filtered one is registered disabled too, and enabled once its filter is set.
+        register = (self.libpanda.panda_register_callback_modes_helper if enabled and not mask
                     else self.libpanda.panda_register_callback_disabled_helper)
         if not register(handle, cb.number, pcb, modes, observe_only):
             raise ValueError(f"callback {cb.name}: incompatible mode or mutating registration during record/replay")
         if name in self.registered_callbacks:
             self.delete_callback(name)
-        self.registered_callbacks[name] = {"procname": procname, "enabled": bool(enabled), "callback": cb,
-                           "handle": handle, "pcb": pcb, "function": function,
-                           "modes": modes, "observe_only": observe_only}
-
+        rec = {"procname": procname, "enabled": bool(enabled) and not mask, "callback": cb,
+               "handle": handle, "pcb": pcb, "function": function,
+               "modes": modes, "observe_only": observe_only, "proc_filter": 0}
+        self.registered_callbacks[name] = rec
+        h = rec["cb_handle"] = Callback(self, name, rec, function)
+        if mask:
+            h._set_filter(ids, mask)
+            if enabled:
+                self.enable_callback(name)
         # Block-exec callbacks run from each block's own code and fire once per block with TB
         # chaining on: no need to turn it off (PANDA 1/2 did, at 1.5-4x the run time).
-
+        return h
 
     def is_callback_enabled(self, name):
         if name not in self.registered_callbacks.keys():
