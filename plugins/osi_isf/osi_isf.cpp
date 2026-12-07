@@ -644,6 +644,10 @@ bool listening() {
     return task_change_listeners.load(std::memory_order_relaxed) > 0 || engine_watching.load(std::memory_order_relaxed);
 }
 bool switch_hook_in, exec_hook_in, exec_watch_loaded;
+// The rename hook (the renames capability): in while the engine watches names (a name filter is
+// registered), taken out at the first rename after that ends.
+std::atomic<bool> names_watched;
+bool rename_hook_in;
 
 // For the engine's process filters (the provider's can_follow): whether this kernel's tasks can be
 // followed, decided at pairing (PANDA_PROC_FOLLOW_*), and if not, what is missing. follow_why is
@@ -903,6 +907,43 @@ void exec_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
     if (hook_still_wanted(h, &exec_hook_in)) program_started(cpu);
 }
 
+// A task was renamed (the renames capability's hook, at the function's entry). Only a thread
+// group leader's name is the process's; an exec renames too (the new program's name, from here
+// on). perf_event_comm(task, ...) runs once the name is written; __set_task_comm(task, buf, ...)
+// and set_task_comm(task, buf) before, with the new name in buf.
+void rename_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
+    if (!names_watched.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> g(task_hooks_mu);
+        if (!names_watched.load(std::memory_order_relaxed)) {
+            __atomic_store_n(&h->enabled, false, __ATOMIC_RELAXED);     // hooks removes it
+            rename_hook_in = false;
+            return;
+        }
+    }
+    uint64_t ts = entry_arg(cpu, 0);
+    if (!is_kernel_ptr(ts) || group_leader(cpu, ts) != ts) return;
+    bool written = plan.strategy("renames") == "perf_event_comm hook";
+    uint64_t at = written ? ts + off.task_comm : entry_arg(cpu, 1);
+    if (!written && !is_kernel_ptr(at)) return;
+    std::string name = read_cstr(cpu, at, off.task_comm_size);
+    if (off.task_comm_size > 0 && name.size() >= (size_t)off.task_comm_size)
+        name.resize(off.task_comm_size - 1);    // the kernel keeps what fits
+    int32_t pid = field_int(cpu, ts, off.task_tgid);
+    uint64_t start = cap.start_time ? start_time(cpu, ts) : 0;
+    panda_proc_renamed(cpu, pid, start, name.c_str());
+}
+
+void add_rename_hook() {
+    if (rename_hook_in || !names_watched.load(std::memory_order_relaxed) || !plan.ok("renames")) return;
+    const std::string &s = plan.strategy("renames");
+    std::string sym = s.substr(0, s.find(' '));
+    if (!add_kernel_hook(slid(plan.sym(sym)), rename_hooked)) {
+        fprintf(stderr, PLUGIN_NAME ": the rename hook (%s) could not be put in\n", sym.c_str());
+        return;
+    }
+    rename_hook_in = true;
+}
+
 // The kernel function program_start hooks, or "" for proc_start_linux.
 std::string exec_hook_symbol() {
     if (!plan.ok("program_start")) return "";
@@ -936,6 +977,7 @@ void install_hooks_if_wanted() {
     if (pair_state != Pair::Ok || (!listening && !cap.lifecycle)) return;
     add_task_switch_hook();
     if (cap.task_change || cap.lifecycle) add_exec_hook();
+    add_rename_hook();
 }
 
 void task_change_subscribers_changed(int n) {
@@ -1312,7 +1354,7 @@ std::string report_json() {
     j["pairing"] = p;
     {
         std::lock_guard<std::mutex> g(task_hooks_mu);
-        j["task_change_hooks"] = {{"task_switch", switch_hook_in}, {"exec", exec_hook_in}};
+        j["task_change_hooks"] = {{"task_switch", switch_hook_in}, {"exec", exec_hook_in}, {"rename", rename_hook_in}};
     }
     // The lifecycle capabilities run only when asked for (lifecycle=true).
     for (const char *c : {"lifecycle", "exit_codes", "reparent", "pid_reuse"})
@@ -1463,6 +1505,14 @@ void provider_watch(bool on) {
     if (on) install_hooks_if_wanted();
 }
 
+// While a name filter is registered: report renames (the renames capability's hook). Whether
+// this kernel's renames can be seen; if not, the engine reads names at every switch.
+bool provider_watch_names(bool on) {
+    names_watched.store(on, std::memory_order_relaxed);
+    if (on) install_hooks_if_wanted();
+    return plan.ok("renames");
+}
+
 int provider_can_follow(int *code, const char **why) {
     int st = follow_state.load(std::memory_order_acquire);
     if (code) {
@@ -1481,6 +1531,7 @@ const PandaProcProvider provider = {
     free_images_array<PandaProcImage>,
     provider_watch,
     provider_can_follow,
+    provider_watch_names,
 };
 }  // namespace osiisf
 

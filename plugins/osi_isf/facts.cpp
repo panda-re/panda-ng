@@ -598,25 +598,28 @@ std::string facts_json(CPUState *cpu, int32_t pid, uint64_t start, const std::st
  Kernel function arguments
 ****************************************************************** */
 
-uint64_t entry_arg0(CPUState *cpu) {
+uint64_t entry_arg(CPUState *cpu, int n) {
     CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
+    if (n < 0 || n > 2) return 0;
 #if defined(TARGET_X86_64)
-    return env->regs[R_EDI];
+    static const int r[] = {R_EDI, R_ESI, R_EDX};
+    return env->regs[r[n]];
 #elif defined(TARGET_I386)
-    return env->regs[R_EAX];   // the kernel is built with -mregparm=3
+    static const int r[] = {R_EAX, R_EDX, R_ECX};   // the kernel is built with -mregparm=3
+    return env->regs[r[n]];
 #elif defined(TARGET_AARCH64)
-    if (env->aarch64) return env->xregs[0];
-    return env->regs[0];
+    if (env->aarch64) return env->xregs[n];
+    return env->regs[n];
 #elif defined(TARGET_ARM)
-    return env->regs[0];
+    return env->regs[n];
 #elif defined(TARGET_MIPS)
-    return env->active_tc.gpr[4];
+    return env->active_tc.gpr[4 + n];
 #elif defined(TARGET_RISCV)
-    return env->gpr[10];
+    return env->gpr[10 + n];
 #elif defined(TARGET_PPC)
-    return env->gpr[3];
+    return env->gpr[3 + n];
 #elif defined(TARGET_LOONGARCH64)
-    return env->gpr[4];
+    return env->gpr[4 + n];
 #else
     (void)env;
     return 0;
