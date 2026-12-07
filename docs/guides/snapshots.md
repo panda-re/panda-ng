@@ -211,8 +211,12 @@ and its reason.
 A pid filter matches whichever process holds the pid; `pid=` with `start=` pins one process. The
 mask is decided at the provider's switch point, so kernel code on the way into a process still
 counts for the one switched out; user code is always attributed to its own process. There is no
-user-mode-only filter: kernel threads match by pid or name like processes. A rename (prctl) is
-seen when a name is read again: at an exec, or at coverage's next resolve of the process.
+user-mode-only filter: kernel threads match by pid or name like processes. A process's name is
+its thread group leader's comm (what `ps` shows); a thread naming itself does not change it. While
+a name filter is registered, a rename (prctl, a write to `/proc/<pid>/comm`, and the name an exec
+gives) is seen at once: osi_isf hooks the kernel's rename (`perf_event_comm`, else
+`__set_task_comm`) only then. On a kernel whose ISF lacks those, the name is read again at every
+task switch while a name filter is registered, so a rename is seen at that vCPU's next switch.
 
 Hooks take a process filter too: `panda.hook(addr, procname="md5sum")` (or `pid=`, or
 `proc_filter=fid` for a filter made as above) runs only in that process; in C, `struct hook`'s
