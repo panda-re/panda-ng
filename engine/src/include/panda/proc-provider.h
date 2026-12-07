@@ -35,7 +35,8 @@ typedef struct PandaProcProvider {
     /* The current process's key: its pid and start time (pids are reused, start times are not;
      * an exec keeps both). false when not known (yet). */
     bool (*current_key)(CPUState *cpu, int32_t *pid, uint64_t *start_time);
-    /* The current process's name (comm) into buf, NUL-terminated. false when not known. */
+    /* The current process's name into buf, NUL-terminated: its thread group leader's comm (what
+     * ps shows for the process; a thread's own name does not change it). false when not known. */
     bool (*current_name)(CPUState *cpu, char *buf, size_t len);
     /* The program files mapped in the current process, sorted by base; *count set. NULL when
      * none. Freed with free_images. */
@@ -52,6 +53,13 @@ typedef struct PandaProcProvider {
      * filter is added and after panda_proc_follow_changed. Optional: without it, the provider is
      * taken to follow tasks once it watches. */
     int (*can_follow)(int *code, const char **why);
+    /* Start (true) or stop (false) calling panda_proc_renamed when a process is renamed (its
+     * leader's comm written without an exec: prctl, a write to its comm file; and at an exec,
+     * when the kernel names the process after the new program). The engine asks while a name
+     * filter is registered, with watch on. Returns whether it reports renames; false (or no op)
+     * when it cannot: the engine then reads the current process's name again at every task
+     * switch while name filters are registered. Optional. */
+    bool (*watch_names)(bool on);
 } PandaProcProvider;
 
 /* can_follow's answers. PENDING: not decided yet (an OS introspection provider that has not
@@ -89,6 +97,11 @@ void panda_proc_task_switched(CPUState *cpu);
 /* From the provider, while watching: the current process started a new program (exec), loaded
  * and named, before its first user instruction. Its address space is the new program's. */
 void panda_proc_program_started(CPUState *cpu);
+
+/* From the provider, while watching names: the process (@pid, @start) was renamed to @name (NULL:
+ * read it again when that process next runs). On the thread of @cpu, the vCPU that renamed it;
+ * the process may run on another vCPU or none. */
+void panda_proc_renamed(CPUState *cpu, int32_t pid, uint64_t start, const char *name);
 
 #ifdef __cplusplus
 }
