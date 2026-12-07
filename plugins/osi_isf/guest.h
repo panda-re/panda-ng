@@ -82,7 +82,7 @@ bool paired(CPUState *cpu);
 // Paired and the capability chosen; logs once why it isn't available.
 bool want(CPUState *cpu, bool &c, const char *name);
 uint64_t slid(uint64_t a);
-void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, struct hook *));
+bool add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, struct hook *));
 
 // facts.cpp
 void facts_choose();

@@ -645,6 +645,19 @@ bool listening() {
 }
 bool switch_hook_in, exec_hook_in, exec_watch_loaded;
 
+// For the engine's process filters (the provider's can_follow): whether this kernel's tasks can be
+// followed, decided at pairing (PANDA_PROC_FOLLOW_*), and if not, what is missing. follow_why is
+// written once, before follow_state is set to NO.
+std::atomic<int> follow_state{PANDA_PROC_FOLLOW_PENDING};
+std::string follow_why;
+
+void follow_decide(int st, const std::string &why) {
+    if (follow_state.load(std::memory_order_acquire) == PANDA_PROC_FOLLOW_NO) return;
+    if (st == PANDA_PROC_FOLLOW_NO) follow_why = why;
+    follow_state.store(st, std::memory_order_release);
+    panda_proc_follow_changed();
+}
+
 bool banner_ok(CPUState *cpu, uint64_t addr, std::string *got) {
     static const char lv[] = "Linux version ";
     char head[sizeof(lv) - 1];
@@ -708,6 +721,7 @@ void pair_fail(const std::string &why) {
     pair_state = Pair::Mismatch;
     pair_detail = why;
     fprintf(stderr, PLUGIN_NAME ": the ISF is not this kernel's: %s; OSI answers nothing\n", why.c_str());
+    follow_decide(PANDA_PROC_FOLLOW_NO, "the ISF is not this kernel's: " + why);
 }
 
 // Pairs the ISF with the kernel: at the ISF's addresses, else at a KASLR slide found from the
@@ -805,10 +819,11 @@ void task_switched(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
     notify_task_change(cpu);
 }
 
-void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, struct hook *)) {
+// False when it could not be put in (no hooks plugin, no address).
+bool add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, struct hook *)) {
     void *hooks = panda_get_plugin_by_name("hooks");
     auto add_hook = hooks ? (int (*)(struct hook *))dlsym(hooks, "add_hook") : nullptr;
-    if (!add_hook || !addr) return;
+    if (!add_hook || !addr) return false;
     struct hook h = {};
     h.addr = addr;
     h.asid = 0;
@@ -822,7 +837,7 @@ void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, s
         // r12, hi; addi r2, r2, lo") has a local entry 8 bytes in, where calls from within the
         // kernel enter; hook it too. The kernel is at physical 0 (its linear map's offset).
         uint8_t b[8];
-        if (panda_physical_memory_read(addr & 0x0fffffffffffffffull, b, sizeof(b)) != 0) return;
+        if (panda_physical_memory_read(addr & 0x0fffffffffffffffull, b, sizeof(b)) != 0) return true;
         auto insn = [&](int i) {
             const uint8_t *p = b + 4 * i;
             return prof.big_endian ? (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]
@@ -833,11 +848,17 @@ void add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, s
             add_hook(&h);
         }
     }
+    return true;
 }
 
 void add_task_switch_hook() {
     if (switch_hook_in || !cap.task_change) return;
-    add_kernel_hook(sym_fts, task_switched);
+    if (!add_kernel_hook(sym_fts, task_switched)) {
+        follow_decide(PANDA_PROC_FOLLOW_NO, panda_get_plugin_by_name("hooks")
+                ? "the task-switch hook (finish_task_switch) could not be put in: no address"
+                : "the task-switch hook (finish_task_switch) could not be put in: the hooks plugin is not loaded");
+        return;
+    }
     switch_hook_in = true;
     current_cache_on = true;
 }
@@ -1043,6 +1064,17 @@ void choose() {
         }
     }
     facts_choose();
+    if (ok) {
+        // What the engine's process filters need; the first missing piece is the reason.
+        static const char *const need[][2] = {
+            {"current", "the current task"}, {"pid", "the task's pid and tgid"}, {"name", "the task's name (comm)"},
+            {"task_change", "the task-switch hook (finish_task_switch)"}};
+        const bool have[] = {cap.current, cap.pid, cap.name, cap.task_change};
+        std::string why;
+        for (size_t i = 0; i < sizeof(have) / sizeof(have[0]) && why.empty(); i++)
+            if (!have[i]) why = std::string(need[i][1]) + " is not available: " + plan.why(need[i][0]);
+        follow_decide(why.empty() ? PANDA_PROC_FOLLOW_YES : PANDA_PROC_FOLLOW_NO, why);
+    }
     install_hooks_if_wanted();
 }
 
@@ -1405,6 +1437,12 @@ void provider_watch(bool on) {
     if (on) install_hooks_if_wanted();
 }
 
+int provider_can_follow(const char **why) {
+    int st = follow_state.load(std::memory_order_acquire);
+    if (st == PANDA_PROC_FOLLOW_NO && why) *why = follow_why.c_str();
+    return st;
+}
+
 const PandaProcProvider provider = {
     "osi_isf",
     osi_isf_current_process_key,
@@ -1412,6 +1450,7 @@ const PandaProcProvider provider = {
     provider_images,
     free_images_array<PandaProcImage>,
     provider_watch,
+    provider_can_follow,
 };
 }  // namespace osiisf
 

@@ -59,6 +59,12 @@ kernel symbol (x86_64's per-CPU offsets aside). The check runs at address-space 
 calls until it is decided; a kernel the ISF doesn't describe gets no answers, with the reason
 in the log and the report. `nokaslr` is not needed.
 
+osi_isf is also the engine's process provider (per-process coverage, the process filters). It
+tells the engine whether it can follow tasks: undecided until the pairing is; then yes only with
+the `current`, `pid`, `name` and `task_change` capabilities and the `finish_task_switch` hook put
+in. Otherwise the engine refuses new process filters (`-EOPNOTSUPP`) and warns that registered
+ones match nothing, with the first missing piece as the reason (`panda_proc_filter_status`).
+
 Capabilities and strategies
 ---------------------------
 
