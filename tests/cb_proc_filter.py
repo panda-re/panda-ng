@@ -1,19 +1,20 @@
-"""Callbacks with a process filter (panda_callback_set_proc_filter): the dispatcher skips them on a
+"""Callbacks with a process filter (proc_filter=): the dispatcher skips them on a
 vCPU whose current process satisfies none of their filters.
 
 Run: panda-python tests/cb_proc_filter.py <dir>/busybox-<arch>.json [--smp N] [--runs R]
 
 On a busybox test machine with osi_isf (the kernel's ISF next to it): two process filters, by the
 names of two copies of fastcov (pfcbname, pfcbother), and two Python before_block_exec callbacks,
-each with one of them (panda.set_callback_proc_filter). The copies run in turn, while a shell loop
+each registered with one of them (proc_filter=). The copies run in turn, while a shell loop
 runs on the other vCPU. Checks:
 - each callback runs, and only on a vCPU whose filter mask (panda.proc_filter_mask) has its
   filter: never in the other copy, the shell loop, or the kernel threads;
 - the workload finishes within 300 s (a filtered block callback does not stall a guest with more
   vCPUs; a stalled guest fails the test instead of hanging it);
-- a callback type the dispatcher does not filter refuses a filter (ValueError), an unknown
-  callback name raises RuntimeError;
-- then: a filter removed while its callback is registered stops that callback; filters beyond
+- a callback type the dispatcher does not filter refuses a filter (ValueError), at registration
+  and on the handle; a deleted handle refuses one (RuntimeError);
+- then: a filter removed (ProcFilter.remove) while its callback is registered stops that callback
+  and is cleared from it; filters beyond
   the 64th are refused (-ENOSPC); unloading osi_isf (the provider) with filters and filtered
   callbacks registered does not crash, and the callbacks stop (no process satisfies a filter).
 --smp 1 for the machines that boot one CPU (mips).
@@ -49,23 +50,27 @@ NAMES = ("pfcbname", "pfcbother")
 FID = {n: panda.proc_filter_add(name=n) for n in NAMES}
 S = {n: {"calls": 0, "bad": 0, "cpus": set()} for n in NAMES}
 
-
-def counter(n):
-    bit = 1 << FID[n]
-
-    def blocks(cpu, tb):
+H = {}
+for n in NAMES:
+    @panda.cb_before_block_exec(name=n, proc_filter=FID[n])
+    def blocks(cpu, tb, n=n):
         s = S[n]
         s["calls"] += 1
         s["cpus"].add(cpu.cpu_index)
         M["last"] = panda.proc_filter_mask(cpu)
-        if not M["last"] & bit:
+        if not M["last"] & (1 << FID[n]):
             s["bad"] += 1
-    return blocks
+    H[n] = blocks
+checks.check("each handle holds its filter", all(H[n].proc_filter == (FID[n],) for n in NAMES),
+             {n: H[n].proc_filter for n in NAMES})
 
 
-for n in NAMES:
-    panda.cb_before_block_exec(name=n)(counter(n))
-    panda.set_callback_proc_filter(n, FID[n])
+def refusal(f, exc):
+    try:
+        f()
+        return "accepted"
+    except exc as e:
+        return str(e)
 
 
 @panda.cb_after_machine_init
@@ -73,18 +78,21 @@ def unfilterable(cpu):
     pass
 
 
-try:
-    panda.set_callback_proc_filter("unfilterable", FID["pfcbname"])
-    refused = "accepted"
-except ValueError as e:
-    refused = str(e)
-checks.check("an unsupported callback type refuses a filter", "not supported" in refused, refused)
-try:
-    panda.set_callback_proc_filter("no_such_callback", 0)
-    unknown = "accepted"
-except RuntimeError as e:
-    unknown = str(e)
-checks.check("an unknown callback name raises RuntimeError", "no_such_callback" in unknown, unknown)
+refused = refusal(lambda: panda.cb_after_machine_init(lambda cpu: None, name="unfilterable2",
+                                                      proc_filter=FID["pfcbname"]), ValueError)
+checks.check("an unsupported callback type refuses a filter at registration", "not supported" in refused, refused)
+refused = refusal(lambda: setattr(unfilterable, "proc_filter", FID["pfcbname"]), ValueError)
+checks.check("an unsupported callback type refuses a filter on its handle", "not supported" in refused, refused)
+
+
+@panda.cb_before_block_exec
+def gone(cpu, tb):
+    pass
+
+
+gone.delete()
+refused = refusal(lambda: setattr(gone, "proc_filter", FID["pfcbname"]), RuntimeError)
+checks.check("a deleted handle refuses a filter (RuntimeError)", "deleted" in refused, refused)
 
 
 @panda.hypercall(testlib.MAGIC)
@@ -112,8 +120,9 @@ def drive():
         T["run"] = time.monotonic() - t
         once = "/tmp/pfcbname; /tmp/pfcbother"
         # a filter removed while a callback uses it: that callback no longer runs
-        panda.proc_filter_remove(FID["pfcbother"])
+        FID["pfcbother"].remove()
         E["removed"] = {n: S[n]["calls"] for n in NAMES}
+        E["cleared"] = (H["pfcbother"].proc_filter, H["pfcbother"].enabled)
         agent.run(once, timeout=120)
         E["after_remove"] = {n: S[n]["calls"] for n in NAMES}
         # more than PANDA_PROC_FILTER_MAX (64) filters: the 64th registered one is the last
@@ -148,6 +157,8 @@ print("CBPF-EDGE", E, flush=True)
 checks.check("a removed filter's callback no longer runs (the other still does)",
              E.get("after_remove", {}).get("pfcbother") == E.get("removed", {}).get("pfcbother")
              and E["after_remove"]["pfcbname"] > E["removed"]["pfcbname"], E)
+checks.check("a removed filter is cleared from its callback, which is disabled",
+             E.get("cleared") == (None, False), E.get("cleared"))
 checks.check("more than 64 filters: -ENOSPC after the 64th", E.get("full", (0, ""))[0] == 64 - (len(NAMES) - 1)
              and "No space" in E["full"][1], E.get("full"))
 checks.check("the provider unloaded: no crash, the filtered callbacks stop",

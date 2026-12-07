@@ -84,7 +84,7 @@ def child(mode, image, work, runs, smp):
                 return [-1, "?"]
             return [int(p.pid), ffi.string(p.name).decode(errors="replace") if p.name != ffi.NULL else ""]
 
-        @panda.cb_before_block_exec(observe_only=True)
+        @panda.cb_before_block_exec(observe_only=True, proc_filter=fid["pfa"])
         def blocks(cpu, tb):
             if not on():
                 return
@@ -95,7 +95,6 @@ def child(mode, image, work, runs, smp):
             st["bl"].append((cpu.cpu_index, pc))
             if not panda.proc_filter_mask(cpu) >> fid["pfa"] & 1:
                 st["bad"] += 1
-        panda.set_callback_proc_filter("blocks", fid["pfa"])
 
         @panda.cb_proc_filter_changed(observe_only=True)
         def changed(cpu, old, new):
