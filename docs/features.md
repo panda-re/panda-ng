@@ -392,9 +392,9 @@ filter is one of them. Nothing runs per switch while no filter is registered.
 Hooks and the block, instruction and memory execution callbacks can carry filters: the
 dispatcher skips them on a vCPU in another process.
 
-**Limits.** Needs a process provider (osi_isf). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read.
+**Limits.** Needs a process provider (osi_isf) that can follow tasks (decided at pairing; refused with a reason after that). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read.
 
-**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `Callback.proc_filter`, `panda_proc_filter_add`, `panda_callback_set_proc_filter`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`
+**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `Panda.proc_filter_status`, `Callback.proc_filter`, `panda_proc_filter_add`, `panda_callback_set_proc_filter`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`, `panda_proc_filter_status`
 
 **Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
 
