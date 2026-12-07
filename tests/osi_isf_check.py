@@ -29,7 +29,7 @@ PANDA_TEST = dict(area="osi", tier="static", args=["{plugin_dir}"], timeout=900)
 
 CAPS = ["tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "current", "threads",
         "file_paths", "mappings", "mapping_files", "mount_paths", "heap_stack", "modules", "task_change",
-        "program_start", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline", "exe_path", "fs_paths", "creds",
+        "program_start", "renames", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline", "exe_path", "fs_paths", "creds",
         "cap_sets", "open_files", "sockets", "vma_details"]
 # The capabilities of the first round (the OSI interface), and those of process facts and lifecycle.
 OSI_CAPS = CAPS[:16]
@@ -203,6 +203,9 @@ def era_isf(ver, arch, banner=True):
             "__per_cpu_offset": 0xc0820000, "_stext": 0xc0008000, "_etext": 0xc0600000}
     if v >= (4, 17):
         syms["finalize_exec"] = 0xc0130000
+    if v >= (2, 6, 31):
+        syms["perf_event_comm"] = 0xc0140000
+    syms["__set_task_comm" if v >= (3, 18) else "set_task_comm"] = 0xc0150000
     if arch in ("x86_64", "i386"):
         if v >= (6, 2):
             syms["pcpu_hot"] = 0x2000
@@ -253,6 +256,7 @@ def expect(ver, arch):
     e["file_paths"] = "f_path.dentry" if v >= (2, 6, 20) else "f_dentry"
     e["exit_codes"] = "do_exit hook"
     e["program_start"] = "finalize_exec hook" if v >= (4, 17) else "set_binfmt hook"
+    e["renames"] = "perf_event_comm hook" if v >= (2, 6, 31) else "set_task_comm hook"
     e["exe_path"] = "mm->exe_file" if v >= (2, 6, 26) else None
     e["fs_paths"] = "fs_struct paths" if v >= (2, 6, 25) else "fs_struct dentries"
     e["creds"] = "task->cred" if v >= (2, 6, 29) else "task_struct ids"
@@ -339,13 +343,13 @@ def check_damage(tool, C):
     rep = tool.report(tool.write(damaged(lambda i: i["user_types"]["task_struct"]["fields"].pop("comm"))), "x86_64")
     st, why = cap_reason(rep, "name")
     C.check("comm removed: name unavailable, naming task_struct.comm",
-            st == "unavailable" and "comm" in why and others_ok(rep, ["name"]), (st, why))
+            st == "unavailable" and "comm" in why and others_ok(rep, ["name", "renames"]), (st, why))
 
     # The wrong width: an 8-byte pid.
     rep = tool.report(tool.write(damaged(lambda i: i["user_types"]["task_struct"]["fields"]["pid"].update(
         type=base("long long int")))), "x86_64")
     st, why = cap_reason(rep, "pid")
-    on_pid = ["pid", "threads", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline"]
+    on_pid = ["pid", "threads", "renames", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline"]
     C.check("an 8-byte pid: pid unavailable (width), and what needs it; the rest available",
             st == "unavailable" and "8 bytes" in why and others_ok(rep, on_pid)
             and all(rep["capabilities"][c]["status"] == "unavailable" for c in on_pid), (st, why))
@@ -498,6 +502,15 @@ def check_damage(tool, C):
     C.check("no finalize_exec or set_binfmt symbol: execs from proc_start_linux",
             rep["capabilities"]["program_start"].get("strategy") == "proc_start_linux"
             and others_ok(rep, []), cap_reason(rep, "program_start"))
+    rep = tool.report(tool.write(damaged(lambda i: i["symbols"].pop("perf_event_comm"))), "x86_64")
+    C.check("no perf_event_comm symbol: renames from a __set_task_comm hook",
+            rep["capabilities"]["renames"].get("strategy") == "__set_task_comm hook"
+            and others_ok(rep, []), cap_reason(rep, "renames"))
+    rep = tool.report(tool.write(damaged(lambda i: [i["symbols"].pop(s) for s in ("perf_event_comm",
+                                                                                  "__set_task_comm")])), "x86_64")
+    C.check("no rename symbol: renames unavailable (the engine reads names at task switches)",
+            rep["capabilities"]["renames"]["status"] == "unavailable" and others_ok(rep, ["renames"]),
+            cap_reason(rep, "renames"))
     rep = tool.report(tool.write(damaged(lambda i: i["user_types"]["file"]["fields"].pop("f_path"))), "x86_64")
     gone = [c for c in CAPS if rep["capabilities"][c]["status"] == "unavailable"]
     C.check("no file.f_path: file paths, and everything that names files, unavailable",
@@ -520,7 +533,7 @@ def check_damage(tool, C):
             cap_reason(rep, "name"))
     # No strategy for an arch: a clear reason.
     rep = tool.report(tool.write(good), "ppc")
-    needs_current = ["current", "task_change", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline"]
+    needs_current = ["current", "task_change", "renames", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline"]
     C.check("ppc: current unavailable (no strategy for ppc), so what needs it; the rest available",
             cap_reason(rep, "current") == ("unavailable", "no strategy for ppc")
             and all(rep["capabilities"][c]["status"] == "unavailable" for c in needs_current)
