@@ -70,6 +70,7 @@ static PfVcpu pf_vcpu[PANDA_COV_MAX_CPUS];
 static int pf_watchers;
 static bool pf_reset_asked;
 static const char *pf_told;     /* the provider's reason for NO last warned about */
+static bool pf_cannot;          /* the provider said NO: every mask is 0 (a stale one never updates) */
 
 static void pf_reset(void *opaque);
 
@@ -125,6 +126,7 @@ void panda_proc_provider_unregister(const PandaProcProvider *p)
     }
     qatomic_set(&panda_proc_prov, NULL);
     qatomic_set(&pf_told, NULL);
+    qatomic_set(&pf_cannot, false);
     if (pf_cache) {
         g_hash_table_remove_all(pf_cache);
     }
@@ -162,10 +164,17 @@ void panda_proc_follow_changed(void)
     const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
     uint64_t used = qatomic_read(&pf_used);
     const char *why;
+    bool no;
 
     /* no lock: the provider may call this from its watch, under pf_lock */
-    if (!p || !used || pf_follow(p, &why) != PANDA_PROC_FOLLOW_NO ||
-        qatomic_xchg(&pf_told, why) == why) {
+    if (!p) {
+        return;
+    }
+    no = pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO;
+    if (qatomic_xchg(&pf_cannot, no) != no && used) {
+        pf_refresh_all();
+    }
+    if (!no || !used || qatomic_xchg(&pf_told, why) == why) {
         return;
     }
     warn_report("process filters: %s cannot follow tasks: %s; the %d registered filters match "
@@ -318,6 +327,9 @@ static void pf_set(CPUState *cpu, uint64_t mask)
     PfVcpu *v = pf_v(cpu);
     uint64_t old = v->mask;
 
+    if (qatomic_read(&pf_cannot)) {
+        mask = 0;
+    }
     if (old != mask) {
         qatomic_set(&v->mask, mask);
         panda_block_gates_cpu(cpu);
@@ -372,7 +384,7 @@ uint64_t panda_proc_filter_note(CPUState *cpu, int32_t pid, uint64_t start, cons
 {
     uint64_t mask = 0;
 
-    if (qatomic_read(&pf_used)) {
+    if (qatomic_read(&pf_used) && !qatomic_read(&pf_cannot)) {
         mask = pf_lookup(cpu, panda_proc_prov, pid, start, false, name);
     }
     if (cpu == current_cpu) {
