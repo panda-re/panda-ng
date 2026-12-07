@@ -20,7 +20,7 @@ Every build ships these, for every target (`plugins/config.panda`):
 | [hypercaller](https://github.com/panda-re/panda-ng/blob/main/plugins/hypercaller/README.md) | dispatches guest hypercalls by magic number (`@panda.hypercall`) |
 | [hypersyscalls](https://github.com/panda-re/panda-ng/blob/main/plugins/hypersyscalls/README.md) | system calls reported by an instrumented guest kernel through hypercalls |
 | [linux_task](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md) | where a Linux kernel keeps the running task (the engine's task locator), for syscalls2 and osi_linux; loaded by them |
-| [hw_proc_id](https://github.com/panda-re/panda-ng/blob/main/plugins/hw_proc_id/README.md) | one process identifier on every architecture |
+| [hw_proc_id](https://github.com/panda-re/panda-ng/blob/main/plugins/hw_proc_id/README.md) | one process identifier on every architecture (unused in the tree; on mips a callback on every block, see its README) |
 | cskeleton, cppskeleton, rust_skeleton | starting points for a C, C++ or Rust plugin |
 
 The mkimage images carry the files osi_linux and osi_isf need, and a `Panda` made from one
