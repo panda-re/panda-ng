@@ -183,15 +183,16 @@ and root, credentials, open files with sockets and pipes, mappings with permissi
 
 Callbacks on every system call entry and return, with decoded arguments (syscalls2), and on new
 processes (proc_start_linux). On Linux guests the engine recognizes the calls from syscalls2's
-ABI declarations and pairs each return with its call by task (panda/syscall-pair.h).
+ABI declarations and pairs each return with its call by task (panda/syscall-pair.h), whose key
+comes from the task locator linux_task registers (panda/task-locator.h).
 
 **Limits.** The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64), MIPS SYSCALL and PowerPC sc and scv. Windows and FreeBSD guests track returns with the hooks plugin; riscv32 and loongarch64 have no syscalls2 profile. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU).
 
-**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `panda_syscall_abi_declare`, `panda_task_key_declare`
+**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`
 
-**Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
+**Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
-**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pair_tcg.py`
+**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 
