@@ -20,14 +20,18 @@ a shell, while a shell loop runs on the other vCPU. Checks:
 - the pid filter follows the pid into the next process, the exact-process filter does not;
 - adding a filter without a process provider fails (RuntimeError, -ENODEV);
 - proc_filter_status is 1 (the provider follows tasks) once the guest has run;
+- a filter added before the machine exists (before panda.run()) registers and matches its program;
 - then osi_isf (the provider) unloads with the filters registered: every mask becomes 0, through
-  proc_filter_changed, proc_filter_status is -ENODEV, and proc_filter_add is refused.
+  proc_filter_changed, proc_filter_status is -ENODEV, and proc_filter_add is refused; loaded again,
+  status is 1 and the filters match again.
 --smp 1 for the machines that boot one CPU (mips).
 
 --broken mismatch|nocurrent|noswitch: osi_isf gets a damaged ISF instead (linux_banner from
 another build; no current-task symbol; no finish_task_switch). A filter added before the ISF is
 paired is accepted (status 0, pending); once the guest has run, proc_filter_status is -EOPNOTSUPP
-with a reason naming the missing piece, that filter never matched, and adding one fails.
+with a reason naming the missing piece, that filter never matched, and adding one fails. osi_isf
+then unloads (status -ENODEV) and loads again with the kernel's own ISF: status is pending, then 1,
+and that filter matches.
 """
 import argparse
 import base64
@@ -93,6 +97,7 @@ osi = panda.plugins["osi"]
 
 if opt.broken:
     EOPNOTSUPP = 95
+    ENODEV = 19
     WHY = {"mismatch": "not this kernel's", "nocurrent": "current task", "noswitch": "finish_task_switch"}
     B = {"events": 0}
 
@@ -115,6 +120,18 @@ if opt.broken:
             B["late"] = panda.proc_filter_add(name="sh")
         except RuntimeError as e:
             B["late"] = str(e)
+        # osi_isf unloads and loads again with the kernel's own ISF: the decision starts afresh
+        # and the filter accepted while pending now follows
+        n = B["pre"] = B["events"]
+        panda.unload_plugin("osi_isf")
+        agent.run("true")       # the unload is done in the main loop
+        B["gone"] = panda.proc_filter_status()
+        panda.load_plugin("osi_isf", {"isf": isf})
+        B["reload"] = panda.proc_filter_status()
+        for _ in range(3):
+            agent.run("sh -c true; busybox true")
+        B["back"] = panda.proc_filter_status()
+        B["back_events"] = B["events"] - n
         panda.end_analysis()
 
     panda.run()
@@ -123,15 +140,20 @@ if opt.broken:
                  B["before"][0] == 0 and isinstance(B["fid"], int), (B["before"], B["fid"]))
     checks.check("after the guest ran: status -EOPNOTSUPP naming what is missing",
                  B["after"][0] == -EOPNOTSUPP and WHY[opt.broken] in (B["after"][1] or ""), B["after"])
-    checks.check("the accepted filter never matched", B["events"] == 0, B["events"])
+    # counted before the unload: events keeps counting until the run ends
+    checks.check("the accepted filter never matched", B["pre"] == 0, B["pre"])
     checks.check("a filter added after that is refused",
                  isinstance(B["late"], str) and "not supported" in B["late"] and WHY[opt.broken] in B["late"],
                  B["late"])
+    checks.check("osi_isf unloaded: status -ENODEV", B["gone"][0] == -ENODEV, B["gone"])
+    checks.check("osi_isf loaded again with the kernel's ISF: pending, then 1, and the filter follows",
+                 B["reload"][0] == 0 and B["back"] == (1, None) and B["back_events"] > 0,
+                 (B["reload"], B["back"], B["back_events"]))
     sys.exit(checks.report())
 
 LONG = "pflongname_abcdefghij"      # comm: pflongname_abcd
 NAMES = {"pfexact": "/tmp/pfexact", "pfpre_a": "/tmp/pfpre_a", "pfpre_b": "/tmp/pfpre_b",
-         "pfother": "/tmp/pfother", LONG[:15]: "/tmp/" + LONG, "pfvictim": "/tmp/pfvictim"}
+         "pfother": "/tmp/pfother", LONG[:15]: "/tmp/" + LONG, "pfvictim": "/tmp/pfvictim", "pfearly": "/tmp/pfearly"}
 F = {}          # filter id -> (kind, value)
 ADDING = {}     # filters being added, or added but not seen by every vCPU yet: id -> (kind, value)
 GRACE = {}      # id -> the vCPUs whose next switch may not see it yet
@@ -164,6 +186,7 @@ def add(kind, v, **kw):
     assert got == fid, (got, fid)
     F[fid] = (kind, v)
     GRACE[fid] = set(range(opt.smp))
+    return fid
 
 
 def exact(i, key, mask):
@@ -184,6 +207,16 @@ def seen(i):
         if not g:
             GRACE.pop(k, None)
             ADDING.pop(k, None)
+
+
+# A filter added before the machine exists (before panda.run(), so before panda_init: no main loop
+# yet). It registers, and matches its program once the guest runs.
+E = {"before_init": not getattr(panda, "_initialized_panda", False)}
+try:
+    E["id"] = panda.proc_filter_add(name="pfearly")
+    F[E["id"]] = ("name", ["pfearly"])
+except RuntimeError as e:
+    E["id"] = str(e)
 
 
 def truth(cpu):
@@ -207,6 +240,8 @@ def changed(cpu, old, new):
             (key is not None and "gone" not in U and not exact(i, key, new)):
         S["badev"].append((i, key, hex(old), hex(new), hex(S["last"].get(i, 0))))
     S["last"][i] = new
+    if "back" in U and new:
+        U["back"] += 1
 
 
 def check(cpu, where):
@@ -230,6 +265,8 @@ def check(cpu, where):
         want = mask
     seen(i)
     S["checks"][where] = S["checks"].get(where, 0) + 1
+    if where == "exec" and key[2] == "pfearly" and isinstance(E["id"], int):
+        E.setdefault("hit", []).append(bool(mask >> E["id"] & 1))
     if where == "exec" and key[2] in NAMES and key not in S["firsts"]:
         S["firsts"][key] = mask == want     # the program's start (its exec), before its first instruction
     pend = S["pending"].pop(key, None)
@@ -283,7 +320,7 @@ def drive():
     loop = "(while :; do /bin/true; done) & "
     for _ in range(opt.runs):
         agent.run(loop + "/tmp/pfexact; /tmp/pfpre_a; /tmp/pfpre_b; /tmp/pfother; /tmp/" + LONG +
-                  "; sh -c 'exec /tmp/pfexact'; sh -c 'exec /tmp/pfpre_b'; sh -c 'exec /tmp/pfother'; kill $!")
+                  "; /tmp/pfearly; sh -c 'exec /tmp/pfexact'; sh -c 'exec /tmp/pfpre_b'; sh -c 'exec /tmp/pfother'; kill $!")
     # pids recycle at 300 once pid_max is low (RESERVED_PIDS + 4): the 320 forks wrap the counter
     # into the four pids 300-303, then pids go round them, so the first victim's pid comes back
     # within the eight victims. One recyclable pid alone is too few: a kernel worker created at
@@ -315,6 +352,14 @@ def drive():
         U["add"] = "added"
     except RuntimeError as e:
         U["add"] = str(e)
+    U["status"] = panda.proc_filter_status()
+    # loaded again: the filters follow once it has paired
+    U["gone"] = True
+    panda.load_plugin("osi_isf", {"isf": isf})
+    U["back"] = 0
+    agent.run("/tmp/pfexact")
+    U["back_status"] = panda.proc_filter_status()
+    U.pop("gone")
     panda.end_analysis()
 
 
@@ -336,7 +381,7 @@ checks.check("every switch and program start (and fastcov's user-mode hypercalls
 checks.check("proc_filter_match agrees with the mask", S["matchbad"] == 0, S["matchbad"])
 checks.check("proc_filter_changed: only changes, chained per vCPU", S["events"] > 0 and not S["badev"],
              (S["events"], S["badev"][:5]))
-want = {"pfexact", "pfpre_a", "pfpre_b", "pfother", LONG[:15], "pfvictim"}
+want = {"pfexact", "pfpre_a", "pfpre_b", "pfother", LONG[:15], "pfvictim", "pfearly"}
 checks.check("every program ran and was checked", want <= set(by), sorted(by))
 checks.check("every program start (incl. exec from a shell): mask exact before its first instruction",
              all(firsts) and len(firsts) >= 6, by)
@@ -346,4 +391,9 @@ print("PROCFILTER-UNLOAD", U, flush=True)
 checks.check("provider unloaded: every vCPU's last proc_filter_changed is to 0; proc_filter_add refused",
              U.get("events", 0) > 0 and not any(U["last"].values())
              and "No such device" in U["add"], U)
+checks.check("provider unloaded: proc_filter_status -ENODEV", U["status"][0] == -19, U["status"])
+checks.check("osi_isf loaded again: status 1 and the filters match again",
+             U["back_status"] == (1, None) and U["back"] > 0, (U["back_status"], U["back"]))
+checks.check("a filter added before the machine exists: registered, matched its program",
+             E["before_init"] and isinstance(E["id"], int) and E.get("hit") and all(E["hit"]), E)
 sys.exit(checks.report())
