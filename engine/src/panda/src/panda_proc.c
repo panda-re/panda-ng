@@ -13,11 +13,19 @@
  * per process (and again after an exec, a rename seen or a change of filters), and a switch costs
  * a key read and a lookup. With no filter registered nothing runs per switch, and the provider
  * does not watch on the filters' behalf.
+ *
+ * A provider may not be able to follow tasks (an OS introspection plugin whose kernel description
+ * is not this kernel's, or lacks what locates the current task or reports switches): it says so
+ * through can_follow, asked when a filter is added and when the provider reports a change. While
+ * it has not decided (it pairs with the kernel once that runs), filters are accepted; once it says
+ * no, adding one fails with -EOPNOTSUPP, and if filters were registered, a warning names what is
+ * missing (panda_proc_filter_status gives the same to their holders).
  */
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/thread.h"
 #include "qemu/main-loop.h"
+#include "qemu/error-report.h"
 #include "hw/core/cpu.h"
 #include "system/reset.h"
 #include "system/system.h"
@@ -61,6 +69,7 @@ static GHashTable *pf_cache;    /* PfProc by key */
 static PfVcpu pf_vcpu[PANDA_COV_MAX_CPUS];
 static int pf_watchers;
 static bool pf_reset_asked;
+static const char *pf_told;     /* the provider's reason for NO last warned about */
 
 static void pf_reset(void *opaque);
 
@@ -115,6 +124,7 @@ void panda_proc_provider_unregister(const PandaProcProvider *p)
         p->watch(false);
     }
     qatomic_set(&panda_proc_prov, NULL);
+    qatomic_set(&pf_told, NULL);
     if (pf_cache) {
         g_hash_table_remove_all(pf_cache);
     }
@@ -135,6 +145,64 @@ void panda_proc_watch(bool on)
         }
     }
     qemu_mutex_unlock(&pf_lock);
+}
+
+/* The provider's can_follow (YES without one); on NO, *why is what is missing. */
+static int pf_follow(const PandaProcProvider *p, const char **why)
+{
+    const char *w = NULL;
+    int st = p->can_follow ? p->can_follow(&w) : PANDA_PROC_FOLLOW_YES;
+
+    *why = st == PANDA_PROC_FOLLOW_NO ? (w ? w : "no reason given") : NULL;
+    return st;
+}
+
+void panda_proc_follow_changed(void)
+{
+    const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
+    uint64_t used = qatomic_read(&pf_used);
+    const char *why;
+
+    /* no lock: the provider may call this from its watch, under pf_lock */
+    if (!p || !used || pf_follow(p, &why) != PANDA_PROC_FOLLOW_NO ||
+        qatomic_xchg(&pf_told, why) == why) {
+        return;
+    }
+    warn_report("process filters: %s cannot follow tasks: %s; the %d registered filters match "
+                "no process", p->name, why, ctpop64(used));
+}
+
+int panda_proc_filter_status(const char **why)
+{
+    const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
+    const char *w = NULL;
+    int rc;
+
+    if (!p || !p->watch || !p->current_key) {
+        w = "no process provider (an OS introspection plugin such as osi_isf)";
+        rc = -ENODEV;
+    } else {
+        switch (pf_follow(p, &w)) {
+        case PANDA_PROC_FOLLOW_NO:
+            rc = -EOPNOTSUPP;
+            break;
+        case PANDA_PROC_FOLLOW_PENDING:
+            rc = 0;
+            break;
+        default:
+            rc = 1;
+        }
+    }
+    if (why) {
+        *why = w;
+    }
+    return rc;
+}
+
+static int pf_refuse(const PandaProcProvider *p, const char *why)
+{
+    warn_report("process filter refused: %s cannot follow tasks: %s", p->name, why);
+    return -EOPNOTSUPP;
 }
 
 /* ---- the filters ---- */
@@ -317,6 +385,7 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
 {
     const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
     char **names = NULL;
+    const char *why;
     bool first;
     int id;
 
@@ -325,6 +394,9 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     }
     if (!s) {
         return -EINVAL;
+    }
+    if (pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO) {
+        return pf_refuse(p, why);
     }
     switch (s->kind) {
     case PANDA_PROC_FILTER_PID:
@@ -384,6 +456,11 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     qemu_mutex_unlock(&pf_lock);
     if (first) {
         panda_proc_watch(true);
+        /* watching puts in the provider's switch report, which may fail only now */
+        if (pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO) {
+            panda_proc_filter_remove(id);
+            return pf_refuse(p, why);
+        }
     }
     pf_refresh_all();
     return id;

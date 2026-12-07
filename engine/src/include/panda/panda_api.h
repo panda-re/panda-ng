@@ -296,6 +296,11 @@ void panda_cov_procs_stop(void);
  * the program start, which comes before the new program's first instruction. Kernel threads have
  * a key and a name, so they match like processes; there is no user-mode-only filter. A rename
  * (prctl) is seen at the next program start or when coverage reads the name again.
+ * The provider must be able to follow tasks (for osi_isf: its ISF paired with the running kernel,
+ * the current task, its pid and name, and the task-switch hook): until it has decided (it pairs
+ * once the kernel runs), filters are accepted; once it cannot, adding one fails and filters
+ * already registered match nothing, with a warning naming what is missing
+ * (panda_proc_filter_status).
  */
 typedef enum PandaProcFilterKind {
     PANDA_PROC_FILTER_PID = 1,      /* whichever process holds @pid (pids are reused) */
@@ -320,10 +325,20 @@ typedef struct PandaProcFilterSpec {
 /**
  * panda_proc_filter_add() - Register a filter. Any thread. Every vCPU's mask is evaluated again
  * before it runs its next block. Return: the filter's id (0-63); -ENODEV without a process
- * provider (or one that cannot report task switches), -ENOSPC when 64 are registered, -EINVAL
- * for a bad spec.
+ * provider (or one that cannot report task switches), -EOPNOTSUPP when the provider has decided
+ * that it cannot follow tasks (panda_proc_filter_status says why; a warning too), -ENOSPC when 64
+ * are registered, -EINVAL for a bad spec.
  */
 int panda_proc_filter_add(const PandaProcFilterSpec *spec);
+
+/**
+ * panda_proc_filter_status() - Whether the filters follow the guest's processes. Any thread.
+ * Return: 1 they do; 0 not decided yet (the provider has not paired with the running kernel;
+ * filters are kept and follow once it has); -ENODEV no process provider; -EOPNOTSUPP the
+ * provider cannot follow tasks, so filters match no process. @why, if not NULL, is set to what is
+ * missing (valid while the provider is loaded), or NULL when nothing is.
+ */
+int panda_proc_filter_status(const char **why);
 
 /**
  * panda_proc_filter_remove() - Unregister filter @id (its bit clears in every mask). 0, or -EINVAL.
