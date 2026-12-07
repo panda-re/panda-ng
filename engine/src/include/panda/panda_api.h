@@ -291,11 +291,12 @@ void panda_cov_procs_stop(void);
  * the vCPU's thread when its mask changes. With no filter registered, nothing runs per switch.
  * A process's mask is decided at its switch in, so kernel code on the way in (before the
  * provider's switch point) still counts for the process switched out; user code is always
- * attributed to its own process. A switch into a process in the middle of its exec (the kernel
- * has set the new name, the program start is not reported yet) keeps the old program's mask until
- * the program start, which comes before the new program's first instruction. Kernel threads have
- * a key and a name, so they match like processes; there is no user-mode-only filter. A rename
- * (prctl) is seen at the next program start or when coverage reads the name again.
+ * attributed to its own process. A process's name is its thread group leader's comm; a thread's
+ * own name does not change it. While a name filter is registered, a rename (prctl, a write to the
+ * comm file, and the name an exec gives) changes the mask of every vCPU running the process: at
+ * the rename where the provider reports renames (osi_isf: a hook on the kernel's rename), else at
+ * each vCPU's next task switch. Kernel threads have a key and a name, so they match like
+ * processes; there is no user-mode-only filter.
  * The provider must be able to follow tasks (for osi_isf: its ISF paired with the running kernel,
  * the current task, its pid and name, and the task-switch hook): until it has decided (it pairs
  * once the kernel runs), filters are accepted; once it cannot, adding one fails and filters
