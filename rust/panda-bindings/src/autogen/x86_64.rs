@@ -47617,6 +47617,11 @@ unsafe extern "C" {
     pub fn panda_proc_filter_add(spec: *const PandaProcFilterSpec) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    pub fn panda_proc_filter_status(
+        why: *mut *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn panda_proc_filter_remove(id: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
