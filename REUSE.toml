@@ -277,7 +277,8 @@ SPDX-License-Identifier = "GPL-2.0-only"
 
 # panda-ng plugins whose main file carries the PANDA "GNU GPL, version 2" header.
 [[annotations]]
-path = ["plugins/hypersyscalls/hypersyscalls.cpp", "plugins/osi_isf/osi_isf.cpp"]
+path = ["plugins/hypersyscalls/hypersyscalls.cpp", "plugins/linux_task/linux_task.cpp",
+        "plugins/osi_isf/osi_isf.cpp"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2025-2026 The PANDA authors"
 SPDX-License-Identifier = "GPL-2.0-only"

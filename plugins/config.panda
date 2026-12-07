@@ -4,6 +4,7 @@ hooks
 hw_proc_id
 hypercaller
 hypersyscalls
+linux_task
 osi
 osi_linux
 osi_isf

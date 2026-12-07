@@ -12,7 +12,8 @@ and `syscall-pair-fast.c` (the functions translated code calls), and the target 
 | Layer | Owns | Does not own |
 |---|---|---|
 | Engine | the trap and return-to-user sites per architecture; the ABI declaration format and its decoding; task keys (reading, caching, revalidation); the pending set and the pairing rules | names, types, tables, the location of any kernel data structure, process semantics |
-| Consumer (syscalls2) | the ABI declarations of the OS it knows (Linux: numbers, registers, the calls that never return, execve, fork-like calls); the task key's resolver; names, typed decoding and callbacks | pairing, pending state |
+| Task locator (linux_task) | where the OS keeps the running task: the task key's form, register and resolver (`panda/task-locator.h`) | pairing, ABIs |
+| Consumer (syscalls2) | the ABI declarations of the OS it knows (Linux: numbers, registers, the calls that never return, execve, fork-like calls); names, typed decoding and callbacks | pairing, pending state, the task key |
 
 The engine holds no operating-system recipe. What it knows about a kernel (which numbers never
 return, where a task's key is kept) comes from the declarations.
@@ -34,12 +35,11 @@ return, where a task's key is kept) comes from the declarations.
 
 ## API
 
-A consumer (one per run) registers, declares a task key, then its ABIs, and says which numbers
-it wants:
+A consumer (one per run) registers, then declares its ABIs, and says which numbers it wants.
+The task key comes from the task locator registered when the first ABI is declared (below):
 
 ```c
 panda_syscall_consumer(self, fn, ctx, data_size);  /* data_size bytes kept with each call */
-panda_task_key_declare(self, &key);                /* optional: else the call key */
 int abi = panda_syscall_abi_declare(self, &decl);  /* one per trap form */
 panda_syscall_want(abi, nr, PANDA_SYSCALL_WANT_ENTRY | PANDA_SYSCALL_WANT_RETURN);
 ```
@@ -158,7 +158,7 @@ register: a key is where the OS keeps a per-task value.
 | Form | Key | Linux |
 |---|---|---|
 | `REG` | a register's value at the boundary | aarch64: `SP_EL1`, the task's kernel stack, banked while it runs at EL0 (for AArch32 tasks too); arm: `SP_svc`, the same for an AArch32 kernel; riscv64: `sscratch`, which holds `current` while the task is in U-mode (0 in the kernel); ppc: `SPRG3`, `&current->thread` |
-| `WORD` | a word in guest RAM that the consumer's resolver locates for the current value of a base register | x86_64: the per-CPU word `entry_SYSCALL_64` loads RSP from, at an offset from `KERNEL_GS_BASE`; i386: the TSS's `sp1` (since 4.19; `sp0` before) at TR's base; ppc64: the PACA's `kstack`, at an offset from `SPRG1` that syscalls2 reads from the system call entry (`mr r10,r1; ld r1,PACAKSAVE(r13)`); MIPS: `kernelsp[cpu]`, base `EBase` (constant per CPU), whose address, index register (Context or XContext) and shift syscalls2 reads from the exception entry's `get_saved_sp` |
+| `WORD` | a word in guest RAM that the locator's resolver locates for the current value of a base register | x86_64: the per-CPU word `entry_SYSCALL_64` loads RSP from, at an offset from `KERNEL_GS_BASE`; i386: the TSS's `sp1` (since 4.19; `sp0` before) at TR's base; ppc64: the PACA's `kstack`, at an offset from `SPRG1` that linux_task reads from the system call entry (`mr r10,r1; ld r1,PACAKSAVE(r13)`); MIPS: `kernelsp[cpu]`, base `EBase` (constant per CPU), whose address, index register (Context or XContext) and shift linux_task reads from the exception entry's `get_saved_sp` (a uniprocessor kernel's single `kernelsp`, without an index, when the same exception entry then sets `$28` with `_THREAD_MASK` within 64 instructions) |
 | call key | (address-space root, user stack pointer): x86 CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID | the fallback |
 
 A word is 32 bits on the 32-bit targets with `WORD` keys (i386, mips, mipsel), else 64; it is
@@ -174,13 +174,51 @@ it flushes its TLB entries, which fork does, so a fork's return is lost.
   resolver cannot locate the word (early boot), the cached value stays unequal (every return
   goes to the C function), calls are kept under the call key, and the resolver runs again after
   4096 boundaries or a new base value. A call made while the word holds 0 is not kept.
-  syscalls2's Linux resolver
+  linux_task's x86_64 resolver
   decodes the gs-relative load into RSP in the entry code at `LSTAR`, and walks the kernel's page
   tables (under KPTI, the 4 KiB below the user ones).
 - **The call key** pairs a call with its return, but a task has several over its life, so it is
   not a task identity.
 - Keys are reused once a task exits: a key identifies a live task. `panda_task_key(cpu, &key)`
   gives the current task's key at the boundary and inside the callbacks.
+
+## Task locator
+
+Where a kernel keeps the running task is the OS's, so it is neither the engine's nor the
+consumer's: an OS plugin registers a task locator (`panda/task-locator.h`), one per run.
+`linux_task` is Linux's; it registers only when the OS given with `-os` is Linux (an unset OS
+is not), and syscalls2 loads it before it declares its ABIs.
+
+```c
+typedef struct PandaTaskLocator {
+    uint32_t size;
+    const char *name;
+    PandaTaskKeyDecl key;                                /* REG, or WORD and its resolver */
+    uint64_t (*current_task)(void *ctx, CPUState *cpu);  /* optional, any mode */
+    void *ctx;
+} PandaTaskLocator;
+panda_task_locator_register(&loc);      /* 0, or -1: one is registered, or a bad key */
+panda_task_current(cpu);                /* the running task's object, or 0 */
+```
+
+- **The key.** When the consumer declares its first ABI, the engine takes the registered
+  locator's key; a locator registered after that is not used by this consumer. A consumer can
+  pair on the call key regardless (`panda_task_key_declare` with form `CALL`; syscalls2's
+  `task_key=false`). Declaring a `REG` or `WORD` key there still works, in place of a locator,
+  but is deprecated. Unregistering the locator (its plugin's uninit, with the vCPUs stopped)
+  empties the pending set and pairing goes on with the call key.
+- **`current_task`** is the running task's kernel object in any mode, not only at the boundary;
+  what object it is belongs to the locator. linux_task has it on MIPS (the task's `thread_info`,
+  from `kernelsp[cpu]` masked with `_THREAD_MASK`; its first member is the `task_struct`), where
+  osi_linux and syscalls2 (`syscall_ctx_t.asid`) use it. Elsewhere it is 0 for now.
+- **Cost.** Registering stores a pointer. The ppc64 and MIPS keys scan the kernel's text at
+  their first use, once per run whatever asks (a scan that found nothing is repeated on the 1st,
+  2nd, 4th, ... later query); nothing runs per block.
+- **Not a process provider.** `panda/proc-provider.h` answers which process runs and what it
+  has mapped, through OS introspection with a kernel profile. The locator needs no profile and
+  serves features below introspection. An introspection plugin that has the running task from
+  its profile (osi_isf's current-task symbols) could use `panda_task_current` where its profile
+  lacks one.
 
 ## Pairing rules
 
@@ -308,7 +346,7 @@ defined; `entries` is the vCPUs' call ids, and the rare cases are always counted
 | aarch64 | AArch64 SVC; AArch32 SVC (EABI) | — |
 | arm | AArch32 SVC (EABI, ARM and Thumb) under an AArch32 kernel | OABI |
 | riscv64 | ECALL | — |
-| mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a uniprocessor kernel (it reads `kernelsp` without an index: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
+| mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a 64-bit kernel that addresses `kernelsp` outside the 32-bit compatibility segment (without `KBUILD_64BIT_SYM32`: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
 | ppc, ppc64 | sc (64-bit tasks; 32-bit tasks on ppc64), scv | 32-bit PowerPC SMP is untested (the e500 machine boots one CPU) |
 | riscv32, loongarch64 | — | syscalls2 has no profile for them |
 | Windows and FreeBSD guests | — | syscalls2 tracks their returns with the hooks plugin, keyed by (return address, ASID) |
