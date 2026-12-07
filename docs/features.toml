@@ -406,7 +406,7 @@ Hooks and the block, instruction and memory execution callbacks can carry filter
 dispatcher skips them on a vCPU in another process.
 """
 limits = "Needs a process provider (osi_isf). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read."
-api = ["py:Panda.proc_filter_add", "py:Panda.proc_filter_match", "py:Panda.set_callback_proc_filter",
+api = ["py:Panda.proc_filter_add", "py:Panda.proc_filter_match", "py:Callback.proc_filter",
        "c:panda_proc_filter_add", "c:panda_callback_set_proc_filter",
        "c:panda_proc_filter_match", "c:panda_proc_filter_mask", "c:panda_proc_filter_remove"]
 docs = ["docs/guides/snapshots.md#process-filters"]

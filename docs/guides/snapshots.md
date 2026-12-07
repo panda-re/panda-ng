@@ -193,11 +193,20 @@ filter before calling it, so on a vCPU in another process the callback is not en
 a Python callback, that vCPU never takes the GIL for it):
 
 ```python
-@panda.cb_before_block_exec
+@panda.cb_before_block_exec(proc_filter=fid)    # a list of ids for any of them
 def blocks(cpu, tb):
     ...
-panda.set_callback_proc_filter("blocks", fid)   # a list of ids for any of them; None for all
+blocks.proc_filter = [fid, other]                # change it later; None for every process
 ```
+
+`panda.cb_XYZ` (as a decorator, with or without arguments, or called as `panda.cb_XYZ(fn, ...)`)
+and `register_callback` return a `Callback` handle: calling it calls the function, and it has
+`proc_filter`, `enable()`, `disable()` and `delete()`. The name (`name=`, or the function's name)
+stays an alias for `enable_callback`, `disable_callback` and `delete_callback`; registering a name
+again replaces the callback, so give callbacks registered in a loop their own `name=`.
+`proc_filter_add` returns a `ProcFilter`, an `int` (its id) with `remove()`. Removing a filter
+from Python clears it from the callbacks that use it first, and a callback left with no filter is
+disabled.
 
 In C, `panda_callback_set_proc_filter(plugin, type, cb, mask)` (plugin.h; mask: bit id per
 filter, 0 for every process). Supported for `before_block_exec`, `after_block_exec`,
@@ -205,7 +214,8 @@ filter, 0 for every process). Supported for `before_block_exec`, `after_block_ex
 `virt_mem_*`/`phys_mem_*` callbacks (`panda_callback_proc_filter_supported`); other types refuse
 a mask. A callback without a filter costs one load from its own list node more than before. A
 filter removed later clears its bit in every vCPU's mask, so its callbacks stop running; a new
-filter may get the same id, so clear a removed filter's bit from callbacks and hooks first. If
+filter may get the same id, so clear a removed filter's bit from callbacks (pandare2 does this
+for Python callbacks) and hooks first. If
 the provider unloads, the filters stay registered but no process satisfies them: every mask
 becomes 0 and filtered callbacks and hooks stop running.
 

@@ -167,8 +167,9 @@ as a known gap).
 Every PANDA callback has a decorator, `@panda.cb_<name>`; the
 [callback reference](../reference/callbacks.md) lists them, with their arguments and whether
 each fires in this engine. The decorator of one that doesn't fire raises `NotImplementedError`
-(`pandare2.callbacks` has the lists). A decorator registers the function and returns it
-unchanged. Callbacks need TCG: under `accel="kvm"` only `main_loop_wait`, `after_machine_init`
+(`pandare2.callbacks` has the lists). A decorator registers the function and returns a
+`Callback` handle, which calls the function when called. `panda.cb_<name>(fn, name=..., ...)`
+registers `fn` the same way. Callbacks need TCG: under `accel="kvm"` only `main_loop_wait`, `after_machine_init`
 and `after_loadvm` fire, and the other decorators raise `NotImplementedError`.
 
 Use `start_block_exec(cpu, tb)` for block entry and `end_block_exec(cpu, tb)` for
@@ -212,7 +213,16 @@ instruments only the test program's code:
 ```
 
 `panda.enable_callback("it")` and `panda.disable_callback("it")` turn one on and off by name, from
-any thread, including from inside another callback. `delete_callback(name)` removes it.
+any thread, including from inside another callback. `delete_callback(name)` removes it. The
+handle does the same without the name: `it.enable()`, `it.disable()`, `it.delete()`, and
+`it.proc_filter` for a process filter (see [process filters](snapshots.md#process-filters)).
+Registering a name again replaces the earlier callback, so callbacks registered in a loop need
+their own `name=`:
+
+```python
+handles = [panda.cb_before_block_exec(count, name=f"count{n}", proc_filter=fid[n])
+           for n in range(len(fid))]
+```
 
 A decorator is a function, so callbacks can also be registered while the guest runs. Here
 (`tests/late.py`) a hypercall from the guest registers instruction and memory callbacks on code
