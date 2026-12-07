@@ -1196,7 +1196,9 @@ class Panda(TaintMixin):
         or pid and start (exactly that process, by the provider's start time; pids are reused).
         Per vCPU, proc_filter_match(cpu, id) then says whether the current process satisfies it,
         and the proc_filter_changed callback runs when that changes. Needs a process provider
-        (load osi_isf first): raises RuntimeError without one.
+        (load osi_isf first) that can follow tasks: raises RuntimeError without one, or once it
+        has found it cannot (proc_filter_status says why). Before it has paired with the running
+        kernel, the filter is accepted; check proc_filter_status once the guest runs.
         '''
         spec, keep = self._proc_filter_spec("proc_filter_add", pid, name, prefix, start)
         rc = self.libpanda.panda_proc_filter_add(spec)
@@ -1204,7 +1206,8 @@ class Panda(TaintMixin):
             import errno
             import os
             raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
-                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else ""))
+                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else
+                                  f" ({self.proc_filter_status()[1]})" if -rc == errno.EOPNOTSUPP else ""))
         return ProcFilter(rc, self)
 
     def _proc_filter_spec(self, what, pid, name, prefix, start):
@@ -1228,6 +1231,17 @@ class Panda(TaintMixin):
             spec.kind = (self.libpanda.PANDA_PROC_FILTER_NAME if name is not None
                          else self.libpanda.PANDA_PROC_FILTER_PREFIX)
         return spec, keep
+
+    def proc_filter_status(self):
+        '''
+        Whether the process filters follow the guest's processes (C: panda_proc_filter_status), as
+        (status, why): 1 they do; 0 not decided yet (the provider pairs with the kernel once it
+        runs); -ENODEV no process provider; -EOPNOTSUPP the provider cannot follow tasks, and
+        filters match no process. why names what is missing, or is None.
+        '''
+        why = self.ffi.new("const char **")
+        rc = self.libpanda.panda_proc_filter_status(why)
+        return rc, (self.ffi.string(why[0]).decode() if why[0] != self.ffi.NULL else None)
 
     def proc_filter_remove(self, fid):
         '''
