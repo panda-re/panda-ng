@@ -178,6 +178,12 @@ provider reports a task switch or a program start, so an exec into a matching na
 the program's first instruction, and again after a snapshot load or a reset. Each process's result
 is cached by its key, so a name is compared once per process, not at every switch. With no filter
 registered nothing runs per switch. Without a provider, `proc_filter_add` fails (-ENODEV in C).
+The provider must also be able to follow tasks; osi_isf decides when it pairs its ISF with the
+running kernel, so a filter added before that is accepted. Once it cannot (an ISF that isn't this
+kernel's, no current task, no `finish_task_switch` hook), adding a filter fails (-EOPNOTSUPP) and a
+warning says what is missing and that the registered filters match nothing.
+`panda.proc_filter_status()` gives (1, None) when filters follow, 0 while undecided, or the error
+and its reason.
 A pid filter matches whichever process holds the pid; `pid=` with `start=` pins one process. The
 mask is decided at the provider's switch point, so kernel code on the way into a process still
 counts for the one switched out; user code is always attributed to its own process. There is no
