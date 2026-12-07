@@ -90,8 +90,9 @@ std::vector<uint64_t> threads_of(CPUState *cpu, uint64_t leader);
 uint64_t find_task(CPUState *cpu, int32_t tid);
 std::string exe_of(CPUState *cpu, uint64_t ts);   // the executable's path, else ""
 std::string facts_json(CPUState *cpu, int32_t pid, uint64_t start, const std::string &which);
-// The first argument of the kernel function the CPU is at the entry of.
-uint64_t entry_arg0(CPUState *cpu);
+// Argument n (0-2) of the kernel function the CPU is at the entry of.
+uint64_t entry_arg(CPUState *cpu, int n);
+inline uint64_t entry_arg0(CPUState *cpu) { return entry_arg(cpu, 0); }
 
 // lifecycle.cpp
 extern bool lifecycle_requested;

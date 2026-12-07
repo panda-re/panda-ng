@@ -295,6 +295,15 @@ std::vector<Strategy> make_strategies() {
                  "the new program and its interpreter are mapped; the vDSO and the stack's auxiliary vector are not yet"});
     s.push_back({"program_start", "proc_start_linux", ANY, ANY, {}, {}, {},
                  "the new program's first user-mode block (a block callback from execve's entry until then)"});
+    // Where a rename is seen (prctl, a comm file, kernel threads, and the name an exec gives):
+    // perf_event_comm, called once the new name is written; else the function that writes it
+    // (__set_task_comm, set_task_comm before 3.18), its new name the second argument.
+    s.push_back({"renames", "perf_event_comm hook", ANY, ANY, {}, {"current", "pid", "name", "thread_group"},
+                 {Sym("perf_event_comm")}, "a hook on perf_event_comm, after the new name is written"});
+    s.push_back({"renames", "__set_task_comm hook", V(3, 18), ANY, {}, {"current", "pid", "name", "thread_group"},
+                 {Sym("__set_task_comm")}, "a hook on __set_task_comm, the new name its second argument"});
+    s.push_back({"renames", "set_task_comm hook", ANY, V(3, 18), {}, {"current", "pid", "name", "thread_group"},
+                 {Sym("set_task_comm")}, "a hook on set_task_comm, the new name its second argument"});
 
     // Lifecycle events from system calls (syscalls2 on the engine's pairing; lifecycle=true): the
     // creator and its clone flags at fork/vfork/clone/clone3's entry, the child at its return (or
@@ -422,7 +431,7 @@ const std::vector<std::string> &capability_names() {
     static const std::vector<std::string> c = {
         "tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "current", "threads",
         "file_paths", "mappings", "mapping_files", "mount_paths", "heap_stack", "modules", "task_change",
-        "program_start", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline", "exe_path", "fs_paths", "creds",
+        "program_start", "renames", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline", "exe_path", "fs_paths", "creds",
         "cap_sets", "open_files", "sockets", "vma_details"};
     return c;
 }
