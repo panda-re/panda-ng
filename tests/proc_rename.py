@@ -1,7 +1,7 @@
 """Process filters and renames without an exec: a name filter follows the process's name (its
 thread group leader's comm) when the process renames itself.
 
-Run: panda-python tests/proc_rename.py <dir>/busybox-<arch>.json [--smp N] [--fallback]
+Run: panda-python tests/proc_rename.py <dir>/busybox-<arch>.json [--smp N] [--fallback | --no-perf-comm]
 
 On a busybox test machine with osi_isf (the kernel's ISF next to it), tests/programs/rename.c runs
 as /tmp/pfrn_comm (writes pfrn_cnew to /proc/self/comm), /tmp/pfrn_prctl (prctl(PR_SET_NAME,
@@ -21,6 +21,9 @@ name, and the prefix pfrn_. Checks:
 --fallback: the ISF without perf_event_comm, __set_task_comm and set_task_comm: no rename hook
 (the renames capability unavailable), the engine reads the name again at every switch, and the
 masks at switches are exact all the same.
+--no-perf-comm: the ISF without perf_event_comm, so osi_isf hooks __set_task_comm (set_task_comm
+before 3.18), where the new name is the argument, not yet in the task: the mask at the rename is
+the new name's all the same.
 --smp 1 for the machines that boot one CPU (mips).
 """
 import argparse
@@ -42,6 +45,7 @@ ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=2)
 ap.add_argument("--runs", type=int, default=2)
 ap.add_argument("--fallback", action="store_true")
+ap.add_argument("--no-perf-comm", action="store_true")
 opt = ap.parse_args()
 
 m = Machine(opt.image, smp=opt.smp)
@@ -52,8 +56,8 @@ with (lzma.open if isf.endswith(".xz") else open)(isf, "rt") as f:
     D = json.load(f)
 COMM = D["user_types"]["task_struct"]["fields"]["comm"]["offset"]
 RENAME_SYMS = ("perf_event_comm", "__set_task_comm", "set_task_comm")
-if opt.fallback:
-    for k in RENAME_SYMS:
+if opt.fallback or opt.no_perf_comm:
+    for k in (RENAME_SYMS if opt.fallback else RENAME_SYMS[:1]):
         D["symbols"].pop(k, None)
     isf = os.path.join(tempfile.mkdtemp(prefix="proc_rename-"), "norename.json")
     with open(isf, "w") as f:
@@ -78,6 +82,8 @@ def hook_in():
 
 
 PROGS = {"pfrn_comm": ("c", "pfrn_cnew"), "pfrn_prctl": ("p", "pfrn_pnew"), "pfrn_thr": ("t", "pfrn_tnew")}
+# at a pre-write hook the task still has the old name: the rename's target is the new one
+RENAMED = {"pfrn_comm": "pfrn_cnew", "pfrn_prctl": "pfrn_pnew"} if opt.no_perf_comm else {}
 F = {}          # filter id -> (kind, names or pid)
 S = {"checks": 0, "bad": [], "events": 0, "badev": [], "last": {}, "seen": set(), "at_rename": [],
      "thread_named": 0, "matchbad": 0, "lag": 0, "owed": {}, "ver": {}}
@@ -160,7 +166,7 @@ def changed(cpu, old, new):
         last = S["last"].get(i, 0)
         key = truth(cpu)
         at_rename = "rename_pcs" in S and panda.arch.get_pc(cpu) in S["rename_pcs"]
-        name = key[2] if key else None
+        name = (RENAMED.get(key[2], key[2]) if at_rename else key[2]) if key else None
         lag = False
         if "off" in S:      # the filters are going: the masks follow, unchecked here
             S["owed"].pop(i, None)
@@ -243,7 +249,7 @@ def drive():
 
 
 panda.run()
-print("PROCRENAME", prog, f"smp={opt.smp} fallback={opt.fallback} checks={S['checks']} bad={len(S['bad'])} "
+print("PROCRENAME", prog, f"smp={opt.smp} fallback={opt.fallback} no_perf_comm={opt.no_perf_comm} checks={S['checks']} bad={len(S['bad'])} "
       f"events={S['events']} badev={len(S['badev'])} lag={S['lag']} owed={len(S['owed'])} seen={sorted(S['seen'])} thread_named={S['thread_named']} "
       f"at_rename={S['at_rename'][:8]} hooks none/pid/named/after={S['hook_none']}/{S['hook_pid']}/"
       f"{S['hook_named']}/{S['hook_after']} cap={S['renames_cap']} kallsyms={sorted(S['kallsyms'])}", flush=True)
@@ -256,6 +262,9 @@ if opt.fallback:
 else:
     checks.check("with a name filter: the rename hook is in", S["hook_named"] is True and S["renames_cap"],
                  (S["hook_named"], S["renames_cap"]))
+    if opt.no_perf_comm:
+        checks.check("no perf_event_comm: the hook is on (__)set_task_comm",
+                     "set_task_comm" in (S["renames_cap"] or ""), S["renames_cap"])
     checks.check("the last name filter removed: the hook took itself out at the next rename",
                  S["hook_after"] is False, S["hook_after"])
     ats = [a for a in S["at_rename"] if a[0] in ("pfrn_cnew", "pfrn_pnew")]
