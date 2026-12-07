@@ -658,6 +658,19 @@ void follow_decide(int st, const std::string &why) {
     panda_proc_follow_changed();
 }
 
+// dlclose leaves this library mapped (its C++ unique symbols pin it), so a load after an unload
+// finds the previous load's state: start the pairing, and with it the follow decision, afresh.
+void pair_reset() {
+    pair_state = Pair::Pending;
+    slide = 0;
+    pair_tries = kernel_searches = 0;
+    banner_seen = false;
+    pair_method.clear();
+    pair_detail.clear();
+    follow_why.clear();
+    follow_state.store(PANDA_PROC_FOLLOW_PENDING, std::memory_order_release);
+}
+
 bool banner_ok(CPUState *cpu, uint64_t addr, std::string *got) {
     static const char lv[] = "Linux version ";
     char head[sizeof(lv) - 1];
@@ -1503,6 +1516,7 @@ bool init_plugin(void *self) {
             fclose(f);
         }
     }
+    pair_reset();
     choose();  // nothing is available until the ISF is paired with the kernel
     panda_proc_provider_register(&osiisf::provider);
 
