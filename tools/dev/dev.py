@@ -55,7 +55,7 @@ CONFIGURE = ["--enable-plugins", "--enable-panda", "--disable-docs", "--disable-
              "--disable-spice", "--disable-vnc", "--disable-containers"]
 # The engine's additive API headers the flake installs into include/panda (mkEngine).
 PANDA_HEADERS = ("analysis-effect.h", "guest-write.h", "events.h", "syscall-pair.h",
-                 "address-hook.h", "proc-provider.h")
+                 "address-hook.h", "proc-provider.h", "task-locator.h")
 # QEMU's firmware bundle in the build tree (configure's default prefix, /usr/local).
 FIRMWARE = BUILD / "qemu-bundle/usr/local/share/qemu"
 

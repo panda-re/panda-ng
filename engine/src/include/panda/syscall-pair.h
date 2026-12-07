@@ -48,6 +48,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "panda/task-locator.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -212,62 +214,28 @@ void panda_syscall_route(int abi, int64_t nr, PandaSyscallFn enter, PandaSyscall
 #define PANDA_SYSCALL_HAS_ROUTE 1
 
 
-/* --- Task keys --------------------------------------------------------------------------- */
+/* --- Task keys ---------------------------------------------------------------------------- */
 
 /*
- * A task key is a value that is the same for every system call one task makes and differs
- * between tasks alive at the same time, read at the user/kernel boundary. No architecture has
- * a "current task" register; a key is where the OS keeps a per-task value:
- *   REG   the value of a register at the boundary (Linux: AArch64 SP_EL1 and AArch32 SP_svc,
- *         the task's kernel stack, banked while it runs in user mode; RISC-V sscratch, the task
- *         in user mode; 32-bit PowerPC SPRG3, &current->thread)
- *   WORD  a word in guest RAM that the consumer's resolver locates for the current value of a
- *         base register (Linux: x86_64's per-CPU top-of-stack word, at an offset from
- *         KERNEL_GS_BASE; i386's TSS.sp1 at TR's base; ppc64's PACA kstack, at an offset from
- *         SPRG1; MIPS's kernelsp[cpu], for the CPU whose EBase it is). The engine maps the word
- *         once per vCPU and base value, and reads it through that mapping; a different base
- *         value, a reset or a snapshot load makes it resolve again. A word is 32 bits on the
- *         32-bit targets that have WORD keys (i386, mips, mipsel), else 64.
- * Without a declaration, or while the resolver cannot locate the word (0), pairing uses the
- * call key: the address-space root (x86 CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC
- * PID) with the user stack pointer. It pairs a call with its return, but it is not a task
- * identity (a task has several).
+ * The task key forms and PandaTaskKeyDecl are in panda/task-locator.h. When the consumer declares
+ * its first ABI, the engine takes the key of the registered task locator (an OS plugin's), if
+ * any; a locator registered later is not used by this consumer. Without a locator, or while its
+ * resolver cannot locate the word (0), pairing uses the call key: the address-space root (x86
+ * CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID) with the user stack pointer. It
+ * pairs a call with its return, but it is not a task identity (a task has several). When the
+ * locator is unregistered (its plugin unloaded, vCPUs stopped), the pending calls go and pairing
+ * uses the call key.
  *
  * Keys are reused once a task exits; a key identifies a live task. A call pending when its
  * task is killed stays until its set evicts it.
  */
-enum {
-    PANDA_TASK_KEY_NONE,
-    PANDA_TASK_KEY_CALL,        /* (address-space root, user stack pointer) */
-    PANDA_TASK_KEY_REG,
-    PANDA_TASK_KEY_WORD,
-};
 
-enum {
-    PANDA_TASK_REG_ARM_SP_EL1,          /* REG (aarch64) */
-    PANDA_TASK_REG_X86_KERNEL_GS_BASE,  /* WORD's base (x86_64) */
-    PANDA_TASK_REG_ARM_SP_SVC,          /* REG (arm): r13 of SVC mode */
-    PANDA_TASK_REG_RISCV_SSCRATCH,      /* REG (riscv64) */
-    PANDA_TASK_REG_PPC_SPRG3,           /* REG (ppc) */
-    PANDA_TASK_REG_X86_TR_BASE,         /* WORD's base (i386): the TSS's linear address */
-    PANDA_TASK_REG_PPC_SPRG1,           /* WORD's base (ppc64): the PACA's address */
-    PANDA_TASK_REG_MIPS_EBASE,          /* WORD's base (MIPS): CP0 EBase, constant per CPU (the
-                                         * resolver reads the CPU's index itself) */
-};
+/*
+ * The consumer's own key, before its first ABI: @decl's form CALL pairs on the call key even
+ * with a locator registered (tests); REG or WORD declares a key in place of the locator's
+ * (deprecated: register a task locator instead). False if invalid for the target.
+ */
 
-/* WORD: the guest physical address of the key word for base value @base on @cpu, or 0 if it
- * cannot be located yet (early boot). Called on the vCPU's thread, at the boundary. */
-typedef uint64_t (*PandaTaskKeyResolveFn)(void *ctx, struct CPUState *cpu, uint64_t base);
-
-typedef struct PandaTaskKeyDecl {
-    uint32_t size;              /* sizeof(PandaTaskKeyDecl) */
-    uint32_t form;              /* PANDA_TASK_KEY_REG or _WORD */
-    uint32_t reg;               /* PANDA_TASK_REG_*: REG's key, WORD's base */
-    PandaTaskKeyResolveFn resolve;
-    void *ctx;
-} PandaTaskKeyDecl;
-
-/* The consumer declares the task key, before its first ABI. False if invalid for the target. */
 bool panda_task_key_declare(void *owner, const PandaTaskKeyDecl *decl);
 
 /* The current task's key, valid at the boundary and in the callback: its type (0: none). */

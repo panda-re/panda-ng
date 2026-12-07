@@ -17,6 +17,7 @@ specific_ss.add(
         'rr_control.c',
         'guest-write.c',
         'syscall-pair.c',
+        'task-locator.c',
         'wrap_ops.c',
     )
 )
