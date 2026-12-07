@@ -18,10 +18,16 @@ a shell, while a shell loop runs on the other vCPU. Checks:
 - proc_filter_changed runs only for a change, its old mask is the previous new mask of that vCPU,
   and its new mask is the current process's;
 - the pid filter follows the pid into the next process, the exact-process filter does not;
-- adding a filter without a process provider fails (RuntimeError, -ENODEV).
+- adding a filter without a process provider fails (RuntimeError, -ENODEV);
+- proc_filter_status is 1 (the provider follows tasks) once the guest has run;
 - then osi_isf (the provider) unloads with the filters registered: every mask becomes 0, through
-  proc_filter_changed, and proc_filter_add is refused.
+  proc_filter_changed, proc_filter_status is -ENODEV, and proc_filter_add is refused.
 --smp 1 for the machines that boot one CPU (mips).
+
+--broken mismatch|nocurrent|noswitch: osi_isf gets a damaged ISF instead (linux_banner from
+another build; no current-task symbol; no finish_task_switch). A filter added before the ISF is
+paired is accepted (status 0, pending); once the guest has run, proc_filter_status is -EOPNOTSUPP
+with a reason naming the missing piece, that filter never matched, and adding one fails.
 """
 import argparse
 import base64
@@ -38,6 +44,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=2)
 ap.add_argument("--runs", type=int, default=3)
+ap.add_argument("--broken", choices=["mismatch", "nocurrent", "noswitch"])
 opt = ap.parse_args()
 
 m = Machine(opt.image, smp=opt.smp)
@@ -58,9 +65,69 @@ except RuntimeError as e:
     noprov = str(e)
 checks.check("no provider: proc_filter_add fails", "No such device" in noprov, noprov)
 
+
+
+def damaged(isf, how):
+    import json
+    import lzma
+    import tempfile
+    with (lzma.open if isf.endswith(".xz") else open)(isf, "rt") as f:
+        d = json.load(f)
+    syms = d["symbols"]
+    if how == "mismatch":     # same version, another build: the banner differs
+        b = base64.b64decode(syms["linux_banner"]["constant_data"]).replace(b"(nix@nix)", b"(pf@other)", 1)
+        syms["linux_banner"]["constant_data"] = base64.b64encode(b).decode()
+    for k in [k for k in syms if (how == "nocurrent" and k in ("pcpu_hot", "current_task", "__entry_task",
+                                                              "__current"))
+              or (how == "noswitch" and k.startswith("finish_task_switch"))]:
+        del syms[k]
+    out = os.path.join(tempfile.mkdtemp(prefix="proc_filter-"), how + ".json")
+    with open(out, "w") as f:
+        json.dump(d, f)
+    return out
+
+
 panda.load_plugin("osi", {"disable-autoload": "true"})
-panda.load_plugin("osi_isf", {"isf": isf})
+panda.load_plugin("osi_isf", {"isf": damaged(isf, opt.broken) if opt.broken else isf})
 osi = panda.plugins["osi"]
+
+if opt.broken:
+    EOPNOTSUPP = 95
+    WHY = {"mismatch": "not this kernel's", "nocurrent": "current task", "noswitch": "finish_task_switch"}
+    B = {"events": 0}
+
+    @panda.cb_proc_filter_changed
+    def bchanged(cpu, old, new):
+        B["events"] += 1
+
+    @panda.queue_blocking
+    def bdrive():
+        B["before"] = panda.proc_filter_status()
+        try:
+            B["fid"] = panda.proc_filter_add(name="sh,busybox,init")
+        except RuntimeError as e:
+            B["fid"] = str(e)
+        m.revert(panda, agent)
+        for _ in range(3):
+            agent.run("sh -c true; busybox true")
+        B["after"] = panda.proc_filter_status()
+        try:
+            B["late"] = panda.proc_filter_add(name="sh")
+        except RuntimeError as e:
+            B["late"] = str(e)
+        panda.end_analysis()
+
+    panda.run()
+    print("PROCFILTER-BROKEN", opt.broken, B, flush=True)
+    checks.check("before pairing: status pending, the filter accepted",
+                 B["before"][0] == 0 and isinstance(B["fid"], int), (B["before"], B["fid"]))
+    checks.check("after the guest ran: status -EOPNOTSUPP naming what is missing",
+                 B["after"][0] == -EOPNOTSUPP and WHY[opt.broken] in (B["after"][1] or ""), B["after"])
+    checks.check("the accepted filter never matched", B["events"] == 0, B["events"])
+    checks.check("a filter added after that is refused",
+                 isinstance(B["late"], str) and "not supported" in B["late"] and WHY[opt.broken] in B["late"],
+                 B["late"])
+    sys.exit(checks.report())
 
 LONG = "pflongname_abcdefghij"      # comm: pflongname_abcd
 NAMES = {"pfexact": "/tmp/pfexact", "pfpre_a": "/tmp/pfpre_a", "pfpre_b": "/tmp/pfpre_b",
@@ -226,6 +293,7 @@ def drive():
                         "echo 32768 > /proc/sys/kernel/pid_max")
     if rc != 0:
         print("PROCFILTER-VICTIM", rc, repr(out[-400:]), flush=True)
+    S["status"] = panda.proc_filter_status()
     # the provider unloads with filters registered: a busy loop with a pid filter keeps a vCPU's
     # mask non-zero there, so every mask becomes 0, with a proc_filter_changed where it was not;
     # new filters are refused
@@ -251,6 +319,7 @@ def drive():
 
 
 panda.run()
+checks.check("proc_filter_status: the provider follows tasks", S["status"] == (1, None), S["status"])
 firsts = [v for k, v in S["firsts"].items()]
 by = {}
 for (pid, start, name), ok in S["firsts"].items():
