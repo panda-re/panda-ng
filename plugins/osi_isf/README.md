@@ -88,6 +88,7 @@ Capabilities and strategies
 | `modules` | `get_modules` |
 | `task_change` | `on_task_change`, from a hook on `finish_task_switch` and at exec, put in once something subscribes to `on_task_change` (or `lifecycle=true`) |
 | `program_start` | where an exec is seen (`on_task_change` at exec, `EXEC` events): a hook in the kernel's ELF loader, else proc_start_linux |
+| `renames` | where a process's rename is seen, for the engine's name filters (prctl, a comm file, kernel threads, exec): a hook on `perf_event_comm`, else on `__set_task_comm` or `set_task_comm`, in only while a name filter is registered; without it the engine reads the name at every task switch while one is |
 | `threads` | a process's threads (`osi_isf_facts`: `threads`) and their address space (`mm`) |
 | `file_paths` | a file's path within its filesystem (for mappings, exe, cwd, root and fds) |
 | `lifecycle` | `FORK`, `THREAD` and `EXEC` events (`lifecycle=true`) |
@@ -147,6 +148,9 @@ The strategies (`osi_isf_check --strategies` prints this table):
 | program_start | finalize_exec hook | any | all | `finalize_exec` |
 | program_start | set_binfmt hook | any | all | `set_binfmt` |
 | program_start | proc_start_linux | any | all | nothing |
+| renames | perf_event_comm hook | any | all | `perf_event_comm`, capability current, capability pid, capability name, capability thread_group |
+| renames | __set_task_comm hook | 3.18.0+ | all | `__set_task_comm`, capability current, capability pid, capability name, capability thread_group |
+| renames | set_task_comm hook | <3.18.0 | all | `set_task_comm`, capability current, capability pid, capability name, capability thread_group |
 | lifecycle | system calls | any | all | `task_struct.real_parent` (pointer), capability tasks, capability pid, capability current, capability ppid, capability thread_group |
 | exit_codes | do_exit hook | any | all | `do_exit`, `task_struct.signal` (pointer), `signal_struct.live.counter` (4-byte integer) (optional), capability lifecycle |
 | exit_codes | exit system calls | any | all | capability lifecycle |
