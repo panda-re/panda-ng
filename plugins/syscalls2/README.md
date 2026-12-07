@@ -39,7 +39,7 @@ The subscriber lists are kept up to date at each `ppp_add_cb_*` / `ppp_remove_cb
 How returns are paired
 ----------------------
 
-**Linux guests (every target).** syscalls2 declares the guest's system-call ABIs to the engine ([docs/design/syscall-pairing.md](../../docs/design/syscall-pairing.md)) and the task key, and the engine recognizes these calls, keeps each one whose return a callback wants (with its `syscall_ctx_t`), and pairs it with its return by task. So concurrent calls of threads of one process each get their own return, a call returning on another vCPU is paired, and no hook is added per call. The enter callbacks run before the trap; the return callbacks once the task is back in user mode at the return address (`pc`), as before.
+**Linux guests (every target).** syscalls2 declares the guest's system-call ABIs to the engine ([docs/design/syscall-pairing.md](../../docs/design/syscall-pairing.md)), whose task key comes from the task locator `linux_task` (loaded first), and the engine recognizes these calls, keeps each one whose return a callback wants (with its `syscall_ctx_t`), and pairs it with its return by task. So concurrent calls of threads of one process each get their own return, a call returning on another vCPU is paired, and no hook is added per call. The enter callbacks run before the trap; the return callbacks once the task is back in user mode at the return address (`pc`), as before.
 
 | Target | ABIs declared | Task key |
 |---|---|---|
@@ -48,7 +48,7 @@ How returns are paired
 | aarch64 | AArch64 `svc`; AArch32 `svc` (EABI) | `SP_EL1` |
 | arm | `svc` (EABI, ARM and Thumb) | `SP_svc` (r13 of SVC mode) |
 | riscv64 | `ecall` | `sscratch` (`current` while in U-mode) |
-| mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code |
+| mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code (a uniprocessor kernel's single `kernelsp`, without an index, counted only where the same exception entry then sets `$28` with `_THREAD_MASK`) |
 | ppc | `sc` (errors flagged in CR0.SO) | `SPRG3` (`&current->thread`) |
 | ppc64 | `sc` from 64-bit and from 32-bit tasks, `scv` | the PACA's `kstack`, at an offset from `SPRG1` decoded from the system call entry |
 - A call the kernel restarts (the task traps again) has no return callback; its new entry gets one.
@@ -63,7 +63,7 @@ How returns are paired
 Dependencies
 ------------
 
-`hooks` where returns are tracked with hooks (Windows and FreeBSD guests); it loads it itself. `syscall_ctx_t.asid` is `hw_proc_id`'s identifier, computed without that plugin: the address space (`panda_current_asid`), and on MIPS the running task's `thread_info` (read from the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than cached from every kernel block). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
+`hooks` where returns are tracked with hooks (Windows and FreeBSD guests); it loads it itself. `linux_task` on Linux guests (it loads it itself): the task key and, on MIPS, the running task. `syscall_ctx_t.asid` is `hw_proc_id`'s identifier, computed without that plugin: the address space (`panda_current_asid`), and on MIPS the running task's `thread_info` (`panda_task_current`: linux_task reads the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than caching it from every kernel block). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
 
 APIs and Callbacks
 ------------------
