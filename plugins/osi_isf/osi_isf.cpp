@@ -1371,11 +1371,14 @@ bool osi_isf_current_process_key(CPUState *cpu, int32_t *pid, uint64_t *start) {
     return true;
 }
 
+// The process's name: its thread group leader's comm, as ps shows it (a thread's own name, which
+// OsiProc.name gives, does not change it).
 bool osi_isf_current_process_name(CPUState *cpu, char *buf, size_t len) {
     if (!len || !want(cpu, cap.current, "current") || !cap.name) return false;
     uint64_t ts = current_task(cpu);
     if (!ts) return false;
-    std::string n = read_cstr(cpu, ts + off.task_comm, off.task_comm_size);
+    CurrentInfo &k = current_info(cpu, ts);
+    std::string n = read_cstr(cpu, k.taskd + off.task_comm, off.task_comm_size);
     snprintf(buf, len, "%s", n.c_str());
     return true;
 }
