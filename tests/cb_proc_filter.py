@@ -9,7 +9,8 @@ each with one of them (panda.set_callback_proc_filter). The copies run in turn, 
 runs on the other vCPU. Checks:
 - each callback runs, and only on a vCPU whose filter mask (panda.proc_filter_mask) has its
   filter: never in the other copy, the shell loop, or the kernel threads;
-- the workload finishes (a filtered block callback does not stall a guest with more vCPUs);
+- the workload finishes within 300 s (a filtered block callback does not stall a guest with more
+  vCPUs; a stalled guest fails the test instead of hanging it);
 - a callback type the dispatcher does not filter refuses a filter (ValueError), an unknown
   callback name raises RuntimeError;
 - then: a filter removed while its callback is registered stops that callback; filters beyond
@@ -101,35 +102,39 @@ M = {}
 
 @panda.queue_blocking
 def drive():
-    m.revert(panda, agent)
-    for n in NAMES:
-        agent.put("/tmp/" + n, elf)
-    t = time.monotonic()
-    agent.run(W)
-    T["run"] = time.monotonic() - t
-    once = "/tmp/pfcbname; /tmp/pfcbother"
-    # a filter removed while a callback uses it: that callback no longer runs
-    panda.proc_filter_remove(FID["pfcbother"])
-    E["removed"] = {n: S[n]["calls"] for n in NAMES}
-    agent.run(once)
-    E["after_remove"] = {n: S[n]["calls"] for n in NAMES}
-    # more than PANDA_PROC_FILTER_MAX (64) filters: the 64th registered one is the last
-    extra = []
+    # a stalled guest fails the test (agent.run raises TimeoutError) instead of hanging it
     try:
-        for i in range(65):
-            extra.append(panda.proc_filter_add(name=f"pfnone{i}"))
-    except RuntimeError as e:
-        E["full"] = (len(extra), str(e))
-    for f in extra:
-        panda.proc_filter_remove(f)
-    # the provider unloads with filters and filtered callbacks registered: no process satisfies
-    # them any more, so the callbacks stop; the guest keeps running
-    panda.unload_plugin("osi_isf")
-    agent.run("true")
-    E["unloaded"] = {n: S[n]["calls"] for n in NAMES}
-    agent.run(once)
-    E["after_unload"] = {n: S[n]["calls"] for n in NAMES}
-    E["mask_after_unload"] = M.get("last")
+        m.revert(panda, agent)
+        for n in NAMES:
+            agent.put("/tmp/" + n, elf)
+        t = time.monotonic()
+        agent.run(W, timeout=300)
+        T["run"] = time.monotonic() - t
+        once = "/tmp/pfcbname; /tmp/pfcbother"
+        # a filter removed while a callback uses it: that callback no longer runs
+        panda.proc_filter_remove(FID["pfcbother"])
+        E["removed"] = {n: S[n]["calls"] for n in NAMES}
+        agent.run(once, timeout=120)
+        E["after_remove"] = {n: S[n]["calls"] for n in NAMES}
+        # more than PANDA_PROC_FILTER_MAX (64) filters: the 64th registered one is the last
+        extra = []
+        try:
+            for i in range(65):
+                extra.append(panda.proc_filter_add(name=f"pfnone{i}"))
+        except RuntimeError as e:
+            E["full"] = (len(extra), str(e))
+        for f in extra:
+            panda.proc_filter_remove(f)
+        # the provider unloads with filters and filtered callbacks registered: no process satisfies
+        # them any more, so the callbacks stop; the guest keeps running
+        panda.unload_plugin("osi_isf")
+        agent.run("true", timeout=120)
+        E["unloaded"] = {n: S[n]["calls"] for n in NAMES}
+        agent.run(once, timeout=120)
+        E["after_unload"] = {n: S[n]["calls"] for n in NAMES}
+        E["mask_after_unload"] = M.get("last")
+    except Exception as e:
+        E["error"] = repr(e)
     panda.end_analysis()
 
 
@@ -137,6 +142,7 @@ panda.run()
 print("CBPF", agent_key(m.image), f"smp={opt.smp}", "run=%.2fs" % T.get("run", -1),
       {n: {"calls": S[n]["calls"], "bad": S[n]["bad"], "cpus": sorted(S[n]["cpus"])} for n in NAMES},
       flush=True)
+checks.check("no error in the driver", "error" not in E, E.get("error"))
 checks.check("the workload finishes", "run" in T, T)
 print("CBPF-EDGE", E, flush=True)
 checks.check("a removed filter's callback no longer runs (the other still does)",
