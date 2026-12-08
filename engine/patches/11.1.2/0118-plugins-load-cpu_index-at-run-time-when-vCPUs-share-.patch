@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 14:04:29 -0500
+Subject: [PATCH] plugins: load cpu_index at run time when vCPUs share TBs
+
+gen_cpu_index() emitted the translating vCPU's cpu_index as a constant
+whenever the vCPU had no CF_PARALLEL, on the assumption that this means
+a single vCPU. In system mode round-robin TCG (thread=single, icount, or
+a target without MTTCG) never sets CF_PARALLEL, even with several vCPUs,
+and those vCPUs share TBs: a TB translated by one vCPU and run by
+another passed the first one's index to every plugin callback and inline
+per-vCPU scoreboard operation in it.
+
+Keep the constant only when the TB can only run on the vCPU that
+translates it: in user mode as before (a second thread sets CF_PARALLEL
+and flushes all TBs), in system mode when the machine has one vCPU
+(smp.max_cpus == 1, so CPU hotplug is covered). Single-vCPU machines and
+MTTCG generate the same code as before; round-robin SMP loads cpu_index
+from CPUState.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ accel/tcg/plugin-gen.c | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/accel/tcg/plugin-gen.c b/accel/tcg/plugin-gen.c
+index 7d8b13287513a931dcb7259307db225801d2e783..3e34ecea33afe5a0c03f0c56f50b4fef923e6cad 100644
+--- a/accel/tcg/plugin-gen.c
++++ b/accel/tcg/plugin-gen.c
+@@ -29,6 +29,9 @@
+ #include "exec/translator.h"
+ #include "exec/translation-block.h"
+ #include "accel/tcg/cpu-ops.h"
++#ifndef CONFIG_USER_ONLY
++#include "hw/core/boards.h"
++#endif
+ 
+ enum plugin_gen_from {
+     PLUGIN_GEN_FROM_TB,
+@@ -98,15 +101,34 @@ static void gen_disable_mem_helper(void)
+                    offsetof(CPUState, neg.plugin_mem_cbs) - sizeof(CPUState));
+ }
+ 
++/*
++ * Whether the TB being translated can only ever run on the vCPU that
++ * translates it, so that its cpu_index can be a constant.
++ */
++static bool gen_single_vcpu(void)
++{
++    if (tcg_cflags_has(current_cpu, CF_PARALLEL)) {
++        return false;
++    }
++#ifdef CONFIG_USER_ONLY
++    /* User-mode sets CF_PARALLEL and flushes all TBs on a second thread. */
++    return true;
++#else
++    /*
++     * Round-robin TCG never sets CF_PARALLEL, even with several vCPUs,
++     * and those vCPUs share TBs: a TB translated by one runs on the others.
++     */
++    return current_machine->smp.max_cpus == 1;
++#endif
++}
++
+ static TCGv_i32 gen_cpu_index(void)
+ {
+     /*
+      * Optimize when we run with a single vcpu. All values using cpu_index,
+      * including scoreboard index, will be optimized out.
+-     * User-mode flushes all TBs when setting this flag.
+-     * In system-mode, all vcpus are created before generating code.
+      */
+-    if (!tcg_cflags_has(current_cpu, CF_PARALLEL)) {
++    if (gen_single_vcpu()) {
+         return tcg_constant_i32(current_cpu->cpu_index);
+     }
+     TCGv_i32 cpu_index = tcg_temp_ebb_new_i32();

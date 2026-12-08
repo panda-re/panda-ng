@@ -20,7 +20,7 @@ The trailers are part of each commit message in an `import-series.sh` tree, so
 `export-series.sh` keeps them. Add both to a new patch, and update this table when the series
 changes (the export does not rewrite this file). "Uncertain" in a note marks a judgement call.
 
-Counts: new 86, penguin 25, panda-re/qemu 6.
+Counts: new 87, penguin 25, panda-re/qemu 6.
 
 | # | subject | origin | license | note |
 |---|---|---|---|---|
@@ -141,3 +141,4 @@ Counts: new 86, penguin 25, panda-re/qemu 6.
 | 0115 | panda: asid_changed on loongarch CSR.ASID writes | new | GPL-2.0-or-later |  |
 | 0116 | replay: stop when a refused exception can never be replayed | new | GPL-2.0-or-later AND LGPL-2.1-or-later | replay refuses an exception the guest raised when the log's next event is not it, and the exception stays pending, so no instruction can run; if the log still wants instructions first, replay_exception_refused() reports the divergence (instruction count, exception, pc, instructions left) through replay_sync_error() after 100 refusals at the same instruction count and pc, instead of spinning forever; the other direction from 0112 |
 | 0117 | replay: x-rr-begin-record refuses a writable disk not behind blkreplay | new | GPL-2.0-or-later | such a disk's I/O is not in the log, so the recording could not be replayed; x-rr-begin-record refuses to start (before it changes anything) and names each disk; pflash (synchronous I/O) and read-only disks are allowed; x-rr-begin-replay still only reports them |
+| 0118 | plugins: load cpu_index at run time when vCPUs share TBs | new | GPL-2.0-or-later | gen_cpu_index() keeps the translating vCPU's cpu_index as a constant only when the TB cannot run on another vCPU (user mode, or a system machine with smp.max_cpus == 1); round-robin TCG with several vCPUs (thread=single, icount, targets without MTTCG) loads cpu_index from CPUState, so plugin callbacks get the running vCPU. Single-vCPU and MTTCG code is unchanged |
