@@ -42,6 +42,9 @@ The "blocking" workload has many tasks blocked in reads and nanosleeps at once a
 other vCPUs while they are blocked: with --smp 4 their calls return on other vCPUs than they
 entered.
 
+--set races runs tests/syscall_races.py's workloads instead (RACES; that file's docstring), with
+these checks and a few more of its own.
+
 For each workload the guest's ftrace records raw_syscalls:sys_enter and sys_exit (pid, number,
 arguments, return) and syscalls2 every call, both around the workload. The tracing window is
 inside syscalls2's, so on each vCPU the kernel's enters are a contiguous run of syscalls2's: its
@@ -78,6 +81,7 @@ import os
 import re
 import sys
 import threading
+import time
 from collections import defaultdict, namedtuple
 
 from testlib import Checks, progress
@@ -92,7 +96,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
 ap.add_argument("--intel", action="store_true")
+# tests/syscall_races.py runs this file with --set races: its workloads and checks (RACES)
+ap.add_argument("--set", choices=["truth", "races"], default="truth")
 opt = ap.parse_args()
+RACE = opt.set == "races"
 
 ABI_X86_64, ABI_I386, ABI_AARCH64, ABI_ARM, ABI_RISCV64, ABI_O32, ABI_N64, ABI_PPC32, ABI_PPC64 = range(9)
 ENTER, RETURN = 1, 2
@@ -173,8 +180,33 @@ WORKLOADS = {
     ],
 }
 
+# tests/syscall_races.py: calls that leave a pending call behind, or return somewhere unusual
+# (tests/programs/scrace.c), after return wants toggled under load; then the return paths again.
+# "return paths before" is the control for "after": the children it reports.
+TOGGLE = "toggled return wants"
+RACES = lambda b: [
+    ("return paths before", [("scpaths", b)], "/tmp/scpaths"),
+    ("kill and reuse", [("scrace", b)], "/tmp/scrace kill"),
+    ("siglongjmp loop", [("scrace", b)], "/tmp/scrace jmp"),
+    ("execve ENOENT under signals", [("scrace", b)], "/tmp/scrace exec"),
+    ("vfork parent killed", [("scrace", b)], "/tmp/scrace vfkill"),
+    ("return paths after", [("scpaths", b)], "/tmp/scpaths"),
+    # a storm of 1-byte reads and writes, signal-interrupted sleeps and reads, and 300 ms sleeps,
+    # while the return callback is removed and added again every TOGGLE_MS (last: each toggle
+    # flushes the translated code, which can starve a slow single-vCPU guest: the other workloads
+    # get their results first)
+    (TOGGLE, [("scwork", b)], "for i in $(seq 6); do /tmp/scwork signals & usleep 300000 & "
+                              "dd if=/dev/zero of=/dev/null bs=1 count=400 2>/dev/null; done; wait"),
+]
+TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
+
 # Not yet declared to the engine: GAP while they fail, XPASS (a failure) once fixed.
 GAPS = {}
+
+
+CLOSED = set()                                  # RACE: ids of calls the kernel ended in earlier
+                                                # workloads
+ENDED = 1 << 5                                  # PANDA_SYSCALL_ENDED
 try:
     machine = Machine(opt.image, smp=opt.smp, intel=opt.intel)
 except NotImplementedError as e:
@@ -188,6 +220,8 @@ if arch == "i386":
     WORKLOADS[arch] = [("i386 program", [("sctruth", "i386")], "/tmp/sctruth")] + OTHER("i386")
 elif arch not in WORKLOADS and arch in AGENT_ARCH:
     WORKLOADS[arch] = OTHER(agent_key(machine.image))
+if RACE and arch in AGENT_ARCH:
+    WORKLOADS[arch] = RACES(agent_key(machine.image))
 BYTE_ORDER = "big" if agent_key(machine.image) in ("mips", "mips64", "ppc", "ppc64") else "little"
 C = Checks(arch, GAPS)
 if arch not in WORKLOADS:
@@ -217,7 +251,9 @@ if EVICT:
 panda = machine.panda()
 agent = Agent(panda)
 
-Event = namedtuple("Event", "kind abi cpu vdso id num args pc ret sc2arg6")
+# flags: syscalls2_current_call's (the engine's delivery flags); gen, t: the toggle generation and
+# the host time at the callback (TOGGLE)
+Event = namedtuple("Event", "kind abi cpu vdso id num args pc ret sc2arg6 flags gen t")
 
 
 class Sc2Trace:
@@ -241,6 +277,9 @@ class Sc2Trace:
         self.lib = ffi.dlopen(os.path.join(panda.get_plugin_path(),
                                            f"libpanda-syscalls2_{arch}-softmmu.so"))
         self.ffi = ffi
+        self.lock = threading.Lock()
+        self.gen, self.armed, self.toggling, self.toggled_run = 0, True, False, False
+        self.toggled = [0.0]                # [gen // 2]: when the generation began
         self.on = False
         self.events = []
         self.children = 0
@@ -270,6 +309,8 @@ class Sc2Trace:
         def ret(cpu, pc, call, ctx):
             if self.on:
                 self.record(RETURN, cpu, pc, ctx)
+        # TOGGLE: the cffi callback, kept alive while it is removed
+        self.ret_cb = panda.ppp_registered_cbs["truth_return"][0]
 
     def subscribe_typed(self):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "syscalls2",
@@ -407,17 +448,55 @@ class Sc2Trace:
             arg6 = int.from_bytes(bytes(list(ctx.args[5])[:4]), "little") \
                 if kind == ENTER and abi == ABI_I386 and ctx.no == MMAP2 else None
         args, ret = self.regs(cpu, abi, pc, vdso and kind == ENTER)
+        now = time.monotonic()
         self.events.append(Event(kind, abi, cpu.cpu_index, vdso, t.idp[0], no,
                                  args if kind == ENTER else [0] * 6, pc, ret if kind == RETURN else 0,
-                                 arg6))
+                                 arg6, t.flp[0], self.gen, now))
+        if kind == ENTER and self.toggling and now - self.toggled[-1] > TOGGLE_MS / 1000:
+            self.toggle()
 
-    def start(self):
+    def toggle(self, armed=None):
+        """Remove the return callback, or add it again (TOGGLE), from a vCPU's callback; the
+        generation is odd while it changes, and toggled[gen] the time it became gen"""
+        # from a callback, never wait: another vCPU may hold the lock while syscalls2 waits for
+        # this vCPU's delivery to end
+        if not self.lock.acquire(blocking=armed is not None):
+            return
+        try:
+            want = not self.armed if armed is None else armed
+            if want == self.armed:
+                return
+            self.gen += 1
+            ppp = panda.plugins["syscalls2"]
+            if want:
+                ppp.ppp_add_cb_on_all_sys_return2(self.ret_cb)
+            else:
+                ppp.ppp_remove_cb_on_all_sys_return2(self.ret_cb)
+            self.armed = want
+            self.gen += 1
+            self.toggled.append(time.monotonic())
+        finally:
+            self.lock.release()
+
+    def sure_armed(self, t, tn):
+        """Was the return callback there from the call t's entry to the task's next entry tn,
+        with a margin for a vCPU whose entry was decided before a toggle it saw?"""
+        if not self.toggled_run:
+            return True
+        return (tn is not None and t.gen == tn.gen and t.gen % 4 == 0 and
+                t.t - self.toggled[t.gen // 2] > 0.002)
+
+    def start(self, toggling=False):
+        self.gen, self.toggled = 0, [time.monotonic()]
+        self.toggling = self.toggled_run = toggling
         self.events = []
         self.typed = defaultdict(list)
         self.on = True
 
     def stop(self):
+        self.toggling = False
         self.on = False
+        self.toggle(armed=True)
         return (self.events, dict(self.typed)), 0
 
     def stats(self):
@@ -446,10 +525,12 @@ def run(name, progs, cmd, ncpu):
     """Run cmd inside both windows; (ftrace events per CPU, syscalls2 events, lost, overruns, rc)."""
     for prog, build in progs:
         agent.put(f"/tmp/{prog}", program(prog, build))
-    trace.start()
+    trace.start(toggling=name == TOGGLE)
     progress(f"{name}: {cmd[:60]}")
+    # TOGGLE takes seconds, unless the flushes starve the guest (its docstring): 3 minutes
     status, out = agent.run(f"echo > {T}/trace; echo 1 > {T}/tracing_on; {cmd}; rc=$?; "
-                            f"echo 0 > {T}/tracing_on; echo rc=$rc")
+                            f"echo 0 > {T}/tracing_on; echo rc=$rc",
+                            timeout=180 if name == TOGGLE else 600)
     rc = out.decode(errors="replace").rsplit("rc=", 1)[-1].strip()
     trap, lost = trace.stop()
     ftrace, overrun = {}, {}
@@ -628,6 +709,7 @@ def check(name, ftrace, trap, lost, overrun):
 
     # Returns, call by call.
     bad, counted = defaultdict(list), defaultdict(int)
+    closed, ended_bad, execs = set(), [], 0
     vdso_restarts = 0                           # vDSO calls the kernel ended with -ERESTART*
     restarted = 0                               # calls restarted: -ERESTART*, and no return
     for pid, evs in tasks.items():
@@ -662,6 +744,15 @@ def check(name, ftrace, trap, lost, overrun):
             last = j >= len(evs)
             rets = by_id.get(t.id, [])
             got = [r.ret for r in rets]
+            if RACE and exit_ is not None:
+                closed.add(t.id)
+                execs += nr in EXECVE[abi] and exit_["ret"] == 0
+                if exit_["ret"] < 0 and any(r.flags & ENDED for r in rets):
+                    ended_bad.append((fmt_f(f), exit_["ret"]))
+            if trace.toggled_run and not rets:
+                tn = trap_of.get((evs[j]["cpu"], evs[j]["i"])) if j < len(evs) else None
+                if not trace.sure_armed(t, tn):
+                    continue                    # the return callback may have been off
             if exit_ is None:
                 if nr in NO_EXIT[abi]:
                     ok, want = not rets, "no return (it ends the task)"
@@ -673,6 +764,9 @@ def check(name, ftrace, trap, lost, overrun):
                 ok, want = not rets, "no return"
             elif nr in SC2_NORETURN[abi]:
                 ok, want = not rets, "no return (syscalls2's tables: panda_noreturn)"
+            elif exit_["ret"] in RESTART and RACE and last:
+                # the task's last event: killed in the call, it never returned to user mode
+                ok, want = not rets, f"no return (killed: {exit_['ret']})"
             elif exit_["ret"] in RESTART:
                 vdso_restarts += t.vdso
                 restarted += not rets and not last
@@ -695,12 +789,23 @@ def check(name, ftrace, trap, lost, overrun):
     for group, n in counted.items():
         C.check(p + f"{group}: each call's return is the kernel's", not bad[group],
                 f"{len(bad[group])} of {n} calls: {bad[group][:5]}")
+    if RACE:
+        twice = {i: [fmt_t(r) for r in v] for i, v in by_id.items() if len(v) > 1}
+        C.check(p + "no call's return is delivered twice", not twice,
+                dict(n=len(twice), first=list(twice.items())[:3]))
+        stale = [fmt_t(r) for i, v in by_id.items() if i in CLOSED for r in v]
+        C.check(p + "no return of a call the kernel ended in an earlier workload", not stale,
+                dict(n=len(stale), first=stale[:5]))
+        C.check(p + "no ENDED for a call the kernel failed", not ended_bad,
+                dict(n=len(ended_bad), first=ended_bad[:5]))
+        CLOSED.update(closed)
     if MODE == "typed":
         check_typed(p, ftrace, trap, trap_of, by_id, typed)
     if name == "i386 program":
         # the reads ended by signals (EINTR), the wait4 restarted at the vDSO's int $0x80
         C.check(p + "signals interrupted calls made through the vDSO", vdso_restarts >= 11,
                 vdso_restarts)
+    R[name + " execs"] = execs
     return n_enters, dict(sorted((c, len(v)) for c, v in enters.items())), moved, restarted
 
 
@@ -727,10 +832,17 @@ def drive():
               f"echo 1 > {T}/events/raw_syscalls/enable")
     for name, progs, cmd in WORKLOADS[arch]:
         st0 = trace.stats()
-        R[name] = run(name, progs, cmd, ncpu)
+        try:
+            R[name] = run(name, progs, cmd, ncpu)
+        except TimeoutError as e:
+            # the guest stopped answering: the workloads before it still get their checks
+            R[name + " hung"] = str(e)
+            break
         st1 = trace.stats()
         R[name + " stats"] = {k: st1[k] - st0[k] for k in st1}
+        R[name + " toggle"] = (trace.toggled_run, list(trace.toggled))
     R["stats"] = trace.stats()
+    trace.toggling = False
     panda.end_analysis()
 
 
@@ -739,13 +851,37 @@ panda.run()
 summary = []
 for name, _, _ in WORKLOADS[arch]:
     if name not in R:
-        C.check(f"{name}: ran", False, "the guest stopped before it")
+        C.check(f"{name}: ran", False, R.get(name + " hung", "the guest stopped before it"))
         continue
     ftrace, trap, lost, overrun, rc = R[name]
+    trace.toggled_run, trace.toggled = R[name + " toggle"]
     want = "3" if name.endswith("threads") else "0"
     C.check(f"{name}: the workload exited {want}", rc == want, rc)
     n, per_cpu, moved, restarted = check(name, ftrace, trap, lost, overrun)
-    if not EVICT:
+    if RACE:
+        d = R[name + " stats"]
+        # the agent's own calls in flight when the counters are read: a few
+        C.check(f"{name}: the engine's pending calls are back where they were", d["pending"] <= 4,
+                dict(pending=d["pending"], ended=d["ended"], elsewhere=d["elsewhere"],
+                     evicted=d["evicted"]))
+        # syscalls2 delivers no return for an ENDED call: count them against the kernel's execs in
+        # the window. The counters also span the agent's own execs around it: as many as in the
+        # control workload ("return paths before"), and 2 more at most.
+        base = R.get("return paths before stats", {}).get("ended", 0) - \
+            R.get("return paths before execs", 0)
+        if name not in ("return paths before", TOGGLE):     # (TOGGLE: wants toggled off)
+            C.check(f"{name}: the engine ENDED no more calls than the kernel's execve succeeded",
+                    d["ended"] - R[name + " execs"] <= base + 2,
+                    dict(ended=d["ended"], execs=R[name + " execs"], agent=base))
+        print(f"{name}: engine counters {d}")
+        if name == "return paths after":
+            b = R.get("return paths before stats", {}).get("children", 0)
+            C.check(f"{name}: child returns are still delivered (as before the kills)",
+                    d["children"] > 0 and d["children"] >= b, dict(before=b, after=d["children"]))
+        if name == TOGGLE:
+            C.check(f"{name}: the return callback was toggled", len(trace.toggled) >= 10,
+                    len(trace.toggled))
+    if not EVICT and name != TOGGLE:          # TOGGLE: a call entered without the callback isn't kept
         # each call the kernel restarted (no return reported) was popped as a restart, not left
         # pending: at its restart address (the trap, or the vDSO's int $0x80 after it)
         d = R[name + " stats"]
@@ -766,4 +902,5 @@ if EVICT:
     C.check("every call with no return was evicted or not kept (no return lost otherwise)",
             MISSING[0] <= dropped, dict(missing=MISSING[0], evicted=st.get("evicted"),
                                         not_kept=st.get("not_kept")))
-sys.exit(C.report(f"SYSCALL_TRUTH arch={arch} smp={opt.smp} mode={MODE} " + " ".join(summary)))
+sys.exit(C.report(f"SYSCALL_TRUTH arch={arch} smp={opt.smp} mode={MODE} set={opt.set} " +
+                  " ".join(summary)))
