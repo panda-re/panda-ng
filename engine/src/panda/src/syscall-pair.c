@@ -1469,7 +1469,12 @@ void panda_syscall_consumer_release(void *owner)
     }
     qatomic_set(&panda_sc_forms, 0);
     qatomic_set(&panda_sc_armed, false);
-    /* the old state stays allocated: code translated before the flush may still read it */
+    /*
+     * The vCPUs are paused: each flushes the translated code before it executes another block
+     * (panda_do_flush_tb queues the flush on every vCPU), so no block translated with the
+     * consumer's sites runs after this. The old state stays allocated: a reader outside the
+     * vCPUs (panda_syscall_stats, panda_syscall_route) may still hold it.
+     */
     qatomic_store_release(&sc, NULL);
     sc_flush();
 }
