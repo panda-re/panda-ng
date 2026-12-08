@@ -220,7 +220,11 @@ any thread, including from inside another callback. `delete_callback(name)` remo
 handle does the same without the name: `it.enable()`, `it.disable()`, `it.delete()`, and
 `it.proc_filter` for a process filter (see [process filters](snapshots.md#process-filters); a
 filter can be added before osi_isf loads, and pandare2 loads osi_isf itself for a Linux image that
-has an ISF).
+has an ISF). `it.status` says whether the callback runs, and if not, why: `print(it.status)` gives
+for example `callback before_block_exec 'it': pending [provider_pairing, osi_isf]: osi_isf has not
+paired with the running kernel yet`, and `panda.proc_status()` lists the record of the process
+provider, every process filter and every filtered callback (see
+[is it active](snapshots.md#is-it-active-and-if-not-why)).
 Registering a name again replaces the earlier callback, so callbacks registered in a loop need
 their own `name=`:
 
