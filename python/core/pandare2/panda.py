@@ -110,8 +110,49 @@ class ProcFilter(int):
         ''' Unregister this filter (`Panda.proc_filter_remove`). '''
         self._panda.proc_filter_remove(self)
 
+    @property
+    def status(self):
+        ''' This filter's `ProcStatus` (C: panda_proc_filter_status_of). '''
+        return self._panda._proc_status_of(f"filter {int(self)}", int(self))
+
     def __repr__(self):
         return f"ProcFilter({int(self)})"
+
+
+class ProcStatus:
+    '''
+    Whether one process-aware thing is active, and if not, why: the engine's status record
+    (C: PandaWatchStatus), as `Callback.status`, `ProcFilter.status` and `Panda.proc_status`
+    give it. Computed when asked; nothing is added to any dispatch path.
+
+    - `what`: what it is about ("process provider", "filter 3", "callback before_block_exec 'blocks'");
+    - `state`: "active", "pending" (it becomes active without more from you: the provider
+      loads, or pairs with the kernel), "unavailable" (it never runs as things stand), or
+      "disabled";
+    - `code`: the reason, a PANDA_WHY_* name in lower case ("none", "no_provider",
+      "provider_pairing", "isf_mismatch", "cap_missing", "hook_failed", "other",
+      "type_unfilterable", "filter_removed", "disabled", "strict_unbound");
+    - `source`: who decided ("engine", or the provider: "osi_isf");
+    - `reason`: the reason in words ("" when active and there is nothing to add).
+
+    `bool(status)` is whether it is active; `str(status)` is one line.
+    '''
+    STATES = ("active", "pending", "unavailable", "disabled")
+
+    def __init__(self, what, state, code, source, reason):
+        self.what, self.state, self.code, self.source, self.reason = what, state, code, source, reason
+
+    def __bool__(self):
+        return self.state == "active"
+
+    def __str__(self):
+        why = f" [{self.code}, {self.source}]: {self.reason}" if self.code != "none" else (
+            f": {self.reason}" if self.reason else "")
+        return f"{self.what}: {self.state}{why}"
+
+    def __repr__(self):
+        return (f"ProcStatus({self.what!r}, {self.state!r}, {self.code!r}, {self.source!r}, "
+                f"{self.reason!r})")
 
 
 class _OwnedProcFilter:
@@ -205,6 +246,19 @@ class Callback:
     def delete(self):
         if self._live():
             self._panda.delete_callback(self._name)
+
+    @property
+    def status(self):
+        '''
+        Whether the callback runs, and if not, why: a `ProcStatus` (C: panda_callback_status).
+        With process filters it is active if any of them is; without, active (every process).
+        '''
+        what = f"callback {self.type} {self._name!r}"
+        if not self._live():
+            return ProcStatus(what, "unavailable", "other", "pandare2", "the callback was deleted")
+        rec = self._rec
+        return self._panda._proc_status_call(
+            what, "panda_callback_status", rec['handle'], rec['callback'].number, rec['pcb'])
 
     @property
     def proc_filter(self):
@@ -1467,6 +1521,47 @@ class Panda(TaintMixin):
         rc = self.libpanda.panda_proc_filter_status(why)
         return rc, (self.ffi.string(why[0]).decode() if why[0] != self.ffi.NULL else None)
 
+    def _proc_status_call(self, what, fn, *args):
+        ''' A ProcStatus from the engine's fn(*args, PandaWatchStatus *), or None when it has none. '''
+        out = self.ffi.new("PandaWatchStatus *")
+        rc = getattr(self.libpanda, fn)(*args, out)
+        if rc < 0:
+            return None
+        return ProcStatus(what, ProcStatus.STATES[out.state] if 0 <= out.state < 4 else str(out.state),
+                          self.ffi.string(self.libpanda.panda_why_name(out.code)).decode(),
+                          self.ffi.string(out.source).decode() if out.source != self.ffi.NULL else "engine",
+                          self.ffi.string(out.reason).decode("utf-8", "replace"))
+
+    def _proc_status_of(self, what, fid):
+        st = self._proc_status_call(what, "panda_proc_filter_status_of", int(fid))
+        return st if st is not None else ProcStatus(what, "unavailable", "filter_removed", "engine",
+                                                  f"no filter {int(fid)} is registered")
+
+    def proc_mask_status(self, mask, what="mask"):
+        '''
+        The `ProcStatus` of something that runs only under the process filters in mask (a bit
+        mask of filter ids; 0: every process), such as a hook's proc_mask
+        (C: panda_proc_mask_status): active if any of them is.
+        '''
+        return self._proc_status_call(what, "panda_proc_mask_status", mask)
+
+    def proc_status(self):
+        '''
+        Every process-aware thing's `ProcStatus`, as a list: the process provider's task-switch
+        watch (what process filters and per-process coverage follow), each registered process
+        filter, and each callback with a process filter. Computed now, from the engine's state.
+        '''
+        out = [self._proc_status_call("process provider", "panda_proc_watch_status")]
+        for fid in range(64):
+            st = self._proc_status_call(f"filter {fid}", "panda_proc_filter_status_of", fid)
+            if st is not None:
+                out.append(st)
+        for rec in list(self.registered_callbacks.values()):
+            h = rec.get('cb_handle')
+            if h is not None and h._ids:
+                out.append(h.status)
+        return out
+
     def proc_filter_remove(self, fid):
         '''
         Unregister process filter fid (C: panda_proc_filter_remove). It is cleared first from the
@@ -1518,7 +1613,9 @@ class Panda(TaintMixin):
                 raise ValueError(f"{what}: bad process filter id {fid!r}")
             mask |= 1 << fid
         if mask and not isinstance(cb, str) and not self.libpanda.panda_callback_proc_filter_supported(cb.number):
-            raise ValueError(f"{what}: a process filter is not supported for this type")
+            st = self._proc_status_call(f"callback {cb.name}", "panda_callback_type_status", cb.number, mask)
+            raise ValueError(f"{what}: a process filter is not supported for this type "
+                             f"({st.reason} [{st.code}])")
         return tuple(dict.fromkeys(ids)), mask
 
     def _finish_timer(self, start, msg):
@@ -3445,7 +3542,7 @@ class Panda(TaintMixin):
                     except RuntimeError as e:
                         raise RuntimeError(f"{what}: procname=/pid=: {e}") from None
                     try:
-                        self._proc_filter_check_provider()
+                        self._proc_filter_check_provider(int(fid))
                     except RuntimeError:
                         self.libpanda.panda_proc_filter_remove(fid)
                         raise
@@ -3458,29 +3555,11 @@ class Panda(TaintMixin):
             raise
         return got
 
-    def _proc_filter_check_provider(self):
-        '''
-        osi_isf registers its provider when it loads, before it is paired with the kernel; its
-        capability report already says whether this kernel's ISF gives a current-task strategy and
-        pids. Without them no process would ever match: raise RuntimeError.
-        '''
-        if "osi_isf" not in self.plugins:
-            return
-        lib = getattr(self, "_osi_isf_report_lib", None)
-        if lib is None:
-            ffi = FFI()
-            ffi.cdef("const char *osi_isf_report(void);")
-            path = pjoin(self.get_plugin_path(), f"libpanda-osi_isf_{self.arch_name}-{self.target}.{self.dll_extension}")
-            lib = self._osi_isf_report_lib = (ffi, ffi.dlopen(path, ffi.RTLD_NOW | ffi.RTLD_NOLOAD))
-        ffi, lib = lib
-        rep = json.loads(ffi.string(lib.osi_isf_report()).decode("utf-8", "replace"))
-        caps = rep.get("capabilities", {})
-        missing = [c for c in ("current", "pid") if caps.get(c, {}).get("status", "unavailable") == "unavailable"]
-        if missing:
-            raise RuntimeError(f"procname=/pid=: osi_isf can't name the current process on this kernel "
-                               f"(no {' or '.join(missing)} strategy in its capability report)")
-        if rep.get("pairing", {}).get("state") == "mismatch":
-            raise RuntimeError("procname=/pid=: osi_isf's ISF doesn't match the running kernel")
+    def _proc_filter_check_provider(self, fid):
+        '''Raise RuntimeError, with the engine's reason, when filter fid can never match.'''
+        st = self._proc_status_of(f"filter {fid}", fid)
+        if st.state == "unavailable":
+            raise RuntimeError(f"procname=/pid=: {st.reason} [{st.code}]")
 
     def _proc_filter_put(self, pf):
         '''Release one use of pf; the engine filter is removed with the last one.'''

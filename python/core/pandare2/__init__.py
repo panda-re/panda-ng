@@ -12,13 +12,13 @@ The scripts in the repository's tests/ directory are working examples: each docs
 the script checks and how to run it.
 """
 
-from .panda import Panda, EngineInUseError, EventsUnboundError, blocking, Callback, Hook, ProcFilter
+from .panda import Panda, EngineInUseError, EventsUnboundError, blocking, Callback, Hook, ProcFilter, ProcStatus
 from .guest import (GuestWriteError, GuestWriteRefused, GuestWriteInvalid, GuestWriteFault,
                     GuestWriteDenied, GuestWriteTooBig)
 from .machine import MachineBuilder
 from .pyplugin import PyPlugin
 
-__all__ = ['Panda', 'EngineInUseError', 'EventsUnboundError', 'Callback', 'Hook', 'ProcFilter', 'Callbacks', 'PyPlugin', 'MachineBuilder',
+__all__ = ['Panda', 'EngineInUseError', 'EventsUnboundError', 'Callback', 'Hook', 'ProcFilter', 'ProcStatus', 'Callbacks', 'PyPlugin', 'MachineBuilder',
            'GuestWriteError', 'GuestWriteRefused', 'GuestWriteInvalid', 'GuestWriteFault',
            'GuestWriteDenied', 'GuestWriteTooBig']
 
