@@ -68,6 +68,13 @@ struct symbol_hook {
 };
 
 int add_hook(struct hook* h);    // 0 or -errno (README.md)
+// A hook to remove or change later (README.md, "Hooks by id"): add_hook_id returns its id (> 0)
+// or -errno; the others return 0, or -ENOENT once the hook is gone (removed, or disabled in its
+// function). hook_live: added and not disabled.
+int64_t add_hook_id(struct hook* h);
+int remove_hook(int64_t id);
+int set_hook_proc_mask(int64_t id, uint64_t proc_mask);
+bool hook_live(int64_t id);
 void enable_hooking();
 void disable_hooking();
 void add_symbol_hook(struct symbol_hook* h);
