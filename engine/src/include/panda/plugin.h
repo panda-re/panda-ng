@@ -891,7 +891,7 @@ enum panda_kernel_func_args { PANDA_KERNEL_FUNC_ARGS_MAX = 16 };
  *
  * The kernel's calling convention for its own C functions on the vCPU's current architecture and
  * mode: x86_64 rdi, rsi, rdx, rcx, r8, r9; i386 (built with -mregparm=3) eax, edx, ecx; arm r0-r3;
- * aarch64 x0-x7; mips o32 a0-a3; mips64 (n64) a0-a7; ppc and ppc64 r3-r10; riscv a0-a7;
+ * aarch64 x0-x7; mips o32 a0-a3; mips64 (n64) a0-a7; ppc and ppc64 eight GPRs from r3; riscv a0-a7;
  * loongarch64 a0-a7. Later arguments are on the stack, at the offsets the ABI gives at the
  * function's entry, except on ppc64, whose stack layout differs between ELFv1 and ELFv2. Not for
  * system calls (panda_get_syscall_arg) or asmlinkage functions (all on the stack on i386). A

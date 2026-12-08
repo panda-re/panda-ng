@@ -162,7 +162,7 @@ target_ulong panda_current_ksp(CPUState *cpu) {
  * The Linux kernel's calling convention for its own C functions, per architecture: where the
  * n-th argument (a word-sized slot) is at a function's first instruction. One table for the
  * engine, its plugins and pandare2 (panda_kernel_func_arg_loc in plugin.h). It is not the
- * system-call ABI (panda_get_syscall_arg): x86_64's fourth argument is rcx here, r10 there.
+ * system-call ABI (panda_get_syscall_arg): x86_64's fourth argument is rcx here, a different register there.
  */
 #if defined(TARGET_I386)
 typedef struct { const char *name; int8_t reg; } kfa_reg;
@@ -180,7 +180,9 @@ static const char *const kfa_aarch64[] = { "x0", "x1", "x2", "x3", "x4", "x5", "
 #elif defined(TARGET_MIPS)
 static const char *const kfa_mips[] = { "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
 #elif defined(TARGET_PPC)
-static const char *const kfa_ppc[] = { "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10" };
+#define KFA_GPR(i) "r" #i
+static const char *const kfa_ppc[] = { KFA_GPR(3), KFA_GPR(4), KFA_GPR(5), KFA_GPR(6),
+                                       KFA_GPR(7), KFA_GPR(8), KFA_GPR(9), KFA_GPR(10) };
 #elif defined(TARGET_RISCV) || defined(TARGET_LOONGARCH)
 static const char *const kfa_a[] = { "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
 #endif
@@ -225,7 +227,7 @@ bool panda_kernel_func_arg_loc(CPUState *cpu, int n, panda_arg_loc *loc) {
 #elif defined(TARGET_PPC)
 #if defined(TARGET_PPC64)
     if ((env->msr >> MSR_SF) & 1) {
-        /* 64-bit: r3-r10. The stack's parameter area differs between ELFv1 and ELFv2. */
+        /* 64-bit: eight GPRs from r3. The stack's parameter area differs between ELFv1 and ELFv2. */
         if (n < 8) KFA_IN_REG(kfa_ppc[n], 3 + n, 8);
         return false;
     }
