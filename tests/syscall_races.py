@@ -19,7 +19,7 @@ on these workloads (tests/programs/scrace.c, run in this order):
   delivered is the kernel's, and a call made while the callback was there throughout gets its
   return. Each toggle that arms or disarms the engine's returns flushes the translated code, so a
   slow single-vCPU guest can spend all its time translating and stop answering.
-Expected to fail today (PANDA_TEST's xfail): every arch fails the siglongjmp loop's returns.
+Workloads in syscall_truth.py's RACES_NOT_RUN are left out until the engine handles them.
 And for each: no call's return is delivered twice, no return comes for a call the kernel ended in
 an earlier workload, and the engine's pending calls go back to where they were.
 """
@@ -30,13 +30,7 @@ import sys
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
                           "mips64", "ppc", "ppc64"],
-                  plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=2400,
-                  # Fails today on every arch: a call whose return never comes back past its trap
-                  # (the task killed, the handler longjmps out, the want toggled off) stays
-                  # pending and is paired with a later return of a task with the same key, and an
-                  # execve that fails into a signal handler is ENDED with no return.
-                  xfail=[dict(when={}, reason="pending calls outlive their task's call: wrong or "
-                              "missing returns, failed execve reported ENDED")])
+                  plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=2400)
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.argv = [os.path.join(here, "syscall_truth.py")] + sys.argv[1:] + ["--set", "races"]

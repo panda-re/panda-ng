@@ -54,8 +54,8 @@ static inline QEMU_ALWAYS_INLINE void sc_keep_k(const bool task, const bool std,
     ScAbi *A;
     int ci;
 
-    if (unlikely((wl & (SC_W_RET | SC_W_CHILD)) != SC_W_RET)) {
-        goto full;                      /* a shared_child number: its watch */
+    if (unlikely((wl & (SC_W_RET | SC_W_CHILD | SC_W_CTX)) != SC_W_RET)) {
+        goto full;                      /* a shared_child number (its watch), a ctx_replace one */
     }
     if (task) {
 #ifdef SC_KEY_WORD

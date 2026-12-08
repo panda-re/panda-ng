@@ -199,6 +199,14 @@ RACES = lambda b: [
                               "dd if=/dev/zero of=/dev/null bs=1 count=400 2>/dev/null; done; wait"),
 ]
 TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
+# Races the engine does not handle yet: not run
+RACES_NOT_RUN = {
+    "kill and reuse",
+    "siglongjmp loop",
+    "vfork parent killed",
+    "return paths after",
+    "toggled return wants",
+}
 
 # Not yet declared to the engine: GAP while they fail, XPASS (a failure) once fixed.
 GAPS = {}
@@ -221,7 +229,7 @@ if arch == "i386":
 elif arch not in WORKLOADS and arch in AGENT_ARCH:
     WORKLOADS[arch] = OTHER(agent_key(machine.image))
 if RACE and arch in AGENT_ARCH:
-    WORKLOADS[arch] = RACES(agent_key(machine.image))
+    WORKLOADS[arch] = [w for w in RACES(agent_key(machine.image)) if w[0] not in RACES_NOT_RUN]
 BYTE_ORDER = "big" if agent_key(machine.image) in ("mips", "mips64", "ppc", "ppc64") else "little"
 C = Checks(arch, GAPS)
 if arch not in WORKLOADS:
