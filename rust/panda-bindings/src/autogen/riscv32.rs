@@ -46357,6 +46357,9 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn panda_task_current(cpu: *mut CPUState) -> u64;
 }
+unsafe extern "C" {
+    pub fn panda_current_task_id(cpu: *mut CPUState) -> u64;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct panda_plugin {

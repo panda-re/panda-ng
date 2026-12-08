@@ -2353,20 +2353,25 @@ class Panda(TaintMixin):
 
     def get_id(self, cpu):
         '''
-        Get the current address-space identifier: the same as `current_asid`. It no longer
-        loads the hw_proc_id plugin.
+        Get an identifier for the running task: the engine's `panda_current_task_id`. That is
+        the registered task locator's current task when the locator has one, else the current
+        address-space identifier (`current_asid`). It does not load the hw_proc_id plugin.
 
-        On mips this is the hardware ASID (EntryHi), which the kernel recycles: it does not
-        identify a process. To identify a process, use the osi process key
-        (osi_isf's `osi_isf_current_process_key`: the pid and the process's start time).
+        On mips Linux, with the `linux_task` locator loaded (syscalls2 and osi_linux load it,
+        or load it yourself), this is the running task's thread_info, as hw_proc_id returned.
+        Without a locator, and on the other architectures for now, it is the ASID; on mips that
+        is the hardware ASID (EntryHi), which the kernel recycles, so it does not identify a
+        process there. Which kind it is depends on what is loaded: compare values within one
+        run. To identify a process, use the osi process key (osi_isf's
+        `osi_isf_current_process_key`: the pid and the process's start time).
 
         Args:
             cpu (CPUState): CPUState structure
 
         Returns:
-            integer: the current address-space identifier (`panda_current_asid`)
+            integer: the running task's identifier (`panda_current_task_id`)
         '''
-        return self.libpanda.panda_current_asid(cpu)
+        return self.libpanda.panda_current_task_id(cpu)
 
     def disas2(self, code, size):
         '''

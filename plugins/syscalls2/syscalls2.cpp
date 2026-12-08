@@ -49,17 +49,13 @@ PANDAENDCOMMENT */
 #endif
 
 /*
- * syscall_ctx_t.asid: the address space (hw_proc_id's identifier, without its plugin). On MIPS,
- * where the ASID is not a process identity, the running task's thread_info, which the kernel
- * keeps in $28 (what hw_proc_id caches from every kernel block), here from the task locator
- * (linux_task: kernelsp[cpu]) when it is needed, at no cost per block.
+ * syscall_ctx_t.asid: the running task's identifier, panda_current_task_id (panda/task-locator.h):
+ * the task locator's current task where it has one (linux_task on MIPS: the task's thread_info,
+ * from kernelsp[cpu], where the hardware ASID is not a process identity), else the ASID. Read
+ * when needed, at no cost per block.
  */
 target_ulong syscalls_get_id(CPUState *cpu){
-#if defined(TARGET_MIPS)
-    return (target_ulong)panda_task_current(cpu);
-#else
-    return panda_current_asid(cpu);
-#endif
+    return (target_ulong)panda_current_task_id(cpu);
 }
 
 #if SYSCALLS2_ENGINE

@@ -188,7 +188,7 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 
 **Limits.** The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64), MIPS SYSCALL and PowerPC sc and scv. Windows and FreeBSD guests track returns with the hooks plugin; riscv32 and loongarch64 have no syscalls2 profile. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU).
 
-**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`
+**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`, `panda_current_task_id`
 
 **Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
