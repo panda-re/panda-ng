@@ -19,6 +19,12 @@ instruction, once per run):
   start (osi_isf's on_osi_isf_program, before its first instruction): hits only in that process,
   as many as the unfiltered hook; the later hkb runs have other pids.
 - proc_filter=[two filter ids] (by name hka, by name hkb): hits in both programs' processes;
+- the Hook handle panda.hook returns, after those runs: its proc_filter set to an id, then to None;
+  disable() (no hits), enable() (hits again, filter kept); a procname= hook's proc_filter is the
+  filter made for it, and replacing it releases that filter; ProcFilter.remove() clears the
+  filter from a hook and disables it; a hook that disables itself in its function is enabled
+  again by enable(); delete() stops it and enable() then raises RuntimeError. Hooks added in a
+  loop each keep their own handle.
 - then: removing one of those filters leaves the hook with the other; unloading osi_isf (the
   provider) does not crash, the filtered hooks stop and the unfiltered ones go on.
 A hit's process is osi's current process (pid, name). Every program at that address counts for
@@ -36,6 +42,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 import testlib  # noqa: E402
+import pandare2  # noqa: E402
 import fastcov_programs  # noqa: E402
 from testmachine import Agent, Machine, agent_key  # noqa: E402
 
@@ -62,7 +69,8 @@ end = "<" if elf[5] == 1 else ">"
 entry = struct.unpack_from(end + ("Q" if elf[4] == 2 else "I"), elf, 24)[0]
 
 panda.load_plugin("hooks")
-HITS = {k: [] for k in ("early", "pend", "name", "pid", "all", "multi")}
+HITS = {k: [] for k in ("early", "pend", "name", "pid", "all", "multi", "handle", "hproc", "hrm",
+                        "once", "loop0", "loop1")}
 S = {"hkb": None, "pidf": None}
 E = {}
 osi = None
@@ -98,6 +106,16 @@ panda.hook(entry, kernel=False, procname="hka")(counter("name"))
 panda.hook(entry, kernel=False)(counter("all"))
 FAB = [panda.proc_filter_add(name="hka"), panda.proc_filter_add(name="hkb")]
 panda.hook(entry, kernel=False, proc_filter=FAB)(counter("multi"))
+H = panda.hook(entry, kernel=False)(counter("handle"))
+LOOP = [panda.hook(entry, kernel=False, proc_filter=FAB[i])(counter(f"loop{i}")) for i in range(2)]
+handle_ok = (isinstance(H, pandare2.Hook) and H.enabled and H.proc_filter is None and H.addr == entry
+             and LOOP[0] is not LOOP[1] and LOOP[1].proc_filter == (FAB[1],))
+
+
+@panda.hook(entry, kernel=False, enabled=False)
+def once(cpu, tb, h):
+    HITS["once"].append(proc(cpu))
+    h.enabled = False       # the plugin's copy: removed at this hit
 
 
 @panda.ppp("osi_isf", "on_osi_isf_program")
@@ -122,6 +140,46 @@ def drive():
     loop = "(while :; do /bin/true; done) & "
     agent.run(loop + "i=0; while [ $i -lt %d ]; do /tmp/hka; /tmp/hkb; i=$((i+1)); done; kill $!" % R)
     E["main"] = {k: len(v) for k, v in HITS.items()}
+
+    def names(key, cmd="/tmp/hka; /tmp/hkb"):
+        n = len(HITS[key])
+        agent.run(cmd)
+        return sorted(set(x[1] for x in HITS[key][n:] if x[1] in ("hka", "hkb")))
+    # the handle: filters set later, disable/enable, delete
+    H.proc_filter = FAB[0]
+    E["h_set"] = names("handle")
+    H.disable()
+    E["h_disabled"] = (names("handle"), H.enabled)
+    H.enable()
+    E["h_enabled"] = (names("handle"), H.enabled, H.proc_filter == (FAB[0],))
+    H.proc_filter = None
+    E["h_none"] = names("handle")
+    # a procname= hook added while the guest runs: the handle owns its filter
+    P = panda.hook(entry, kernel=False, procname="hkb")(counter("hproc"))
+    own = P.proc_filter
+    E["p_own"] = (names("hproc"), own is not None and len(own) == 1 and own[0] not in FAB)
+    P.proc_filter = [FAB[0]]
+    E["p_replaced"] = (names("hproc"), all(pf.fid != own[0] for pf in panda._pf.values()))
+    # ProcFilter.remove() clears the filter from the hook, which is left disabled
+    X = panda.proc_filter_add(name="hka")
+    Q = panda.hook(entry, kernel=False, proc_filter=X)(counter("hrm"))
+    E["q_before"] = names("hrm")
+    X.remove()
+    E["q_removed"] = (names("hrm"), Q.proc_filter, Q.enabled)
+    # a hook that disables itself in its function; enable() adds it again
+    E["once"] = [names("once", "/tmp/hka")]
+    once.enable()
+    E["once"] += [once.enabled, names("once", "/tmp/hka"), once.enabled]
+    once.enable()
+    E["once"] += [names("once", "/tmp/hka")]
+    # delete
+    H.delete()
+    try:
+        H.enable()
+        E["h_deleted_enable"] = "no error"
+    except RuntimeError:
+        E["h_deleted_enable"] = "RuntimeError"
+    E["h_deleted"] = (names("handle"), H.deleted, H.enabled)
     # a filter removed while a hook uses it: the hook keeps its other filter
     panda.proc_filter_remove(FAB[1])
     n = len(HITS["multi"])
@@ -162,6 +220,25 @@ want = Counter({p: c for p, c in per["all"].items() if names[p] in ("hka", "hkb"
 checks.check("proc_filter=[hka filter, hkb filter]: both programs' processes, each as often as unfiltered",
              per["multi"] == want, (dict(per["multi"]), dict(want)))
 print("HOOKSPROC-EDGE", E, flush=True)
+g = E.get
+checks.check("panda.hook returns a Hook handle for each hook, loops included", handle_ok)
+checks.check("loop handles: each keeps its own filter",
+             set(by["loop0"]) == {"hka"} and set(by["loop1"]) == {"hkb"}, (dict(by["loop0"]), dict(by["loop1"])))
+checks.check("handle: proc_filter set to an id, then None", g("h_set") == ["hka"]
+             and g("h_none") == ["hka", "hkb"], (g("h_set"), g("h_none")))
+checks.check("handle: disable() stops it, enable() brings it back with its filter",
+             g("h_disabled") == ([], False) and g("h_enabled") == (["hka"], True, True),
+             (g("h_disabled"), g("h_enabled")))
+checks.check("procname= hook: the handle owns the filter, and replacing it releases it",
+             g("p_own") == (["hkb"], True) and g("p_replaced") == (["hka"], True),
+             (g("p_own"), g("p_replaced")))
+checks.check("ProcFilter.remove() clears the filter from a hook and disables it",
+             g("q_before") == ["hka"] and g("q_removed") == ([], None, False), (g("q_before"), g("q_removed")))
+checks.check("enabled=False: not added; a hook disabled in its function is added again by enable()",
+             g("once") == [[], True, ["hka"], False, ["hka"]], g("once"))
+checks.check("delete(): no more hits, and enable() raises RuntimeError",
+             g("h_deleted") == ([], True, False) and g("h_deleted_enable") == "RuntimeError",
+             (g("h_deleted"), g("h_deleted_enable")))
 checks.check("a filter removed while a hook uses it: the hook keeps its other filter only",
              E.get("removed") is not None and set(E["removed"]) == {"hka"}, E.get("removed"))
 u = E.get("unloaded", {})
