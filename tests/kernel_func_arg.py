@@ -7,7 +7,7 @@ tests/mkbusybox.py, or an i386 one made the same way; the machine is tests/testm
 Checks:
 - panda_kernel_func_arg_loc gives each architecture's kernel calling convention: the registers in
   order (x86_64 rdi..r9, i386 eax/edx/ecx, arm r0-r3, aarch64 x0-x7, mips o32 a0-a3, mips64 a0-a7,
-  ppc and ppc64 r3-r10, riscv64 and loongarch64 a0-a7), then the stack offsets at entry (none on
+  ppc and ppc64 eight GPRs from r3, riscv64 and loongarch64 a0-a7), then the stack offsets at entry (none on
   ppc64), and refuses an argument below 0 or from PANDA_KERNEL_FUNC_ARGS_MAX on;
 - a hook at do_fchownat(int dfd, const char *filename, uid_t user, gid_t group, int flag) (its
   address from /proc/kallsyms; ppc64 ELFv2's local entry) sees the five arguments `chown -h` and
