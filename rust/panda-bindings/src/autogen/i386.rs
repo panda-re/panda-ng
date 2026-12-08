@@ -47664,6 +47664,9 @@ unsafe extern "C" {
     pub fn panda_cpu_by_index(index: ::std::os::raw::c_int) -> *mut CPUState;
 }
 unsafe extern "C" {
+    pub fn panda_cpu_cache_forget(index: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
     pub fn panda_cpu_in_translate() -> *mut CPUState;
 }
 unsafe extern "C" {
@@ -47686,6 +47689,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn panda_block_gates_update();
+}
+unsafe extern "C" {
+    pub fn panda_block_gates_cpu(cpu: *mut CPUState);
 }
 unsafe extern "C" {
     pub fn panda_block_gates_sync();
