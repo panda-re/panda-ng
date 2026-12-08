@@ -1087,6 +1087,43 @@ static void sc_flush(void)
     panda_do_flush_tb();
 }
 
+/*
+ * With the vCPUs stopped, after the flush that arms or disarms the returns: every pending call
+ * dropped, without a return. Returns made while they were not armed (or still ran code
+ * translated before the flush) were not seen, so a call kept before could otherwise take a
+ * later return of its key at its address.
+ */
+static void sc_drop_all_work(CPUState *cpu, run_on_cpu_data d)
+{
+    ScState *P = d.host_ptr;
+    uint64_t n = 0;
+
+    QEMU_LOCK_GUARD(&P->lock);
+    for (unsigned s = 0; s < 1u << P->sets_log; s++) {
+        n += P->sets[s].cnt;
+    }
+    if (!n) {
+        return;
+    }
+    memset(P->sets, 0, sizeof(ScSet) << P->sets_log);
+    memset(P->watch, 0, sizeof(P->watch));
+    qatomic_set(P->watch_n, 0);
+    for (unsigned k = 0; k < SC_VCPUS; k++) {
+        P->v[k].dlv = NULL;
+    }
+    sc_vcpu(P, cpu)->st.evicted += n;
+}
+
+static void sc_rearm(ScState *P)
+{
+    CPUState *cpu = current_cpu ? current_cpu : first_cpu;
+
+    sc_flush();
+    if (cpu && tcg_enabled()) {
+        async_safe_run_on_cpu(cpu, sc_drop_all_work, RUN_ON_CPU_HOST_PTR(P));
+    }
+}
+
 bool panda_syscall_consumer(void *owner, PandaSyscallFn fn, void *ctx, uint32_t data_size)
 {
     ScState *P;
@@ -1288,7 +1325,7 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
     }
     qemu_mutex_unlock(&P->lock);
     if (arm || disarm) {
-        sc_flush();
+        sc_rearm(P);
     }
 }
 

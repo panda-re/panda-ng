@@ -26,7 +26,9 @@ return, where a task's key is kept) comes from the declarations.
 - Some number's return is wanted (the return sites are *armed*): the return-to-user sites
   check inline for a pending call of the returning task, and call the engine only when its set
   holds one. Arming and disarming flush translations, so a run that watches entries only pays
-  nothing at returns.
+  nothing at returns. They also drop every pending call (with the vCPUs stopped, after the
+  flush): a return made while returns were not armed was not seen, so such a call could take a
+  later return of its task at its address.
 
 ## API
 

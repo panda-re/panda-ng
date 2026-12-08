@@ -200,9 +200,7 @@ RACES = lambda b: [
 ]
 TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
 # Races the engine does not handle yet: not run
-RACES_NOT_RUN = {
-    "toggled return wants",
-}
+RACES_NOT_RUN = set()
 
 # Not yet declared to the engine: GAP while they fail, XPASS (a failure) once fixed.
 GAPS = {}
