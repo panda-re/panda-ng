@@ -43,6 +43,7 @@
 #include "cpu.h"
 #include "panda/plugin.h"
 #include "panda/panda_api.h"
+#include "panda/events.h"
 #include "panda/panda_qemu_plugin_helpers.h"
 #include "panda/callbacks/cb-support.h"
 #include "panda-proc-int.h"
@@ -87,6 +88,7 @@ static int pf_watchers;
 static bool pf_reset_asked;
 static const char *pf_told;     /* the provider's reason for NO last warned about */
 static bool pf_cannot;          /* the provider said NO: every mask is 0 (a stale one never updates) */
+static bool pf_startup_reported;    /* the startup report has asked about unbound filters */
 
 static void pf_reset(void *opaque);
 
@@ -667,6 +669,7 @@ unsigned panda_proc_filter_unbound(GString *out)
 {
     unsigned n = 0;
 
+    qatomic_set(&pf_startup_reported, true);
     if (!qatomic_read(&pf_used) || pf_usable(qatomic_read(&panda_proc_prov))) {
         return 0;
     }
@@ -679,4 +682,163 @@ unsigned panda_proc_filter_unbound(GString *out)
     }
     qemu_mutex_unlock(&pf_lock);
     return n;
+}
+
+/* ---- status records: computed when asked, from what the filters already keep ---- */
+
+const char *panda_why_name(int code)
+{
+    static const char *const names[] = {
+        [PANDA_WHY_NONE] = "none",
+        [PANDA_WHY_NO_PROVIDER] = "no_provider",
+        [PANDA_WHY_PROVIDER_PAIRING] = "provider_pairing",
+        [PANDA_WHY_ISF_MISMATCH] = "isf_mismatch",
+        [PANDA_WHY_CAP_MISSING] = "cap_missing",
+        [PANDA_WHY_HOOK_FAILED] = "hook_failed",
+        [PANDA_WHY_OTHER] = "other",
+        [PANDA_WHY_TYPE_UNFILTERABLE] = "type_unfilterable",
+        [PANDA_WHY_FILTER_REMOVED] = "filter_removed",
+        [PANDA_WHY_DISABLED] = "disabled",
+        [PANDA_WHY_STRICT_UNBOUND] = "strict_unbound",
+    };
+
+    return code >= 0 && code < (int)ARRAY_SIZE(names) && names[code] ? names[code] : "unknown";
+}
+
+/* What a status is decided from: the provider, as pf_status_in reads it. */
+typedef struct PfStatusIn {
+    const char *prov;           /* the provider's name; NULL: none is registered */
+    bool usable;                /* it reports task switches and the current process */
+    int follow;                 /* its can_follow answer, PANDA_PROC_FOLLOW_* (usable only) */
+    int code;                   /* its reason, a panda_why */
+    const char *why;            /* its reason in words (NO) */
+    bool after_startup, strict; /* the startup report was made; PANDA_EVENTS_STRICT */
+    bool reread_names;          /* name filters, and the provider does not report renames */
+} PfStatusIn;
+
+/* The decision, from @in alone (tests/static/proc_status.py compiles it on its own). */
+static int pf_status_decide(const PfStatusIn *in, PandaWatchStatus *out)
+{
+    size_t n = sizeof(out->reason);
+
+    out->code = PANDA_WHY_NONE;
+    out->source = "engine";
+    out->reason[0] = '\0';
+    if (!in->prov || !in->usable) {
+        bool failed = in->after_startup && in->strict;
+        out->state = failed ? PANDA_WATCH_UNAVAILABLE : PANDA_WATCH_PENDING;
+        out->code = failed ? PANDA_WHY_STRICT_UNBOUND : PANDA_WHY_NO_PROVIDER;
+        snprintf(out->reason, n, "%s%s; %s",
+                 in->prov ? in->prov : "no process provider is registered",
+                 in->prov ? " cannot report task switches (no watch or current_key)"
+                          : " (an OS introspection plugin such as osi_isf)",
+                 failed ? "startup is over, so strict mode failed it (PANDA_EVENTS_STRICT=0 waits)"
+                 : in->after_startup ? "still none after startup: it waits for one"
+                 : "it waits for one");
+        return out->state;
+    }
+    out->source = in->prov;
+    switch (in->follow) {
+    case PANDA_PROC_FOLLOW_NO:
+        out->state = PANDA_WATCH_UNAVAILABLE;
+        out->code = in->code == PANDA_WHY_NONE ? PANDA_WHY_OTHER : in->code;
+        snprintf(out->reason, n, "%s cannot follow tasks: %s", in->prov,
+                 in->why ? in->why : "no reason given");
+        break;
+    case PANDA_PROC_FOLLOW_PENDING:
+        out->state = PANDA_WATCH_PENDING;
+        out->code = in->code == PANDA_WHY_NONE ? PANDA_WHY_PROVIDER_PAIRING : in->code;
+        snprintf(out->reason, n, "%s has not paired with the running kernel yet; it decides once "
+                 "the kernel runs", in->prov);
+        break;
+    default:
+        out->state = PANDA_WATCH_ACTIVE;
+        if (in->reread_names) {
+            snprintf(out->reason, n, "names are read again at every task switch: %s does not "
+                     "report renames", in->prov);
+        }
+    }
+    return out->state;
+}
+
+static void pf_status_in(PfStatusIn *in, bool named)
+{
+    const PandaProcProvider *p = qatomic_read(&panda_proc_prov);
+
+    *in = (PfStatusIn){
+        .prov = p ? p->name : NULL,
+        .usable = pf_usable(p),
+        .after_startup = qatomic_read(&pf_startup_reported),
+        .strict = panda_events_strict(),
+        .reread_names = named && qatomic_read(&pf_poll_names),
+    };
+    if (in->usable) {
+        in->follow = p->can_follow ? p->can_follow(&in->code, &in->why) : PANDA_PROC_FOLLOW_YES;
+    }
+}
+
+/* Whether any filter in @mask is a NAME or PREFIX filter. */
+static bool pf_any_named(uint64_t mask)
+{
+    bool named = false;
+
+    qemu_mutex_lock(&pf_lock);
+    for (uint64_t u = mask & pf_used; u && !named; u &= u - 1) {
+        named = pf[ctz64(u)].names != NULL;
+    }
+    qemu_mutex_unlock(&pf_lock);
+    return named;
+}
+
+static void pf_ids(GString *s, uint64_t mask)
+{
+    for (uint64_t u = mask; u; u &= u - 1) {
+        g_string_append_printf(s, "%s%d", u == mask ? "" : ", ", ctz64(u));
+    }
+}
+
+int panda_proc_watch_status(PandaWatchStatus *out)
+{
+    PfStatusIn in;
+
+    pf_status_in(&in, qatomic_read(&pf_named) > 0);
+    return pf_status_decide(&in, out);
+}
+
+int panda_proc_filter_status_of(int id, PandaWatchStatus *out)
+{
+    PfStatusIn in;
+
+    if (id < 0 || id >= PANDA_PROC_FILTER_MAX || !(qatomic_read(&pf_used) >> id & 1)) {
+        return -EINVAL;
+    }
+    pf_status_in(&in, pf_any_named(1ULL << id));
+    return pf_status_decide(&in, out);
+}
+
+int panda_proc_mask_status(uint64_t mask, PandaWatchStatus *out)
+{
+    uint64_t live = mask & qatomic_read(&pf_used);
+    g_autoptr(GString) gone = g_string_new(NULL);
+    PfStatusIn in;
+    int st;
+
+    pf_ids(gone, mask & ~live);
+    if (!mask || !live) {
+        out->state = mask ? PANDA_WATCH_UNAVAILABLE : PANDA_WATCH_ACTIVE;
+        out->code = mask ? PANDA_WHY_FILTER_REMOVED : PANDA_WHY_NONE;
+        out->source = "engine";
+        snprintf(out->reason, sizeof(out->reason), mask
+                 ? "none of its process filters is registered: %s removed" : "no process filter: "
+                 "it runs in every process%s", gone->str);
+        return out->state;
+    }
+    pf_status_in(&in, pf_any_named(live));
+    st = pf_status_decide(&in, out);
+    if (gone->len) {
+        size_t l = strlen(out->reason);
+        snprintf(out->reason + l, sizeof(out->reason) - l, "%sfilter%s %s removed",
+                 l ? "; " : "", strchr(gone->str, ',') ? "s" : "", gone->str);
+    }
+    return st;
 }
