@@ -262,6 +262,13 @@
               };
             });
 
+          # Stock QEMU for the Ir gate (tests/perf/ir): the test kernel's AArch64 hypercall is a
+          # no-op, so stock boots the kernel the engine boots. Nothing else differs.
+          qemuStockIrGate = qemuStock.overrideAttrs (old: {
+            pname = "qemu-stock-irgate";
+            patches = (old.patches or [ ]) ++ [ ./tests/perf/ir/stock-a64-hypercall.patch ];
+          });
+
           # mkBoard: an external board (or device) shared object built with an engine's SDK, for
           # -M <out>/lib/panda-boards/<name>.so[:MACHINE] (or -module). The load check runs the
           # engine on it, so a board built against the wrong SDK fails here, not in a run.
@@ -777,6 +784,7 @@
             wheel
             enginePortable
             qemuStock
+            qemuStockIrGate
             mkEngine
             pluginSdk
             buildPandaPlugin
@@ -976,6 +984,7 @@
           engine-src = p.engineSrc;
           # Stock QEMU from the engine's tarball and configure line.
           qemu-stock = p.qemuStock;
+          qemu-stock-irgate = p.qemuStockIrGate;
           python = p.pandaPython;
           default = p.plugins;
           # --8<-- [start:board-example]

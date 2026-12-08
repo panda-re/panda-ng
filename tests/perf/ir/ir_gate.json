@@ -1,0 +1,17 @@
+{
+  "_why": {
+    "idle_vs_stock_max": "Engine idle over stock, per window (a number: every window). x86_64: measured +3.3% to +4.1% in the first baseline; the budget is +2% once the hot path is built without PIC and dynamic TLS, so this starts at +4.5% and ratchets down. aarch64: the engine is 10-22% under stock, because patch 0103 takes SVC to EL1 without the PMU and EL-change hooks stock runs on every exception; a ratio against stock cannot then see a regression of the engine's own path, so each window's limit is its measured ratio plus 2 points.",
+    "unwatched_max": "A declared ABI with nothing wanted, or a number not watched, over idle: measured at most +0.5%; the limit is that plus the A/A spread.",
+    "watch_entry_max_ir": "Watched entry over idle, scwatch's callback included: measured 50 (aarch64) and 68 (x86_64).",
+    "watch_pair_max_ir": "Watched entry and paired return over idle, callback included: measured 240-278.",
+    "noise_max": "A spread above this in any configuration marks the run NOISY: measured at most 0.46% with -icount."
+  },
+  "idle_vs_stock_max": {
+    "x86_64": 0.045,
+    "aarch64": {"getppid": -0.20, "pipe": -0.08, "zero": -0.15}
+  },
+  "unwatched_max": 0.01,
+  "watch_entry_max_ir": 100,
+  "watch_pair_max_ir": 350,
+  "noise_max": 0.01
+}
