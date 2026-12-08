@@ -865,6 +865,54 @@ void panda_require_from_library(const char *plugin_name, char **plugin_args, uin
 */
 bool panda_is_callback_enabled(void *plugin, panda_cb_type type, panda_cb cb);
 
+/* Where a kernel function's argument is: panda_kernel_func_arg_loc's answer. */
+typedef enum panda_arg_kind {
+    PANDA_ARG_IN_REG = 1,       /* in a general register */
+    PANDA_ARG_ON_STACK = 2,     /* in memory at the stack pointer plus sp_offset */
+} panda_arg_kind;
+
+typedef struct panda_arg_loc {
+    int32_t kind;               /* panda_arg_kind */
+    int32_t reg;                /* PANDA_ARG_IN_REG: its index in the vCPU's general registers
+                                 * (env->regs, xregs, gpr or active_tc.gpr), else -1 */
+    int32_t size;               /* bytes in the argument's slot: 4 or 8 */
+    int32_t sp_offset;          /* PANDA_ARG_ON_STACK: bytes above the stack pointer */
+    const char *name;           /* the register ("rdi", "x0", "a0", "r3"...), or "stack" */
+} panda_arg_loc;
+
+/* The arguments panda_kernel_func_arg_loc answers for: 0 to this, exclusive */
+enum panda_kernel_func_args { PANDA_KERNEL_FUNC_ARGS_MAX = 16 };
+
+/**
+ * panda_kernel_func_arg_loc() - Where a Linux kernel function's argument is.
+ * @cpu: Cpu state, at the function's first instruction.
+ * @n: The argument, from 0; each is one register-sized slot.
+ * @loc: Filled in on success.
+ *
+ * The kernel's calling convention for its own C functions on the vCPU's current architecture and
+ * mode: x86_64 rdi, rsi, rdx, rcx, r8, r9; i386 (built with -mregparm=3) eax, edx, ecx; arm r0-r3;
+ * aarch64 x0-x7; mips o32 a0-a3; mips64 (n64) a0-a7; ppc and ppc64 r3-r10; riscv a0-a7;
+ * loongarch64 a0-a7. Later arguments are on the stack, at the offsets the ABI gives at the
+ * function's entry, except on ppc64, whose stack layout differs between ELFv1 and ELFv2. Not for
+ * system calls (panda_get_syscall_arg) or asmlinkage functions (all on the stack on i386). A
+ * 64-bit argument on a 32-bit architecture takes two slots (on arm and o32, from an even one).
+ *
+ * Return: true and @loc filled in, false when @n is outside 0..PANDA_KERNEL_FUNC_ARGS_MAX-1 or
+ * the architecture has no answer for it.
+ */
+bool panda_kernel_func_arg_loc(CPUState *cpu, int n, panda_arg_loc *loc);
+
+/**
+ * panda_kernel_func_arg() - Read a Linux kernel function's argument.
+ * @cpu: Cpu state, at the function's first instruction (before its prologue).
+ * @n: The argument, from 0, as panda_kernel_func_arg_loc.
+ * @value: The argument's slot, zero-extended from 4 bytes where the slot is 4 bytes.
+ *
+ * Return: true and @value set; false when panda_kernel_func_arg_loc has no answer for @n or a
+ * stack argument can't be read.
+ */
+bool panda_kernel_func_arg(CPUState *cpu, int n, uint64_t *value);
+
 // END_PYPANDA_NEEDS_THIS -- do not delete this comment!
 
 #ifdef __cplusplus

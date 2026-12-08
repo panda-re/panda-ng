@@ -69,6 +69,12 @@ blocks and offers the count as a function:
 --8<-- "examples/consumer/plugin/blockcount.c"
 ```
 
+A plugin reading the arguments of a Linux kernel function it hooked, at the function's first
+instruction, uses `panda_kernel_func_arg(cpu, n, &value)` (`panda/plugin.h`): the kernel's calling
+convention on each architecture (the registers, then the stack; on ppc64 only the registers), in one
+table the engine and pandare2 share. `panda_kernel_func_arg_loc` says where argument `n` is, or
+that the architecture has no answer for it. It is not the system-call ABI (`panda_get_syscall_arg`).
+
 `buildPandaPlugin` in the flake's `lib.<system>` compiles every `*.c` in a directory against the
 engine's headers, for each target in `targets` (default x86_64, aarch64 and riscv64), into
 `lib/panda/plugins/libpanda-<pname>_<arch>-softmmu.so`, the name `load_plugin` looks for. Its

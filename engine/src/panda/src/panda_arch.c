@@ -158,6 +158,139 @@ target_ulong panda_current_ksp(CPUState *cpu) {
 }
 
 
+/*
+ * The Linux kernel's calling convention for its own C functions, per architecture: where the
+ * n-th argument (a word-sized slot) is at a function's first instruction. One table for the
+ * engine, its plugins and pandare2 (panda_kernel_func_arg_loc in plugin.h). It is not the
+ * system-call ABI (panda_get_syscall_arg): x86_64's fourth argument is rcx here, r10 there.
+ */
+#if defined(TARGET_I386)
+typedef struct { const char *name; int8_t reg; } kfa_reg;
+#if defined(TARGET_X86_64)
+static const kfa_reg kfa_x86_64[] = { {"rdi", R_EDI}, {"rsi", R_ESI}, {"rdx", R_EDX},
+                                      {"rcx", R_ECX}, {"r8", 8}, {"r9", 9} };
+#endif
+/* i386 kernels are built with -mregparm=3 (asmlinkage functions take all on the stack) */
+static const kfa_reg kfa_i386[] = { {"eax", R_EAX}, {"edx", R_EDX}, {"ecx", R_ECX} };
+#elif defined(TARGET_ARM)
+static const char *const kfa_arm[] = { "r0", "r1", "r2", "r3" };
+#if defined(TARGET_AARCH64)
+static const char *const kfa_aarch64[] = { "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7" };
+#endif
+#elif defined(TARGET_MIPS)
+static const char *const kfa_mips[] = { "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
+#elif defined(TARGET_PPC)
+static const char *const kfa_ppc[] = { "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10" };
+#elif defined(TARGET_RISCV) || defined(TARGET_LOONGARCH)
+static const char *const kfa_a[] = { "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
+#endif
+
+#define KFA_IN_REG(nm, r, sz) do { loc->kind = PANDA_ARG_IN_REG; loc->name = (nm); \
+        loc->reg = (r); loc->size = (sz); loc->sp_offset = 0; return true; } while (0)
+#define KFA_ON_STACK(off, sz) do { loc->kind = PANDA_ARG_ON_STACK; loc->name = "stack"; \
+        loc->reg = -1; loc->size = (sz); loc->sp_offset = (off); return true; } while (0)
+
+bool panda_kernel_func_arg_loc(CPUState *cpu, int n, panda_arg_loc *loc) {
+    if (!cpu || !loc || n < 0 || n >= PANDA_KERNEL_FUNC_ARGS_MAX) {
+        return false;
+    }
+    CPUArchState *env = cpu_env(cpu);
+    (void)env;
+#if defined(TARGET_I386)
+#if defined(TARGET_X86_64)
+    if (env->hflags & HF_LMA_MASK) {        /* x86_64: the SysV ABI, then the stack */
+        if (n < 6) KFA_IN_REG(kfa_x86_64[n].name, kfa_x86_64[n].reg, 8);
+        KFA_ON_STACK(8 + 8 * (n - 6), 8);   /* above the return address */
+    }
+#endif
+    if (n < 3) KFA_IN_REG(kfa_i386[n].name, kfa_i386[n].reg, 4);
+    KFA_ON_STACK(4 + 4 * (n - 3), 4);
+#elif defined(TARGET_ARM)
+#if defined(TARGET_AARCH64)
+    if (is_a64(env)) {                      /* AAPCS64 */
+        if (n < 8) KFA_IN_REG(kfa_aarch64[n], n, 8);
+        KFA_ON_STACK(8 * (n - 8), 8);
+    }
+#endif
+    if (n < 4) KFA_IN_REG(kfa_arm[n], n, 4);    /* AAPCS (EABI) */
+    KFA_ON_STACK(4 * (n - 4), 4);
+#elif defined(TARGET_MIPS)
+#if defined(TARGET_MIPS64)
+    if (n < 8) KFA_IN_REG(kfa_mips[n], 4 + n, 8);  /* n64: $4-$11 */
+    KFA_ON_STACK(8 * (n - 8), 8);
+#else
+    if (n < 4) KFA_IN_REG(kfa_mips[n], 4 + n, 4);  /* o32: $4-$7, home slots for them on the stack */
+    KFA_ON_STACK(4 * n, 4);
+#endif
+#elif defined(TARGET_PPC)
+#if defined(TARGET_PPC64)
+    if ((env->msr >> MSR_SF) & 1) {
+        /* 64-bit: r3-r10. The stack's parameter area differs between ELFv1 and ELFv2. */
+        if (n < 8) KFA_IN_REG(kfa_ppc[n], 3 + n, 8);
+        return false;
+    }
+#endif
+    if (n < 8) KFA_IN_REG(kfa_ppc[n], 3 + n, 4);   /* SysV ppc32 */
+    KFA_ON_STACK(8 + 4 * (n - 8), 4);       /* above the back chain and the LR save word */
+#elif defined(TARGET_RISCV)
+    if (n < 8) KFA_IN_REG(kfa_a[n], 10 + n, (int)sizeof(target_ulong));   /* x10-x17 */
+    KFA_ON_STACK((int)sizeof(target_ulong) * (n - 8), (int)sizeof(target_ulong));
+#elif defined(TARGET_LOONGARCH)
+    if (n < 8) KFA_IN_REG(kfa_a[n], 4 + n, 8);     /* r4-r11 */
+    KFA_ON_STACK(8 * (n - 8), 8);
+#else
+#error "panda_kernel_func_arg_loc() not implemented for target architecture."
+#endif
+    return false;
+}
+
+#undef KFA_IN_REG
+#undef KFA_ON_STACK
+
+bool panda_kernel_func_arg(CPUState *cpu, int n, uint64_t *value) {
+    panda_arg_loc loc;
+    if (!value || !panda_kernel_func_arg_loc(cpu, n, &loc)) {
+        return false;
+    }
+    CPUArchState *env = cpu_env(cpu);
+    uint64_t v = 0;
+    if (loc.kind == PANDA_ARG_IN_REG) {
+#if defined(TARGET_I386)
+        v = env->regs[loc.reg];
+#elif defined(TARGET_ARM)
+#if defined(TARGET_AARCH64)
+        if (is_a64(env)) {
+            v = env->xregs[loc.reg];
+        } else
+#endif
+        v = env->regs[loc.reg];
+#elif defined(TARGET_MIPS)
+        v = env->active_tc.gpr[loc.reg];
+#elif defined(TARGET_PPC) || defined(TARGET_RISCV) || defined(TARGET_LOONGARCH)
+        v = env->gpr[loc.reg];
+#endif
+    } else {
+        uint8_t b[8];
+        target_ulong sp = panda_current_sp(cpu);
+        if (panda_virtual_memory_read(cpu, sp + loc.sp_offset, b, loc.size) < 0) {
+            return false;
+        }
+        for (int i = 0; i < loc.size; i++) {
+#if TARGET_BIG_ENDIAN
+            v = (v << 8) | b[i];
+#else
+            v |= (uint64_t)b[i] << (8 * i);
+#endif
+        }
+    }
+    if (loc.size == 4) {
+        v = (uint32_t)v;
+    }
+    *value = v;
+    return true;
+}
+
+
 /* (not kernel-doc)
  * panda_current_sp() - Get current guest stack pointer.
  * @cpu: Cpu state.
