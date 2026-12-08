@@ -285,6 +285,9 @@ class Sc2Trace:
         self.lock = threading.Lock()
         self.gen, self.armed, self.toggling, self.toggled_run = 0, True, False, False
         self.toggled = [0.0]                # [gen // 2]: when the generation began
+        # [gen // 2]: a time by which the engine had applied the toggle (sure_armed), and the
+        # vCPU that toggled with the generation it waits for
+        self.applied, self.applied_wait = {0: 0.0}, None
         self.on = False
         self.events = []
         self.children = 0
@@ -427,6 +430,11 @@ class Sc2Trace:
         return [env.regs[i] & M32 for i in range(6)], env.regs[0] & M32
 
     def record(self, kind, cpu, pc, ctx, on_all_no=None):
+        w = self.applied_wait
+        if w is not None and w[0] == cpu.cpu_index:
+            # the toggling vCPU's next event: the engine's work for the toggle is done
+            self.applied_wait = None
+            self.applied[w[1]] = time.monotonic()
         t = self.tls
         if not hasattr(t, "idp"):
             t.idp, t.flp = self.ffi.new("uint64_t *"), self.ffi.new("uint32_t *")
@@ -460,9 +468,9 @@ class Sc2Trace:
                                  args if kind == ENTER else [0] * 6, pc, ret if kind == RETURN else 0,
                                  arg6, t.flp[0], self.gen, now))
         if kind == ENTER and self.toggling and now - self.toggled[-1] > TOGGLE_MS / 1000:
-            self.toggle()
+            self.toggle(cpu=cpu.cpu_index)
 
-    def toggle(self, armed=None):
+    def toggle(self, armed=None, cpu=None):
         """Remove the return callback, or add it again (TOGGLE), from a vCPU's callback; the
         generation is odd while it changes, and toggled[gen] the time it became gen"""
         # from a callback, never wait: another vCPU may hold the lock while syscalls2 waits for
@@ -482,19 +490,33 @@ class Sc2Trace:
             self.armed = want
             self.gen += 1
             self.toggled.append(time.monotonic())
+            if cpu is not None:
+                self.applied_wait = (cpu, self.gen // 2)
         finally:
             self.lock.release()
 
     def sure_armed(self, t, tn):
         """Was the return callback there from the call t's entry to the task's next entry tn,
-        with a margin for a vCPU whose entry was decided before a toggle it saw?"""
+        and had the engine applied the arm when t entered?
+
+        Adding the callback arms the engine's returns from the toggling vCPU's callback, but
+        the engine applies it later, as safe work with the vCPUs stopped (a translation flush,
+        then every pending call dropped): a call entered before that work ran is dropped
+        without a return. That work usually runs well under a millisecond after the toggle, but
+        it waits for every vCPU to leave its translated code (one may be waiting in a Python
+        callback), and on a loaded host it took up to 6 ms (riscv64, 4 vCPUs), so a fixed margin
+        is not enough. The toggling vCPU runs nothing until the work is done, so its next event
+        comes after it (applied); a vCPU's entry callback ends before the work can start, so an
+        entry recorded after that event was made after the arm took effect."""
         if not self.toggled_run:
             return True
+        applied = self.applied.get(t.gen // 2)
         return (tn is not None and t.gen == tn.gen and t.gen % 4 == 0 and
-                t.t - self.toggled[t.gen // 2] > 0.002)
+                applied is not None and t.t > applied)
 
     def start(self, toggling=False):
         self.gen, self.toggled = 0, [time.monotonic()]
+        self.applied, self.applied_wait = {0: self.toggled[0]}, None
         self.toggling = self.toggled_run = toggling
         self.events = []
         self.typed = defaultdict(list)
@@ -881,7 +903,7 @@ def drive():
             break
         st1 = trace.stats()
         R[name + " stats"] = {k: st1[k] - st0[k] for k in st1}
-        R[name + " toggle"] = (trace.toggled_run, list(trace.toggled))
+        R[name + " toggle"] = (trace.toggled_run, list(trace.toggled), dict(trace.applied))
     R["stats"] = trace.stats()
     trace.toggling = False
     panda.end_analysis()
@@ -895,7 +917,7 @@ for name, _, _ in WORKLOADS[arch]:
         C.check(f"{name}: ran", False, R.get(name + " hung", "the guest stopped before it"))
         continue
     ftrace, trap, lost, overrun, rc = R[name]
-    trace.toggled_run, trace.toggled = R[name + " toggle"]
+    trace.toggled_run, trace.toggled, trace.applied = R[name + " toggle"]
     want = "3" if name.endswith("threads") else "0"
     C.check(f"{name}: the workload exited {want}", rc == want, rc)
     n, per_cpu, moved, restarted = check(name, ftrace, trap, lost, overrun)
