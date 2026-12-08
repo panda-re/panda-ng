@@ -81,6 +81,7 @@ typedef struct ScRec {
     uint64_t rflags;                    /* SC_W_CHILD: a shared_child number; SC_R_HANDLER: a
                                          * return went elsewhere (a signal handler runs) */
     uint64_t usp;                       /* the user stack pointer at the entry */
+    uint64_t root;                      /* a ctx_replace call's address space at the entry */
     PandaSyscallCall c;                 /* then the consumer's data */
 } ScRec;
 
@@ -112,6 +113,7 @@ enum {
     SC_R_HANDLER = 1u << 3,             /* ScRec.rflags only: a signal handler ran */
     SC_R_CHILD = 1u << 4,               /* ScRec.rflags only: its child under its own key
                                          * returned (delivered once) */
+    SC_W_CTX = 1u << 5,                 /* a ctx_replace number (kept by the general entry) */
 };
 
 /* Where a number's deliveries go (panda_syscall_route): fn[0] its entries, fn[1] its returns */

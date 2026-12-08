@@ -18,7 +18,8 @@
  *   - at the call's return address (pc + len): its return;
  *   - at its restart address (the trap instruction, pc; for an ABI with ret_skip, the
  *     instruction it skips): its return, flagged RESTART (the kernel restarts it);
- *   - elsewhere, for a ctx_replace call (execve): the call ends (ENDED, no return value);
+ *   - elsewhere in another address space, for a ctx_replace call (execve): the call ends
+ *     (ENDED, no return value); in its own, it failed into a signal handler (below);
  *   - elsewhere, otherwise: a signal handler runs first; the call stays pending, and the
  *     handler's own calls stack above it.
  * A 0 return at the return address of a pending shared_child call (vfork, clone), made in the

@@ -190,8 +190,8 @@ pending. For the returning task's newest pending call:
 |---|---|
 | the call's return address (`pc + len`: past the trap and the ABI's `ret_skip` bytes) | its return; popped |
 | its restart address (`pc`; with `ret_skip`, the instruction past the trap) | its return, `RESTART`; popped |
-| elsewhere, a `ctx_replace` call | `ENDED`; popped |
-| elsewhere | a signal handler runs first: the call stays pending, and the handler's own calls stack above it (newest first) until `rt_sigreturn` brings the task back |
+| elsewhere in another address space, a `ctx_replace` call | `ENDED`; popped |
+| elsewhere (a `ctx_replace` call too, in its own address space: it failed) | a signal handler runs first: the call stays pending, and the handler's own calls stack above it (newest first) until `rt_sigreturn` brings the task back |
 
 Once a call's return has gone elsewhere, a return to its return or restart address pairs it only
 with the user stack pointer it entered with: a handler runs on a frame of its own, and a handler

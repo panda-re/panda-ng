@@ -294,6 +294,7 @@ static bool sc_keep_late(ScState *P, CPUState *cpu, CPUArchState *env, ScAbi *A,
     r->kb = kb;
     r->rflags = sc_bit(A->abi.shared_child, sc_index(&A->abi, slot->nr)) ? SC_W_CHILD : 0;
     r->usp = sc_user_sp(env);
+    r->root = sc_root(env);
     memcpy(&r->c, slot, P->slot_stride);
     r->c.key = kt == PANDA_TASK_KEY_CALL ? ka ^ kb : ka;
     r->c.keytype = kt;
@@ -383,6 +384,7 @@ static void sc_enter(ScState *P, ScAbi *A, CPUState *cpu, CPUArchState *env, uns
         r->kb = kb;
         r->rflags = w & SC_W_CHILD;
         r->usp = sc_user_sp(env);
+        r->root = sc_root(env);
         c = &r->c;
         sc_fill(false, A, v, ci, env, c, nr, pc, len);
         c->key = kt == PANDA_TASK_KEY_CALL ? ka ^ kb : ka;
@@ -588,8 +590,9 @@ void sc_return_other(CPUArchState *env, unsigned s, unsigned w, uint64_t bt, ScR
     } else if (pc == restart) {
         flags |= PANDA_SYSCALL_RESTART;
         v->st.restarts++;
-    } else if (sc_bit(A->abi.ctx_replace, i)) {
-        /* it succeeded (execve): no return */
+    } else if (sc_bit(A->abi.ctx_replace, i) && sc_root(env) != r->root) {
+        /* it succeeded (execve: in a new address space): no return. One that failed and
+         * returns into a signal handler stays in its own, and is pending as below. */
         v->st.ended++;
         if (r->rflags & SC_W_CHILD) {
             sc_watch_del(P, r, r->c.id);
@@ -1149,6 +1152,9 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
     }
     if (want && sc_bit(A->abi.shared_child, i)) {
         want |= SC_W_CHILD;
+    }
+    if (want && sc_bit(A->abi.ctx_replace, i)) {
+        want |= SC_W_CTX;
     }
     old = qatomic_read(&A->want[i]);
     if (old == want) {
