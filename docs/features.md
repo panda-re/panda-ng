@@ -200,11 +200,11 @@ ABI declarations and pairs each return with its call by task (panda/syscall-pair
 
 Run a callback when the guest reaches an address, optionally only in one address space (the hooks plugin).
 
-**Use it:** `hooks` (plugin)
+**Use it:** `hooks` (plugin), `panda_kernel_func_arg`, `panda_kernel_func_arg_loc`
 
 **Docs:** [docs/guides/python.md#callbacks](guides/python.md#callbacks), [plugins/hooks/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/hooks/README.md)
 
-**Tests:** `tests/calls.py`, `tests/hookalias.py`, `tests/hooks.py`, `tests/hooks_rr.py`, `tests/static/hooks_events.py`
+**Tests:** `tests/calls.py`, `tests/hookalias.py`, `tests/hooks.py`, `tests/hooks_rr.py`, `tests/static/hooks_events.py`, `tests/kernel_func_arg.py`
 
 
 <a id="hypercalls"></a>
