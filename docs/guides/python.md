@@ -250,7 +250,8 @@ The other kinds of callback:
   magic number as its first system-call argument (through the hypercaller plugin); read the rest
   with `panda.arch.get_arg(cpu, n, convention="syscall")`.
 - `@panda.hook(addr, kernel=False)` runs when the guest starts a block at `addr` (through the
-  hooks plugin).
+  hooks plugin). It returns a `Hook` handle shaped like a callback's: `enable()`, `disable()`,
+  `delete()`, and `proc_filter`, which `proc_filter=`, `procname=` and `pid=` set when it is added.
 
 Memory callbacks (`virt_mem_after_read` and the rest) work once registered. A registered memory
 callback instruments every load or store even while it is disabled, so register them when you
