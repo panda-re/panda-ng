@@ -345,6 +345,50 @@ int panda_proc_filter_add(const PandaProcFilterSpec *spec);
  */
 int panda_proc_filter_status(const char **why);
 
+/*
+ * Status records: whether one process-aware thing (a filter, a callback or hook with a filter
+ * mask, the provider's task-switch watch) is active, and if not, why. Each is computed when
+ * asked, from state the engine already keeps; nothing is added to any dispatch path. Any thread.
+ */
+typedef enum panda_watch_state {
+    PANDA_WATCH_ACTIVE = 0,         /* it runs where its filters match */
+    PANDA_WATCH_PENDING = 1,        /* not yet: it becomes active without the caller doing more
+                                       (a provider loads, or pairs with the kernel) */
+    PANDA_WATCH_UNAVAILABLE = 2,    /* it never runs as things stand: the reason says what to change */
+    PANDA_WATCH_DISABLED = 3,       /* turned off by its owner (panda_disable_callback) */
+} panda_watch_state;
+
+typedef struct PandaWatchStatus {
+    int32_t state;                  /* panda_watch_state */
+    int32_t code;                   /* the reason, a panda_why (PANDA_WHY_*, panda/proc-provider.h);
+                                       PANDA_WHY_NONE when active */
+    const char *source;             /* who decided: "engine", or the provider's name (static) */
+    char reason[320];               /* the reason in words ("" when active and nothing to add) */
+} PandaWatchStatus;
+
+/** panda_why_name() - A panda_why's short name ("no_provider", ...), or "unknown". */
+const char *panda_why_name(int code);
+
+/**
+ * panda_proc_watch_status() - Whether the process provider follows the guest's tasks: what every
+ * process filter, and per-process coverage, depends on. Return: the state, as in @out.
+ */
+int panda_proc_watch_status(PandaWatchStatus *out);
+
+/**
+ * panda_proc_filter_status_of() - Filter @id's status. Return: its state, or -EINVAL when no
+ * filter @id is registered.
+ */
+int panda_proc_filter_status_of(int id, PandaWatchStatus *out);
+
+/**
+ * panda_proc_mask_status() - The status of something that runs only under the filters in @mask
+ * (a callback's or a hook's process mask): active if any of them is (a mask of 0 runs in every
+ * process: active); unavailable with PANDA_WHY_FILTER_REMOVED when none of them is registered.
+ * Return: the state, as in @out.
+ */
+int panda_proc_mask_status(uint64_t mask, PandaWatchStatus *out);
+
 /**
  * panda_proc_filter_remove() - Unregister filter @id (its bit clears in every mask). 0, or -EINVAL.
  * A later panda_proc_filter_add() may return the same id: a callback or hook that still has the
@@ -541,6 +585,20 @@ void panda_disable_callback_helper(void *plugin, panda_cb_type type, panda_cb* c
  */
 bool panda_callback_set_proc_filter_helper(void *plugin, panda_cb_type type, panda_cb *cb,
                                            uint64_t mask);
+
+/**
+ * panda_callback_type_status() - The status a callback of @type with process mask @mask has
+ * while enabled: unavailable with PANDA_WHY_TYPE_UNFILTERABLE when @mask is set and @type's
+ * dispatcher checks no filter, else panda_proc_mask_status(@mask). Return: the state.
+ */
+int panda_callback_type_status(panda_cb_type type, uint64_t mask, PandaWatchStatus *out);
+
+/**
+ * panda_callback_status() - A registered callback's status (@cb by pointer, as for
+ * panda_callback_set_proc_filter_helper): disabled, or panda_callback_type_status of its type
+ * and process mask. Return: the state, or -ENOENT when @plugin has no such callback.
+ */
+int panda_callback_status(void *plugin, panda_cb_type type, panda_cb *cb, PandaWatchStatus *out);
 
 
 /**

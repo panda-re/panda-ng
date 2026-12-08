@@ -1263,6 +1263,12 @@
             python3 ${./.}/tests/static/vanilla_inventory.py
             touch $out
           '';
+          # The process status records' decision, cut out of panda_proc.c, against a table; no
+          # dispatch path asks for a status (no engine build).
+          proc-status = pkgs.runCommandCC "proc-status-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 ${./.}/tests/static/proc_status.py
+            touch $out
+          '';
           # The checks that run test scripts are the ones the scripts' PANDA_TEST metadata names
           # (tests/static/flake_checks.py; tests/README.md, "Running tests").
           flake-checks = pkgs.runCommand "flake-checks-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''

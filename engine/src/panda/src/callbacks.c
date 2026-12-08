@@ -33,6 +33,7 @@ PANDAENDCOMMENT */
 #include "panda/callbacks/cb-trampolines.h"
 #include "panda/callbacks/cb-support.h"
 #include "panda/events-internal.h"
+#include "panda/proc-provider.h"
 #include "panda/panda_qemu_plugin_helpers.h"
 
 #include "qemu/rcu.h"
@@ -1338,6 +1339,55 @@ uint64_t panda_callback_get_proc_filter(void *plugin, panda_cb_type type, panda_
         }
     }
     return 0;
+}
+
+int panda_callback_type_status(panda_cb_type type, uint64_t mask, PandaWatchStatus *out)
+{
+    if (mask && (type >= PANDA_CB_LAST || !panda_callback_proc_filter_supported(type))) {
+        out->state = PANDA_WATCH_UNAVAILABLE;
+        out->code = PANDA_WHY_TYPE_UNFILTERABLE;
+        out->source = "engine";
+        snprintf(out->reason, sizeof(out->reason), "%s cannot carry a process filter: only the "
+                 "block, instruction and memory execution callbacks can",
+                 type < PANDA_CB_LAST ? callback_name(type) : "this callback type");
+        return out->state;
+    }
+    return panda_proc_mask_status(mask, out);
+}
+
+int panda_callback_status(void *plugin, panda_cb_type type, panda_cb *cb, PandaWatchStatus *out)
+{
+    uint64_t mask = 0;
+    bool found = false, enabled = false;
+
+    if (type >= PANDA_CB_LAST || !cb) {
+        return -ENOENT;
+    }
+    WITH_QEMU_LOCK_GUARD(&panda_cbs_lock) {
+        panda_cb_with_context trampoline = panda_get_cb_trampoline(type);
+        for (panda_cb_list *plist = panda_cbs[type]; plist != NULL && !found; plist = plist->next) {
+            if (plist->owner == plugin &&
+                (plist->entry.cbaddr == cb->cbaddr ||
+                 (plist->entry.cbaddr == trampoline.cbaddr &&
+                  ((panda_cb *)plist->context)->cbaddr == cb->cbaddr))) {
+                found = true;
+                enabled = plist->enabled;
+                mask = qatomic_read(&((PandaCallbackEntry *)plist)->proc_mask);
+            }
+        }
+    }
+    if (!found) {
+        return -ENOENT;
+    }
+    if (!enabled) {
+        out->state = PANDA_WATCH_DISABLED;
+        out->code = PANDA_WHY_DISABLED;
+        out->source = "engine";
+        snprintf(out->reason, sizeof(out->reason), "disabled (panda_disable_callback); "
+                 "panda_enable_callback runs it again");
+        return out->state;
+    }
+    return panda_callback_type_status(type, mask, out);
 }
 
 /**

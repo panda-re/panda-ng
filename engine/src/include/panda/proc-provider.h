@@ -71,8 +71,8 @@ enum {
 };
 
 /* Why something does not (yet) follow the guest's tasks: can_follow's reason codes, and the
- * engine's own (NO_PROVIDER). The same codes, with the text beside them, are meant for a later
- * per-filter status. */
+ * engine's own (NO_PROVIDER and the ones after OTHER). The status records (PandaWatchStatus,
+ * panda_api.h) carry them, with the text beside them. New codes go at the end. */
 typedef enum panda_why {
     PANDA_WHY_NONE = 0,             /* nothing missing: it follows */
     PANDA_WHY_NO_PROVIDER,          /* no process provider is registered (filters wait for one) */
@@ -81,6 +81,11 @@ typedef enum panda_why {
     PANDA_WHY_CAP_MISSING,          /* no way to read the current task, its pid or its name */
     PANDA_WHY_HOOK_FAILED,          /* the task-switch report could not be put in */
     PANDA_WHY_OTHER,                /* another reason: the text says */
+    PANDA_WHY_TYPE_UNFILTERABLE,    /* the callback type's dispatcher checks no process filter */
+    PANDA_WHY_FILTER_REMOVED,       /* none of its filters is registered any more */
+    PANDA_WHY_DISABLED,             /* its owner disabled it */
+    PANDA_WHY_STRICT_UNBOUND,       /* no provider once startup was over, in strict mode: startup
+                                       failed (PANDA_EVENTS_STRICT) */
 } panda_why;
 
 /* Register @p (static storage) as the process provider; 0, or -1 when another one is registered. */
