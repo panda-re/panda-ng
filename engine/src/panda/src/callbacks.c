@@ -1556,29 +1556,35 @@ static void panda_flush_tb_work(CPUState *cpu, run_on_cpu_data unused)
     }
 }
 
-/* The flush runs as exclusive work, so the CPU loop checks nothing for it. Each requester
- * queues the work on its own vCPU (from outside a vCPU: on the first). A vCPU runs its queued
- * work before it executes another TB, so a requesting vCPU runs no more guest code until a flush
- * that comes after its request: its own work's, or one that found the flag set by its request.
- * The vCPUs are asked to leave their TBs, so the flush comes before any more guest code runs
- * anywhere (a callback registered from a hypercall sees the very next block instrumented).
- * Without a vCPU, or without TCG, nothing is translated and there is nothing to flush. */
+/* The flush runs as exclusive work, so the CPU loop checks nothing for it. A requesting vCPU
+ * queues the work on itself; a vCPU runs its queued work before it executes another TB, so it
+ * runs no more guest code until a flush that comes after its request: its own work's, or one that
+ * found the flag set by its request. A request from outside a vCPU (the main thread: a plugin
+ * loaded, unloaded, or a consumer released while the vCPUs are paused) queues the work on every
+ * vCPU, so that none of them executes a TB translated before the request: such a TB may call
+ * into state or code that is gone once the request's caller returns. The first work to run
+ * flushes, the others find the flag clear. The vCPUs are asked to leave their TBs, so the flush
+ * comes before any more guest code runs anywhere (a callback registered from a hypercall sees
+ * the very next block instrumented). Without a vCPU, or without TCG, nothing is translated and
+ * there is nothing to flush. */
 void panda_do_flush_tb(void)
 {
-    CPUState *cpu = current_cpu ? current_cpu : first_cpu;
+    CPUState *self = current_cpu, *cpu;
 
-    if (!cpu || !tcg_enabled()) {
+    if (!first_cpu || !tcg_enabled()) {
         return;
     }
     qatomic_set_mb(&panda_please_flush_tb, true);   /* ordered after the change that asked for it */
-    if (!qemu_cpu_is_self(cpu)) {
-        async_safe_run_on_cpu(cpu, panda_flush_tb_work, RUN_ON_CPU_NULL);
-    } else if (panda_flush_queued_self != cpu) {
-        /* one queued on this vCPU and not yet started serves this request too */
-        panda_flush_queued_self = cpu;
-        async_safe_run_on_cpu(cpu, panda_flush_tb_work, RUN_ON_CPU_NULL);
-    }
     RCU_READ_LOCK_GUARD();
+    if (!self || !qemu_cpu_is_self(self)) {
+        CPU_FOREACH(cpu) {
+            async_safe_run_on_cpu(cpu, panda_flush_tb_work, RUN_ON_CPU_NULL);
+        }
+    } else if (panda_flush_queued_self != self) {
+        /* one queued on this vCPU and not yet started serves this request too */
+        panda_flush_queued_self = self;
+        async_safe_run_on_cpu(self, panda_flush_tb_work, RUN_ON_CPU_NULL);
+    }
     CPU_FOREACH(cpu) {
         cpu_exit(cpu);
     }

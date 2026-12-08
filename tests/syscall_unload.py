@@ -34,9 +34,7 @@ GAPS = {"loaded again with pandare2's handle kept, it pairs":
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "riscv64"], plugins=["syscalls2"],
-                  variants=dict(smp=dict(values=[4], default=4)), timeout=1800,
-                  xfail=[dict(when=dict(), reason="the engine crashes (SIGSEGV in sc_keep_k): blocks "
-                              "translated before the consumer's release read its state after it is NULL")])
+                  variants=dict(smp=dict(values=[4], default=4)), timeout=1800)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
