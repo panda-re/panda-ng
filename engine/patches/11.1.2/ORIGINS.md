@@ -14,14 +14,13 @@ Every patch in this series carries two trailers before its `---`:
     in `engine/src/`, not in patches);
   - `panda-re/qemu`: from panda-re/qemu, panda-ng's earlier QEMU fork (the `pandang` series);
   - `penguin`: from rehosting/qemu_builder, penguin's QEMU series;
-  - `ac88u`: from the ac88u external-board work;
   - `new`: written for panda-ng.
 
 The trailers are part of each commit message in an `import-series.sh` tree, so
 `export-series.sh` keeps them. Add both to a new patch, and update this table when the series
 changes (the export does not rewrite this file). "Uncertain" in a note marks a judgement call.
 
-Counts: new 78, penguin 25, panda-re/qemu 6, ac88u 2.
+Counts: new 86, penguin 25, panda-re/qemu 6.
 
 | # | subject | origin | license | note |
 |---|---|---|---|---|
@@ -92,8 +91,8 @@ Counts: new 78, penguin 25, panda-re/qemu 6, ac88u 2.
 | 0065 | replay: the replay mutex pairs on its holder, not on replay_mode | new | GPL-2.0-or-later |  |
 | 0066 | accel/tcg: rr vCPU loop takes the replay mutex if replay started under it | new | GPL-2.0-or-later AND MIT |  |
 | 0067 | replay: the replay vmstate registers once and saves with no log open; a second begin works | new | GPL-2.0-or-later AND MIT |  |
-| 0068 | module: load panda modules by path, checked against their target and a panda ABI hash | ac88u | GPL-2.0-only AND GPL-2.0-or-later | UNCERTAIN: from the extboard probe that loaded the ac88u board as a .so |
-| 0069 | vl: -M PATH[:NAME] and -module PATH load panda modules | ac88u | GPL-2.0-or-later AND MIT | UNCERTAIN: from the extboard probe that loaded the ac88u board as a .so |
+| 0068 | module: load panda modules by path, checked against their target and a panda ABI hash | new | GPL-2.0-only AND GPL-2.0-or-later | from an external-board probe that loaded a board as a .so |
+| 0069 | vl: -M PATH[:NAME] and -module PATH load panda modules | new | GPL-2.0-or-later AND MIT | from an external-board probe that loaded a board as a .so |
 | 0070 | hw/core: build the configurable machine and its QAPI schema | new | GPL-2.0-or-later |  |
 | 0071 | replay: a snapshot load judges its virtual timers at the loaded clock | new | GPL-2.0-or-later AND MIT |  |
 | 0072 | replay: mark the begin-record start snapshot; refuse loads while recording | new | GPL-2.0-or-later AND MIT |  |
@@ -140,3 +139,5 @@ Counts: new 78, penguin 25, panda-re/qemu 6, ac88u 2.
 | 0113 | target/arm: don't drive the timer lines while loading the CPU's state | new | GPL-2.0-or-later | fixes 0023: cpu_post_load() recomputes the EL1 generic timers on every aarch64 TCG load (virt-count subsection) and drove their output lines into the GIC before the GIC's section loaded, clearing the CPU's restored IRQ line; a snapshot taken with the virtual timer fired but not yet taken then hung in WFI after loadvm. Now it only re-arms the timers (arm_gt_rearm_el1_timers()); the existing resync at VM start drives the lines |
 | 0114 | plugins: let the embedding emit its own ops at TB entry | new | GPL-2.0-or-later | qemu_plugin_register_vcpu_tb_exec_gen(): a function called at translation at the TB entry injection point emits TCG ops of its own (block coverage appends the pc to a per-vCPU buffer inline, with a helper call only when the buffer is full) |
 | 0115 | panda: asid_changed on loongarch CSR.ASID writes | new | GPL-2.0-or-later |  |
+| 0116 | replay: stop when a refused exception can never be replayed | new | GPL-2.0-or-later AND LGPL-2.1-or-later | replay refuses an exception the guest raised when the log's next event is not it, and the exception stays pending, so no instruction can run; if the log still wants instructions first, replay_exception_refused() reports the divergence (instruction count, exception, pc, instructions left) through replay_sync_error() after 100 refusals at the same instruction count and pc, instead of spinning forever; the other direction from 0112 |
+| 0117 | replay: x-rr-begin-record refuses a writable disk not behind blkreplay | new | GPL-2.0-or-later | such a disk's I/O is not in the log, so the recording could not be replayed; x-rr-begin-record refuses to start (before it changes anything) and names each disk; pflash (synchronous I/O) and read-only disks are allowed; x-rr-begin-replay still only reports them |

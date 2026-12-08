@@ -616,7 +616,8 @@ class Panda(TaintMixin):
             return args
 
         if self.qcow and rr and self.arch_name not in rr_disk:
-            logger.warning(f"record: no blkreplay disk for {self.arch_name}; a replay may diverge on disk I/O")
+            logger.warning(f"record: no blkreplay disk for {self.arch_name}; starting a recording will be "
+                           "refused while the disk is writable")
         # A replay builds the recording's machine (run_replay): the recordable one.
         start = len(self.panda_args)
         self.panda_args += machine_args(rr)
