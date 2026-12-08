@@ -25,6 +25,7 @@ a shell, while a shell loop runs on the other vCPU. Checks:
 """
 import argparse
 import base64
+import itertools
 import os
 import sys
 
@@ -65,6 +66,8 @@ LONG = "pflongname_abcdefghij"      # comm: pflongname_abcd
 NAMES = {"pfexact": "/tmp/pfexact", "pfpre_a": "/tmp/pfpre_a", "pfpre_b": "/tmp/pfpre_b",
          "pfother": "/tmp/pfother", LONG[:15]: "/tmp/" + LONG, "pfvictim": "/tmp/pfvictim"}
 F = {}          # filter id -> (kind, value)
+ADDING = {}     # filters being added, or added but not seen by every vCPU yet: id -> (kind, value)
+GRACE = {}      # id -> the vCPUs whose next switch may not see it yet
 S = {"checks": {}, "prog": set(), "pending": {}, "midexec": 0, "bad": [], "events": 0, "badev": [], "last": {}, "firsts": {}, "victim": None, "reuse": 0, "victim_runs": set(), "matchbad": 0}
 
 
@@ -72,9 +75,9 @@ def name_is(name, w):
     return name == w or (len(w) > 15 and len(name) == 15 and w[:15] == name)
 
 
-def expected(pid, start, name):
+def expected(pid, start, name, filters=None):
     mask = 0
-    for fid, (kind, v) in F.items():
+    for fid, (kind, v) in dict(F if filters is None else filters).items():   # F changes on other threads
         ok = {"name": lambda: any(name_is(name, w) for w in v),
               "prefix": lambda: any(name.startswith(w) if len(w) <= 15 else (len(name) == 15 and w[:15] == name)
                                     for w in v),
@@ -84,7 +87,36 @@ def expected(pid, start, name):
 
 
 def add(kind, v, **kw):
-    F[panda.proc_filter_add(**kw)] = (kind, v)
+    # The engine evaluates a new filter at the next switch it notes, and every vCPU's mask again
+    # before its next block, but a switch it noted just before the add can reach the checks here
+    # after the add (its callbacks wait for the GIL): until a vCPU's first switch after the add
+    # returns, its mask may lack the filter. Its id is the lowest free one (none are removed).
+    fid = min(set(range(64)) - set(F) - set(ADDING))
+    ADDING[fid] = (kind, v)
+    got = panda.proc_filter_add(**kw)
+    assert got == fid, (got, fid)
+    F[fid] = (kind, v)
+    GRACE[fid] = set(range(opt.smp))
+
+
+def exact(i, key, mask):
+    """mask is the filters process key satisfies, but for filters vCPU i may not see yet."""
+    f = {**F, **ADDING}
+    late = [k for k in f if k in ADDING and (k not in GRACE or i in GRACE.get(k, ()))]
+    for n in range(len(late) + 1):
+        for drop in itertools.combinations(late, n):
+            if mask == expected(*key, filters={k: v for k, v in f.items() if k not in drop}):
+                return True
+    return False
+
+
+def seen(i):
+    """vCPU i's switch has been checked: from here its masks have every added filter."""
+    for k, g in list(GRACE.items()):
+        g.discard(i)
+        if not g:
+            GRACE.pop(k, None)
+            ADDING.pop(k, None)
 
 
 def truth(cpu):
@@ -105,7 +137,7 @@ def changed(cpu, old, new):
     S["events"] += 1
     key = truth(cpu)
     if old == new or old != S["last"].get(i, 0) or panda.proc_filter_mask(cpu) != new or \
-            (key is not None and "gone" not in U and expected(*key) != new):
+            (key is not None and "gone" not in U and not exact(i, key, new)):
         S["badev"].append((i, key, hex(old), hex(new), hex(S["last"].get(i, 0))))
     S["last"][i] = new
 
@@ -127,6 +159,9 @@ def check(cpu, where):
             return
         S["victim_runs"].add(key[:2])
     mask, want = panda.proc_filter_mask(cpu), expected(*key)
+    if mask != want and exact(i, key, mask):
+        want = mask
+    seen(i)
     S["checks"][where] = S["checks"].get(where, 0) + 1
     if where == "exec" and key[2] in NAMES and key not in S["firsts"]:
         S["firsts"][key] = mask == want     # the program's start (its exec), before its first instruction
@@ -143,7 +178,7 @@ def check(cpu, where):
         S["pending"][key] = pend or (where, i, key, hex(mask), hex(want))
     elif mask != want and len(S["bad"]) < 20:
         S["bad"].append((where, i, key, hex(mask), hex(want)))
-    if any(panda.proc_filter_match(cpu, f) != bool(mask >> f & 1) for f in F):
+    if any(panda.proc_filter_match(cpu, f) != bool(mask >> f & 1) for f in list(F)):
         S["matchbad"] += 1
 
 
@@ -182,14 +217,26 @@ def drive():
     for _ in range(opt.runs):
         agent.run(loop + "/tmp/pfexact; /tmp/pfpre_a; /tmp/pfpre_b; /tmp/pfother; /tmp/" + LONG +
                   "; sh -c 'exec /tmp/pfexact'; sh -c 'exec /tmp/pfpre_b'; sh -c 'exec /tmp/pfother'; kill $!")
-    # pids recycle at 300 once pid_max is its least (RESERVED_PIDS + 1): the victims share one pid
-    agent.run("echo 301 > /proc/sys/kernel/pid_max; i=0; while [ $i -lt 320 ]; do (:); i=$((i+1)); done; "
-              "/tmp/pfvictim; /tmp/pfvictim; /tmp/pfvictim")
-    # the provider unloads with filters registered (the agent's pid filter matches here): every
-    # mask becomes 0, with a proc_filter_changed where it was not; new filters are refused
+    # pids recycle at 300 once pid_max is low (RESERVED_PIDS + 4): the 320 forks wrap the counter
+    # into the four pids 300-303, then pids go round them, so the first victim's pid comes back
+    # within the eight victims. One recyclable pid alone is too few: a kernel worker created at
+    # the wrong moment can hold it and every fork fails. pid_max goes back afterwards.
+    rc, out = agent.run("echo 304 > /proc/sys/kernel/pid_max; i=0; while [ $i -lt 320 ]; do (:); i=$((i+1)); done; "
+                        "i=0; while [ $i -lt 8 ]; do /tmp/pfvictim; i=$((i+1)); done; "
+                        "echo 32768 > /proc/sys/kernel/pid_max")
+    if rc != 0:
+        print("PROCFILTER-VICTIM", rc, repr(out[-400:]), flush=True)
+    # the provider unloads with filters registered: a busy loop with a pid filter keeps a vCPU's
+    # mask non-zero there, so every mask becomes 0, with a proc_filter_changed where it was not;
+    # new filters are refused
+    rc, out = agent.run("(while :; do :; done) >/dev/null 2>&1 & echo $!")
+    spin = int(out.split()[-1])
+    add("pid", spin, pid=spin)
+    agent.run("i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done")     # the loop runs on a vCPU
     n = S["events"]
     U["gone"] = True
     panda.unload_plugin("osi_isf")
+    agent.run(f"kill {spin}")
     agent.run("true")
     agent.run("/tmp/pfexact")
     U["events"] = S["events"] - n
