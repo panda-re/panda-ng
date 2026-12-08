@@ -1626,7 +1626,7 @@ vanilla_verified = false
 [[patch]]
 id = "0118"
 file = "engine/patches/11.1.2/0118-plugins-load-cpu_index-at-run-time-when-vCPUs-share-.patch"
-sha256 = "4f5341327741da4d84bc958a2fca3e6fffa524a552c7bbb003b054313194bbb3"
+sha256 = "a9f18ef27a53ce343ced634920cfc94c0610a0872a227489da2cbfd45f3d4fce"
 class = "upstream-fix-needs-off-path"
 capability = "plugin-vcpu-index"
 paths = ["accel/tcg/plugin-gen.c"]
