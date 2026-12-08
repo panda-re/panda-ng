@@ -700,6 +700,26 @@ static void sub_unref(PandaSub *s)
     }
 }
 
+/*
+ * A reference for an instance, unless the last one is gone: an unsubscribe may drop the
+ * registry's reference between open's check of `live` and this, and the free is then queued.
+ * Inside a read section the subscription's memory stays valid until the grace period ends, but
+ * once its count has reached 0 it must not be taken again (the free would be queued twice).
+ */
+static bool sub_ref_live(PandaSub *s)
+{
+    int r = qatomic_read(&s->refs);
+
+    while (r > 0) {
+        int seen = qatomic_cmpxchg(&s->refs, r, r + 1);
+        if (seen == r) {
+            return true;
+        }
+        r = seen;
+    }
+    return false;
+}
+
 /* --- Publishers ---------------------------------------------------------------------------- */
 
 static PandaEvent *event_declare(void *owner, const char *owner_label, const panda_event_desc *desc)
@@ -854,10 +874,9 @@ panda_event_instance panda_event_open(panda_event_id ev, void *args)
     for (unsigned i = 0; i < a->n; i++) {
         PandaSub *s = a->s[i].sub;
         size_t sz = a->s[i].data_size;
-        if (!qatomic_read(&s->live)) {
+        if (!qatomic_read(&s->live) || !sub_ref_live(s)) {
             continue;
         }
-        qatomic_inc(&s->refs);
         inst->e[inst->n].sub = s;
         inst->e[inst->n].data = sz ? (char *)inst + off : NULL;
         off += ROUND_UP(sz, 16);

@@ -81,6 +81,8 @@ STUBS = {
 #define qatomic_set(p, v) (*(p) = (v))
 #define qatomic_inc(p) (++*(p))
 #define qatomic_fetch_dec(p) ((*(p))--)
+#define qatomic_cmpxchg(p, o, n) \
+    ({ __typeof__(*(p)) _old = *(p); *(p) = _old == (o) ? (n) : _old; _old; })
 #define qatomic_rcu_read(p) (*(p))
 #define qatomic_rcu_set(p, v) (*(p) = (v))
 #define qatomic_load_acquire(p) (*(p))

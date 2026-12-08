@@ -28,8 +28,12 @@
 #define qatomic_store_release(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
 #define qatomic_rcu_read(p)         __atomic_load_n(p, __ATOMIC_ACQUIRE)
 #define qatomic_rcu_set(p, v)       __atomic_store_n(p, v, __ATOMIC_RELEASE)
+#ifndef UNIT_CMPXCHG_HOOK
+#define UNIT_CMPXCHG_HOOK(p) ((void)0)
+#endif
 #define qatomic_cmpxchg(p, o, n) ({                                                    \
     __typeof__(*(p)) _o = (o);                                                         \
+    UNIT_CMPXCHG_HOOK(p);                                                              \
     (void)__atomic_compare_exchange_n(p, &_o, n, false, __ATOMIC_SEQ_CST,              \
                                       __ATOMIC_SEQ_CST);                               \
     _o; })
