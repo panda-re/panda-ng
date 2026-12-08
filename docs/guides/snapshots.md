@@ -245,8 +245,7 @@ disabled.
 `procname=` (a name, or a list of names) and `pid=` make the filter for the callback:
 
 ```python
-panda.load_plugin("osi", {"disable-autoload": "true"})
-panda.load_plugin("osi_isf")
+panda = Panda(generic="debian-13-x86_64.json")  # a Linux image with its ISF: osi_isf loads by itself
 
 @panda.cb_before_block_exec(procname="md5sum")  # or procname=["md5sum", "sha1sum"], or pid=1234
 def blocks(cpu, tb):
@@ -256,9 +255,12 @@ def blocks(cpu, tb):
 Callbacks with the same `procname=` or `pid=` share one filter, removed with the last callback
 that uses it: `delete()`, its name registered again, or `proc_filter` set to a list without it.
 `procname=`, `pid=` and `proc_filter=` combine: the callback runs where any one of them matches,
-and its `proc_filter` lists every id. Registering one needs osi_isf loaded, with an ISF that gives
-the current task and pids (its capability report); otherwise registration raises `RuntimeError`,
-so a callback never silently matches nothing. Registration can come before `run()`.
+and its `proc_filter` lists every id. The filter needs a process provider, as any process filter
+does (above): pandare2 loads osi and osi_isf for it when the guest is Linux and the `generic=`
+image has an ISF, or you load them yourself; a filter still without one after startup fails it,
+with the reason. With osi_isf loaded, an ISF that does not give the current task and pids (its
+capability report) makes registration raise `RuntimeError`, so a callback never silently matches
+nothing. Registration can come before `run()`.
 `enable()` and `disable()` (and `enable_callback`, `disable_callback`) still apply on top: the
 callback runs while it is enabled and its filter matches.
 
