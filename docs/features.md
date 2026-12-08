@@ -192,7 +192,7 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 
 **Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
-**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pressure.py`, `tests/syscall_evict_age.py`, `tests/syscall_unload.py`, `tests/syscall_rr.py`, `tests/syscall_skip.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`
+**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pressure.py`, `tests/syscall_evict_age.py`, `tests/syscall_unload.py`, `tests/syscall_rr.py`, `tests/syscall_skip.py`, `tests/syscall_gaps.py`, `tests/syscalls_kvm.py`, `tests/syscalls_targets.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 

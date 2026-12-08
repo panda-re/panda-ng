@@ -79,6 +79,7 @@ import base64
 import importlib
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -243,6 +244,19 @@ if RACE and arch in AGENT_ARCH:
     WORKLOADS[arch] = [w for w in RACES(agent_key(machine.image)) if w[0] not in RACES_NOT_RUN]
 BYTE_ORDER = "big" if agent_key(machine.image) in ("mips", "mips64", "ppc", "ppc64") else "little"
 C = Checks(arch, GAPS)
+if arch in UNDECLARED and not os.environ.get("SYSCALL_TRUTH_CHILD"):
+    # The whole run in a child (syscalls2 may refuse to load, which aborts the process): its
+    # result is the arch's one gap
+    try:
+        p = subprocess.run([sys.executable] + sys.argv, env=dict(os.environ, SYSCALL_TRUTH_CHILD="1"),
+                           capture_output=True, text=True, timeout=1500)
+        out, rc = p.stdout + p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        out, rc = str(e.stdout or "") + str(e.stderr or ""), "timeout"
+    print("the arch's run, in a child:", *out.splitlines()[-40:], sep="\n  ")
+    C.gaps["syscalls2 reports the kernel's calls"] = UNDECLARED[arch]
+    C.check("syscalls2 reports the kernel's calls", rc == 0, f"the run's rc {rc}")
+    sys.exit(C.report(f"SYSCALL_TRUTH arch={arch}"))
 if arch not in WORKLOADS:
     print(f"syscall_truth: no workloads for {arch}")
     sys.exit(C.report("SYSCALL_TRUTH skipped"))
@@ -582,14 +596,7 @@ class Sc2Trace:
                                            "resolves", "call_key", "pending")}
 
 
-try:
-    trace = Sc2Trace()
-except Exception as e:
-    if arch not in UNDECLARED:
-        raise
-    C.gaps["syscalls2 reports the kernel's calls"] = UNDECLARED[arch]
-    C.check("syscalls2 reports the kernel's calls", False, f"syscalls2 does not load: {e}")
-    sys.exit(C.report(f"SYSCALL_TRUTH arch={arch}"))
+trace = Sc2Trace()
 
 LINE = re.compile(r"^\s*(.*)-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+\.\d+): sys_(enter|exit): NR (-?\d+) "
                   r"(?:\(([0-9a-f, ]*)\)|= (-?\d+))$")
@@ -1034,11 +1041,5 @@ if EVICT:
     C.check("every call with no return was evicted or not kept (no return lost otherwise)",
             MISSING[0] <= dropped, dict(missing=MISSING[0], evicted=st.get("evicted"),
                                         not_kept=st.get("not_kept")))
-if arch in UNDECLARED:
-    # one gap for the arch: every check of every workload
-    bad = [f"{n}: {d}" for n, (ok, d) in C.results.items() if not ok]
-    print("the arch's failed checks:", *bad, sep="\n  ")
-    C.results = {"syscalls2 reports the kernel's calls": (not bad, "; ".join(bad)[:2000])}
-    C.gaps["syscalls2 reports the kernel's calls"] = UNDECLARED[arch]
 sys.exit(C.report(f"SYSCALL_TRUTH arch={arch} smp={opt.smp} mode={MODE} set={opt.set} " +
                   " ".join(summary)))
