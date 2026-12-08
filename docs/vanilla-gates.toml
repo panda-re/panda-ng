@@ -953,7 +953,7 @@ vanilla_verified = false
 [[patch]]
 id = "0068"
 file = "engine/patches/11.1.2/0068-module-load-panda-modules-by-path-checked-against-th.patch"
-sha256 = "659b69135eb29190a7d1d4263f44cbaca335953172deb090748c3b3e414043ba"
+sha256 = "0ff2db6bd99d407f448646e8440424bdabefdb1c906052514606643fd52c6bfa"
 class = "startup-gate"
 capability = "dynamic-modules"
 paths = ["include/qemu/module.h", "include/qom/object.h", "meson.build", "plugins/meson.build", "qom/object.c", "util/module.c"]
@@ -967,7 +967,7 @@ vanilla_verified = false
 [[patch]]
 id = "0069"
 file = "engine/patches/11.1.2/0069-vl-M-PATH-NAME-and-module-PATH-load-panda-modules.patch"
-sha256 = "22ff1a4fca2f6b2c7b2123b9ce35ca5fa0a4737ccab24eea509ccafa306f02c8"
+sha256 = "84b5803d5a88ebed0a931cf234cb7610fc7638e41498a3949d244c64a35cc418"
 class = "startup-gate"
 capability = "dynamic-modules"
 paths = ["hw/core/meson.build", "qemu-options.hx", "system/vl.c"]
@@ -1926,4 +1926,32 @@ functions = ["panda_syscall_consumer", "panda_syscall_abi_declare", "panda_sysca
 gate_status = "consumer-gate-implemented-not-vanilla-verified"
 current_gate = "Nothing runs and no site changes until a consumer declares an ABI; reset, snapshot load and fast restore empty the pending set."
 required_action = "Refuse declarations in vanilla, or prove the declared path's snapshot and replay neutrality."
+vanilla_verified = false
+
+[[patch]]
+id = "0116"
+file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
+sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"
+class = "upstream-fix-needs-off-path"
+capability = "rr-log"
+paths = ["accel/tcg/cpu-exec.c", "include/exec/replay-core.h", "replay/replay.c"]
+functions = ["cpu_handle_exception", "replay_exception_refused"]
+hunk_contexts = ["static inline bool cpu_handle_exception(CPUState *cpu, int *ret)", "bool replay_exception(void);", "bool replay_has_exception(void)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Replay only: when replay refuses the pending exception while the log still wants instructions before its next event, 100 refusals at the same instruction count and pc stop the replay with a divergence error. Outside replay the call returns at once, and it is reached only on the refused-exception path."
+required_action = "Explicit vanilla must keep upstream's behavior of refusing the exception and retrying (no divergence check on the refused path)."
+vanilla_verified = false
+
+[[patch]]
+id = "0117"
+file = "engine/patches/11.1.2/0117-replay-x-rr-begin-record-refuses-a-writable-disk-not.patch"
+sha256 = "2a2015b8524bbed853baf213eb83b6d734ab0dbc1d2888b25f039c816a3a69a0"
+class = "runtime-gate"
+capability = "rr-runtime-switch"
+paths = ["replay/replay-begin.c", "qapi/replay.json"]
+functions = ["qmp_x_rr_begin_record", "rr_disks_unlogged"]
+hunk_contexts = ["#include \"hw/virtio/virtio-mmio.h\"", "static int ioeventfd_on(Object *obj, void *opaque)", "RrBeginRecordInfo *qmp_x_rr_begin_record(const char *snapshot,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Runs only in x-rr-begin-record (a panda-ng command; recording needs the record capability): refuses to start a recording while a writable disk other than pflash is not behind blkreplay. Nothing else calls it."
+required_action = "Explicit vanilla must select upstream behavior: x-rr-begin-record (0038) is not upstream, so vanilla refuses the command before this check is reached."
 vanilla_verified = false

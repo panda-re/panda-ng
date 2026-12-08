@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 14:34:21 -0500
+Subject: [PATCH] replay: x-rr-begin-record refuses a writable disk not behind
+ blkreplay
+
+A writable disk that is not behind blkreplay completes its I/O outside the
+log: in the replay the completions land at other instructions, the guest
+leaves the recording's path, and the replay stops with a divergence error
+(or, before the replay-side checks, never finished).  The recording was
+unreplayable from the start, but nothing said so until it was replayed.
+
+x-rr-begin-record now refuses to start while such a disk is attached,
+before it changes anything, and names each one (backend and device type).
+pflash does synchronous I/O and stays allowed; a read-only disk is not
+checked.  x-rr-begin-replay keeps reporting such disks in "unrecorded",
+so recordings made before this still replay as far as they can.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ qapi/replay.json      |  5 ++++-
+ replay/replay-begin.c | 43 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/qapi/replay.json b/qapi/replay.json
+index 29c55e07ac0a0eede8db15616c7dde52bb1219de..2ab8115847f4f3bb7e1f53a38845d56ccf29f86d 100644
+--- a/qapi/replay.json
++++ b/qapi/replay.json
+@@ -147,7 +147,10 @@
+ # Start recording a running VM: switch it to icount if needed, move
+ # its devices onto their replay paths, save the internal snapshot
+ # @snapshot and log to @file.  Replay with -icount
+-# ...,rr=replay,rrfile=@file,rrsnapshot=@snapshot.
++# ...,rr=replay,rrfile=@file,rrsnapshot=@snapshot.  Refuses to
++# start while a writable disk other than pflash is not behind
++# blkreplay: its I/O would not be in the log, and the recording
++# could not be replayed.
+ #
+ # @snapshot: internal snapshot saved at the start point
+ #
+diff --git a/replay/replay-begin.c b/replay/replay-begin.c
+index 18f7c337f94bfe2fad4712e0a3c8a3052be0b537..47ec71951bde669608e56a708c5142badc7555ff 100644
+--- a/replay/replay-begin.c
++++ b/replay/replay-begin.c
+@@ -38,6 +38,7 @@
+ #include "block/block_int.h"
+ #include "hw/virtio/virtio-pci.h"
+ #include "hw/virtio/virtio-mmio.h"
++#include "hw/block/flash.h"
+ #include "replay-internal.h"
+ #include "panda/hooks.h"
+ #include "system/panda-embed.h"
+@@ -114,6 +115,45 @@ static int ioeventfd_on(Object *obj, void *opaque)
+     return 0;
+ }
+ 
++/*
++ * A writable disk whose completions are not journalled (not behind
++ * blkreplay) makes a recording that cannot be replayed: its asynchronous
++ * completions land at different instructions in the replay, and the
++ * guest leaves the recording's path.  pflash does synchronous I/O, so its
++ * writes need no journal.  Lists the disks that would break the recording.
++ */
++static bool rr_disks_unlogged(Error **errp)
++{
++    g_autoptr(GString) s = g_string_new("");
++    BlockBackend *blk;
++
++    for (blk = blk_next(NULL); blk; blk = blk_next(blk)) {
++        BlockDriverState *bs = blk_bs(blk);
++        DeviceState *dev = blk_get_attached_dev(blk);
++
++        if (!bs || !dev || !blk_is_writable(blk)) {
++            continue;
++        }
++        if (bs->drv && !strcmp(bs->drv->format_name, "blkreplay")) {
++            continue;
++        }
++        if (object_dynamic_cast(OBJECT(dev), TYPE_PFLASH_CFI01) ||
++            object_dynamic_cast(OBJECT(dev), TYPE_PFLASH_CFI02)) {
++            continue;
++        }
++        g_string_append_printf(s, " %s (%s)", blk_name(blk),
++                               object_get_typename(OBJECT(dev)));
++    }
++    if (s->len) {
++        error_setg(errp, "writable disks not behind blkreplay (their I/O "
++                   "would not be in the log, so the recording could not be "
++                   "replayed; put each behind a blkreplay node, or make it "
++                   "read-only):%s", s->str);
++        return true;
++    }
++    return false;
++}
++
+ /*
+  * Everything begin-record and begin-replay do identically, so that the
+  * registration order of chardevs and network filters matches.
+@@ -275,6 +315,9 @@ RrBeginRecordInfo *qmp_x_rr_begin_record(const char *snapshot,
+     if (replay_check_blockers(errp)) {
+         return NULL;
+     }
++    if (rr_disks_unlogged(errp)) {
++        return NULL;
++    }
+     probe = fopen(file, "wb");
+     if (!probe) {
+         error_setg_errno(errp, errno, "cannot open '%s'", file);

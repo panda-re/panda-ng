@@ -113,3 +113,5 @@
 11.1.2/0113-target-arm-don-t-drive-the-timer-lines-while-loading.patch
 11.1.2/0114-plugins-let-the-embedding-emit-its-own-ops-at-TB-ent.patch
 11.1.2/0115-panda-asid_changed-on-loongarch-CSR.ASID-writes.patch
+11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch
+11.1.2/0117-replay-x-rr-begin-record-refuses-a-writable-disk-not.patch
