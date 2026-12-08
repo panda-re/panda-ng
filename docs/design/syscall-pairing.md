@@ -205,6 +205,18 @@ interrupt taken just after one of those calls returns would otherwise end the wa
   moves on (an interrupt or a page fault there) is not a new child. This covers vfork and clone/clone3 with `CLONE_VM` while the caller has not returned yet; a
   fork child (its own address space) is not reported, and two concurrent clones at one address
   in one process may have their children's returns attributed to either call.
+- **Calls that cannot return.** A task that enters a call has returned to user mode since its
+  previous one, and the engine sees every return to user mode. At an entry that finds calls of
+  its key in the set:
+  - if the key's newest call has seen no return of the key since its entry, the task that made
+    it is gone (killed while it waited) and the key is reused: every call of the key is dropped.
+    (Not a `shared_child` call under the call key: its child runs under that key.)
+  - a call a signal handler left (its return went elsewhere) whose user stack pointer is the
+    entry's is dropped: a handler runs on a frame of its own, so the task is back at the call's
+    frame without the handler returning to it (a `siglongjmp` out of the handler).
+  A dropped call gets no return. Without this, it would take a later return of its key at its
+  address. A child watch whose caller is gone stays until its key is used again; a full table of
+  32 watches replaces its oldest.
 - `noreturn` calls are never kept, even when the consumer asks.
 - A 32-bit ARM kernel restarts a call that has no handler to run (`-ERESTART*`, or
   `restart_syscall` for `-ERESTART_RESTARTBLOCK`) without returning to user mode: the task sees
@@ -226,6 +238,9 @@ interrupt taken just after one of those calls returns would otherwise end the wa
 - A kept entry is published before its delivery (so that the delivery is a tail call). Each
   vCPU names the record it last kept, and other vCPUs do not evict it: at most one record per
   vCPU, until that vCPU keeps another.
+- **Depth.** A key's records are numbered in the order they were kept (its newest has the
+  highest depth, at most 63). A key whose depth reaches 63 (its calls evicted in turn while it
+  kept making new ones) has its records renumbered from 1.
 - **Bounded.** A full set evicts its oldest record (a call left by a killed task); if every
   other record is BUSY or named by another vCPU, the new call is not kept. An evicted call's
   return is not delivered; it is never delivered as another call's. `tests/syscall_truth.py`

@@ -25,9 +25,12 @@
  * A 0 return at the return address of a pending shared_child call (vfork, clone), made in the
  * caller's address space by another task (or under the caller's call key), is that child's
  * first return: it is delivered flagged CHILD and the caller's call stays pending.
- * noreturn calls (exit, exit_group, rt_sigreturn) are never kept. The set is bounded: a full
- * set evicts its oldest call (one left by a killed task). Reset, snapshot load and fast
- * restore empty it.
+ * noreturn calls (exit, exit_group, rt_sigreturn) are never kept. A task's entry drops the
+ * calls of its key that cannot return any more: all of them if the newest saw no return of the
+ * key since its entry (its task was killed while it waited, and the key is reused), and one a
+ * signal handler left whose user stack pointer is the entry's (the handler jumped out of it).
+ * The set is bounded: a full set evicts its oldest call (one left by a killed task). Reset,
+ * snapshot load and fast restore empty it.
  *
  * These are the rules of POSIX kernels. An OS that calls back into user mode from inside a
  * system call and returns into the kernel (Windows user callbacks) needs further rule kinds.
@@ -279,7 +282,8 @@ typedef struct PandaSyscallStats {
     uint64_t ended;             /* ctx_replace calls ended elsewhere */
     uint64_t elsewhere;         /* returns elsewhere that left the call pending (signals) */
     uint64_t misses;            /* returns that found calls in their set but none of the key */
-    uint64_t evicted;           /* calls evicted from a full set */
+    uint64_t evicted;           /* calls dropped without a return: evicted from a full set, or
+                                 * left by a task that cannot return to them */
     uint64_t not_kept;          /* calls that could not be kept (every way busy) */
     uint64_t resolves;          /* WORD resolver calls */
     uint64_t call_key;          /* calls kept under the call key while a WORD key was declared */
