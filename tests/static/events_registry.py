@@ -150,6 +150,11 @@ typedef struct Notifier Notifier;
 struct Notifier { void (*notify)(Notifier *notifier, void *data); Notifier *next; };
 void qemu_add_machine_init_done_notifier(Notifier *notify);
 ''',
+"panda-proc-int.h": r'''
+#pragma once
+/* panda_proc.c's startup report: the harness registers no process filter, so none is unbound. */
+static inline unsigned panda_proc_filter_unbound(GString *out) { (void)out; return 0; }
+''',
 "panda/plugin.h": r'''
 #pragma once
 enum { PANDA_MODE_ANALYSIS = 1, PANDA_MODE_FUZZ = 2, PANDA_MODE_RR = 4, PANDA_MODE_KVM = 8 };

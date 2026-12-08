@@ -102,6 +102,9 @@ const char *panda_event_owner_name(void *owner) { return owner ? "plugin" : NULL
 void panda_core_event_describe_subs(int type, GString *out, bool json) {}
 /* The registry's startup check waits for the machine; it is up already. */
 void qemu_add_machine_init_done_notifier(Notifier *notify) { }
+/* panda_proc.c's part of the startup report: no process filter is registered here. */
+unsigned panda_proc_filter_unbound(GString *out);
+unsigned panda_proc_filter_unbound(GString *out) { return 0; }
 
 void events_rcu_flush(void);
 void events_rcu_flush(void)
