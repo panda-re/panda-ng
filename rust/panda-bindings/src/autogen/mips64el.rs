@@ -45549,6 +45549,47 @@ unsafe extern "C" {
         why: *mut *const ::std::os::raw::c_char,
     ) -> ::std::os::raw::c_int;
 }
+pub const PANDA_WATCH_ACTIVE: panda_watch_state = 0;
+pub const PANDA_WATCH_PENDING: panda_watch_state = 1;
+pub const PANDA_WATCH_UNAVAILABLE: panda_watch_state = 2;
+pub const PANDA_WATCH_DISABLED: panda_watch_state = 3;
+pub type panda_watch_state = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PandaWatchStatus {
+    pub state: i32,
+    pub code: i32,
+    pub source: *const ::std::os::raw::c_char,
+    pub reason: [::std::os::raw::c_char; 320usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of PandaWatchStatus"][::std::mem::size_of::<PandaWatchStatus>() - 336usize];
+    ["Alignment of PandaWatchStatus"][::std::mem::align_of::<PandaWatchStatus>() - 8usize];
+    ["Offset of field: PandaWatchStatus::state"]
+        [::std::mem::offset_of!(PandaWatchStatus, state) - 0usize];
+    ["Offset of field: PandaWatchStatus::code"]
+        [::std::mem::offset_of!(PandaWatchStatus, code) - 4usize];
+    ["Offset of field: PandaWatchStatus::source"]
+        [::std::mem::offset_of!(PandaWatchStatus, source) - 8usize];
+    ["Offset of field: PandaWatchStatus::reason"]
+        [::std::mem::offset_of!(PandaWatchStatus, reason) - 16usize];
+};
+unsafe extern "C" {
+    pub fn panda_why_name(code: ::std::os::raw::c_int) -> *const ::std::os::raw::c_char;
+}
+unsafe extern "C" {
+    pub fn panda_proc_watch_status(out: *mut PandaWatchStatus) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_proc_filter_status_of(
+        id: ::std::os::raw::c_int,
+        out: *mut PandaWatchStatus,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_proc_mask_status(mask: u64, out: *mut PandaWatchStatus) -> ::std::os::raw::c_int;
+}
 unsafe extern "C" {
     pub fn panda_proc_filter_remove(id: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
 }
@@ -45657,6 +45698,21 @@ unsafe extern "C" {
         cb: *mut panda_cb,
         mask: u64,
     ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_callback_type_status(
+        type_: panda_cb_type,
+        mask: u64,
+        out: *mut PandaWatchStatus,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_callback_status(
+        plugin: *mut ::std::os::raw::c_void,
+        type_: panda_cb_type,
+        cb: *mut panda_cb,
+        out: *mut PandaWatchStatus,
+    ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     pub fn rr_get_guest_instr_count_external() -> u64;
