@@ -11,6 +11,8 @@
 #   DL            downloads: linux_builder's kernels, rehosting/busybox (default ~/.cache/panda-busybox)
 #   IMAGES        where the images are built (default $OUT/images)
 #   TESTS         default "taint taint_mmio taint_errors"
+#   BUSYBOX_NO_BUILD  if set, fetch rehosting/busybox's build from a binary cache only, never
+#                 cross-build it (hours); fail at once when no cache has it
 #   OUT, JOBS     as for run.sh (JOBS default 4)
 # Arches: default all of mkbusybox's.
 #
@@ -32,22 +34,47 @@ IMAGES=${IMAGES:-$OUT/images}
 export TESTS=${TESTS:-taint taint_mmio taint_errors} JOBS=${JOBS:-4} OUT PANDA_PYTHON
 ARCHES=${*:-x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc64 powerpc64le riscv64 loongarch64}
 
+# A stalled download fails instead of hanging the run.
+CURL_LIMITS=(--connect-timeout 30 --max-time 900 --retry 3 --retry-delay 5)
+
 mkdir -p "$DL" "$IMAGES"
 if [ ! -d "$DL/kernels/6.13" ]; then
   echo ">>> kernels: linux_builder $LB_VERSION"
-  curl -fsSL "https://github.com/rehosting/linux_builder/releases/download/$LB_VERSION/kernels-latest.tar.gz" |
+  curl -fsSL "${CURL_LIMITS[@]}" "https://github.com/rehosting/linux_builder/releases/download/$LB_VERSION/kernels-latest.tar.gz" |
     tar -xz -C "$DL" kernels/6.13
 fi
-if [ ! -d "$DL/busybox/x86_64" ]; then
+# $DL/busybox holds copies, not links into /nix/store: a restored CI cache of links on a fresh
+# runner points nowhere, and needs the binary cache to still have the build.
+if [ ! -x "$DL/busybox/x86_64/busybox" ] || [ -L "$DL/busybox/x86_64" ]; then
   echo ">>> busybox: rehosting/busybox $BUSYBOX_REV"
-  nix build --out-link "$DL/busybox-dist" "github:rehosting/busybox/$BUSYBOX_REV#dist"
-  mkdir -p "$DL/busybox"
-  for d in "$DL"/busybox-dist/*; do ln -sfn "$(readlink -f "$d")" "$DL/busybox/$(basename "$d")"; done
+  nix_flags=()
+  # Cross-building it takes hours: in CI, only fetch it from a binary cache, and fail at once if
+  # no cache has it.
+  if [ -n "${BUSYBOX_NO_BUILD:-}" ]; then nix_flags=(--max-jobs 0); fi
+  if ! dist=$(nix build --no-link --print-out-paths "${nix_flags[@]}" \
+      "github:rehosting/busybox/$BUSYBOX_REV#dist"); then
+    if [ -n "${BUSYBOX_NO_BUILD:-}" ]; then
+      echo "busybox.sh: github:rehosting/busybox/$BUSYBOX_REV#dist is in no binary cache, and" \
+        "BUSYBOX_NO_BUILD is set: build it once where cross-building is affordable (CI's" \
+        "busybox-dist job), then run this again" >&2
+    fi
+    exit 1
+  fi
+  rm -rf "$DL/busybox-dist" "$DL/busybox.new"
+  mkdir -p "$DL/busybox.new"
+  cp -rL "$dist"/. "$DL/busybox.new/"
+  chmod -R u+w "$DL/busybox.new"
+  # Keep a powerpc busybox fetched earlier (it is not in the dist).
+  if [ -x "$DL/busybox/powerpc/busybox" ] && [ ! -L "$DL/busybox/powerpc" ]; then
+    cp -r "$DL/busybox/powerpc" "$DL/busybox.new/"
+  fi
+  rm -rf "$DL/busybox"
+  mv "$DL/busybox.new" "$DL/busybox"
 fi
 if [[ " $ARCHES " == *" powerpc "* ]] && [ ! -x "$DL/busybox/powerpc/busybox" ]; then
   echo ">>> busybox: Debian powerpc busybox-static"
   t=$(mktemp -d)
-  curl -fsSL -o "$t/bb.deb" "$PPC32_DEB"
+  curl -fsSL "${CURL_LIMITS[@]}" -o "$t/bb.deb" "$PPC32_DEB"
   echo "$PPC32_SHA256  $t/bb.deb" | sha256sum -c --quiet
   # A .deb is an ar archive. Python unpacks it: the CI runners have no binutils.
   "$PANDA_PYTHON" -I - "$t/bb.deb" <<'PY'

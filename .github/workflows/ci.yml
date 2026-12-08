@@ -90,10 +90,13 @@ jobs:
           key: panda-busybox-${{ hashFiles('tests/busybox.sh') }}
       - name: Taint, record/replay and hooks on 12 arches (busybox guests)
         if: steps.busybox.outputs.run
-        # Its busybox comes from the pandare cache (the busybox-dist job fills it); a miss means
-        # cross-building 11 arches here, hours. Fail quickly instead and re-run once it's cached.
-        timeout-minutes: 30
+        # Its busybox comes from the restored downloads (copies of the binaries) or, on a cache
+        # miss, from the pandare cache (the busybox-dist job fills it). Never cross-build it here
+        # (hours): BUSYBOX_NO_BUILD fails the step at once if neither has it; re-run once
+        # busybox-dist has finished. The tests themselves take a few minutes.
+        timeout-minutes: 20
         env:
+          BUSYBOX_NO_BUILD: 1
           PANDA_PYTHON: ${{ github.workspace }}/result-python/bin/python3
           OUT: ${{ github.workspace }}/busybox-out
           IMAGES: ${{ runner.temp }}/busybox-images
