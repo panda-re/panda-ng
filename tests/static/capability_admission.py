@@ -30,11 +30,14 @@ CAPABILITIES = ('record', 'taint')
 
 
 def extracted_python():
-    names = ('load_plugin', 'register_callback', 'queue_main_loop_wait_fn')
+    names = ('load_plugin', 'register_callback', '_proc_filter_ids', 'queue_main_loop_wait_fn')
     cls = ast.ClassDef(name='Admission', bases=[], keywords=[], decorator_list=[],
                        body=[copy.deepcopy(METHODS[n]) for n in names])
+    callback = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == 'Callback')
     ns = {'CAPABILITIES': CAPABILITIES, 'debug': False, 'ABORTS': set(),
-          'tcg_only': lambda name: False}
+          'tcg_only': lambda name: False, 'functools': __import__('functools')}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(callback)],
+                                                      type_ignores=[])), str(PYTHON), 'exec'), ns)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])),
                  str(PYTHON), 'exec'), ns)
     return ns
