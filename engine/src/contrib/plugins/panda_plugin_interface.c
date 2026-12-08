@@ -202,10 +202,10 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
     panda_callbacks_block_translate(cpu, tb);
 }
 
-// static void vcpu_exit(qemu_plugin_id_t id, unsigned int vcpu_index)
-// {
-//     printf("vcpu_exit %d\n", vcpu_index);
-// }
+static void vcpu_exit(unsigned int vcpu_index, void *userdata)
+{
+    panda_cpu_cache_forget(vcpu_index);
+}
 
 static void vcpu_init(unsigned int vcpu_index, void *userdata)
 {
@@ -216,6 +216,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
                         int argc, char **argv)
 {
     qemu_plugin_register_vcpu_init_cb(id, vcpu_init, NULL);
+    qemu_plugin_register_vcpu_exit_cb(id, vcpu_exit, NULL);
     panda_bridge_set_tb_trans(id, vcpu_tb_trans);
     return 0;
 }

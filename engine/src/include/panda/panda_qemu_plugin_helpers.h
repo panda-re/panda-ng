@@ -1,5 +1,7 @@
 struct qemu_plugin_tb;
 CPUState *panda_cpu_by_index(int index);
+/* Drop @index from panda_cpu_by_index's cache (the vCPU is going away). */
+void panda_cpu_cache_forget(int index);
 CPUState *panda_cpu_in_translate(void);
 TranslationBlock *panda_get_tb(struct qemu_plugin_tb *tb);
 
