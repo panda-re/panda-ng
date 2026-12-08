@@ -479,7 +479,9 @@ int main(void)
     struct hook p2 = mk(0x580000, fa, 0, MODE_ANY, "mask0");
     p2.proc_mask = 1;
     CHECK(add_hook(&p2) == 0 && add_hook(&p2) == 0, "by id; the duplicate is ignored");
-    CHECK(sites[0x580000]->list->n == 3 && sites[0x580000]->list->any_proc, "three hooks");
+    /* The list keeps no "a hook filters by process" flag (set_hook_proc_mask changes a mask while
+     * the vCPUs run): on_hit reads the mask for the first hook that has one (mask_reads below). */
+    CHECK(sites[0x580000]->list->n == 3, "three hooks");
     CHECK(sites[0x580000]->list->h[1]->proc_mask == 2 && sites[0x580000]->list->h[1]->proc == NULL,
           "the copy has its filter's bit and no spec");
     hit(&other, 0x580000);
