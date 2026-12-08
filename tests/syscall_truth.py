@@ -290,6 +290,7 @@ class Sc2Trace:
         self.on = False
         self.events = []
         self.children = 0
+        self.child_ids = set()              # ids of the calls whose child return was delivered
         self.tls = threading.local()        # cffi releases the GIL in the call: per-vCPU buffers
         self.typed = defaultdict(list)      # (id, ENTER or RETURN): [(name, args)]
         self.typed_nr = {}                  # ABI: {number: subscribed name}
@@ -436,6 +437,7 @@ class Sc2Trace:
             return
         if t.flp[0] & CHILD:
             self.children += 1
+            self.child_ids.add(t.idp[0])
             return
         if ctx is None:
             # the callback's target_ulong number is syscall_ctx_t.no (an int) sign-extended
@@ -796,6 +798,16 @@ def check(name, ftrace, trap, lost, overrun):
             if not ok:
                 bad[group].append((fmt_f(f), dict(want=want, syscalls2=got)))
     # How spread the workload was: enters per vCPU, and calls that returned on another vCPU.
+    if RACE and name.startswith("return paths"):
+        # CHILD returns of the calls whose caller waits for the child (vfork, clone or clone3 with
+        # CLONE_VFORK; clone3's flags are in memory, and its fork has no CHILD return): the child
+        # comes back to user mode while the call is still pending, so each is reported. A
+        # CLONE_VM thread's is reported only if it runs before its caller returns.
+        def vfork_like(e):
+            nr = e.num & mask_of(e.abi)
+            return nr in VFORK[e.abi] or nr == CLONE3 or (nr == CLONE[e.abi] and e.args[0] & CLONE_VFORK)
+        R[name + " vfork children"] = sum(1 for e in trap if e.kind == ENTER and vfork_like(e) and
+                                          e.id in trace.child_ids)
     cpu_of = {e.id: e.cpu for e in trap if e.kind == ENTER}
     moved = sum(1 for e in trap if e.kind == RETURN and cpu_of.get(e.id, e.cpu) != e.cpu)
     for group, n in counted.items():
@@ -893,9 +905,10 @@ for name, _, _ in WORKLOADS[arch]:
                     dict(ended=d["ended"], execs=R[name + " execs"], agent=base))
         print(f"{name}: engine counters {d}")
         if name == "return paths after":
-            b = R.get("return paths before stats", {}).get("children", 0)
-            C.check(f"{name}: child returns are still delivered (as before the kills)",
-                    d["children"] > 0 and d["children"] >= b, dict(before=b, after=d["children"]))
+            b, a = R.get("return paths before vfork children", 0), R[name + " vfork children"]
+            C.check(f"{name}: vfork children's returns are still delivered (as before the kills)",
+                    a > 0 and a >= b, dict(before=b, after=a, all_before=R.get(
+                        "return paths before stats", {}).get("children", 0), all_after=d["children"]))
         if name == TOGGLE:
             C.check(f"{name}: the return callback was toggled", len(trace.toggled) >= 10,
                     len(trace.toggled))
@@ -903,10 +916,12 @@ for name, _, _ in WORKLOADS[arch]:
         # each call the kernel restarted (no return reported) was popped as a restart, not left
         # pending: at its restart address (the trap, or the vDSO's int $0x80 after it)
         d = R[name + " stats"]
-        # (RACE: or dropped, a call the handler jumped out of)
+        # (RACE: or dropped, a call the handler jumped out of; or still pending: the last such
+        # call is dropped only when its task enters again at that call's stack pointer)
         C.check(f"{name}: the engine saw each restart",
-                d["restarts"] + (d["evicted"] if RACE else 0) >= restarted,
-                dict(restarted=restarted, engine=d["restarts"], dropped=d["evicted"]))
+                d["restarts"] + (d["evicted"] + max(d["pending"], 0) if RACE else 0) >= restarted,
+                dict(restarted=restarted, engine=d["restarts"], dropped=d["evicted"],
+                     pending=d["pending"]))
     summary.append(f"{name.replace(' ', '_')}={n}")
     print(f"{name}: kernel enters {n}; syscalls2 enters per vCPU {per_cpu}; returns on another "
           f"vCPU {moved}")
