@@ -58,6 +58,14 @@ struct Need {
     std::string want() const;  // the shape, for reports: "pointer", "4-byte integer", ...
 };
 
+// A strategy that hooks a kernel function: the function, and which of its arguments carry what
+// the hook reads.
+struct KernelHook {
+    std::string sym;      // the hooked function; empty: the strategy hooks nothing
+    int task_arg = -1;    // the argument holding the task; -1: none
+    int name_arg = -1;    // the argument holding a new name; -1: the task's comm, already written
+};
+
 struct Strategy {
     std::string cap, name;
     KVer min, max;              // [min, max); an unknown max is open
@@ -65,6 +73,7 @@ struct Strategy {
     std::vector<std::string> requires_caps;
     std::vector<Need> needs;
     std::string note;
+    KernelHook hook;
     bool for_version(const KVer &v) const;
     bool for_arch(Arch a) const;
     std::string range() const;  // "3.17+", "2.6.0-3.17", "any"
@@ -153,6 +162,7 @@ public:
     int64_t size(const std::string &type) const;
     int64_t enum_value(const std::string &e, const std::string &c) const;
     const std::string &strategy(const std::string &cap) const;
+    const KernelHook &hook(const std::string &cap) const;   // the chosen strategy's; empty sym if none
 
     std::string json() const;
     std::vector<std::string> lines() const;   // one per capability, for the load log

@@ -920,10 +920,11 @@ void rename_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
             return;
         }
     }
-    uint64_t ts = entry_arg(cpu, 0);
+    const osicaps::KernelHook &hk = plan.hook("renames");
+    uint64_t ts = entry_arg(cpu, hk.task_arg);
     if (!is_kernel_ptr(ts) || group_leader(cpu, ts) != ts) return;
-    bool written = plan.strategy("renames") == "perf_event_comm hook";
-    uint64_t at = written ? ts + off.task_comm : entry_arg(cpu, 1);
+    bool written = hk.name_arg < 0;
+    uint64_t at = written ? ts + off.task_comm : entry_arg(cpu, hk.name_arg);
     if (!written && !is_kernel_ptr(at)) return;
     std::string name = read_cstr(cpu, at, off.task_comm_size);
     if (off.task_comm_size > 0 && name.size() >= (size_t)off.task_comm_size)
@@ -935,8 +936,7 @@ void rename_hooked(CPUState *cpu, TranslationBlock *tb, struct hook *h) {
 
 void add_rename_hook() {
     if (rename_hook_in || !names_watched.load(std::memory_order_relaxed) || !plan.ok("renames")) return;
-    const std::string &s = plan.strategy("renames");
-    std::string sym = s.substr(0, s.find(' '));
+    const std::string &sym = plan.hook("renames").sym;
     if (!add_kernel_hook(slid(plan.sym(sym)), rename_hooked)) {
         fprintf(stderr, PLUGIN_NAME ": the rename hook (%s) could not be put in\n", sym.c_str());
         return;
@@ -946,9 +946,7 @@ void add_rename_hook() {
 
 // The kernel function program_start hooks, or "" for proc_start_linux.
 std::string exec_hook_symbol() {
-    if (!plan.ok("program_start")) return "";
-    const std::string &s = plan.strategy("program_start");
-    return s == "finalize_exec hook" ? "finalize_exec" : s == "set_binfmt hook" ? "set_binfmt" : "";
+    return plan.ok("program_start") ? plan.hook("program_start").sym : "";
 }
 
 void add_exec_hook() {
