@@ -191,7 +191,7 @@ ABI declarations and pairs each return with its call by task (panda/syscall-pair
 
 **Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
-**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_pair_tcg.py`
+**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pair_tcg.py`
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 

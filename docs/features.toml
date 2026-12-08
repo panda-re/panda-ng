@@ -184,6 +184,7 @@ api = ["plugin:syscalls2", "plugin:proc_start_linux", "c:panda_syscall_abi_decla
 docs = ["docs/guides/plugins.md#using-a-plugin-from-python", "plugins/syscalls2/README.md",
         "docs/design/syscall-pairing.md"]
 tests = ["tests/guest.py", "tests/syscalls.py", "tests/syscalls_smp.py", "tests/syscall_truth.py",
+         "tests/syscall_races.py",
          "tests/syscall_pair_tcg.py"]
 patches = ["0102"]
 
