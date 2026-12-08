@@ -419,7 +419,7 @@ api = ["py:Panda.proc_filter_add", "py:Panda.proc_filter_match", "py:Panda.proc_
        "c:panda_proc_filter_status"]
 docs = ["docs/guides/snapshots.md#process-filters"]
 tests = ["tests/proc_filter.py", "tests/proc_rename.py", "tests/cb_proc_filter.py", "tests/hooks_proc.py",
-         "tests/procname_cb.py", "tests/blockcov_smp.py"]
+         "tests/procname_cb.py", "tests/blockcov_smp.py", "tests/hook_teardown.py"]
 
 [[feature]]
 id = "kvm"

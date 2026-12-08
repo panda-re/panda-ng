@@ -253,8 +253,9 @@ class Hook:
       `struct hook` its function receives is disabled the same way.
     - `enabled`, `deleted`, `addr`.
 
-    Once the hook is deleted (delete(), or run() has returned), enable(), disable() and setting
-    proc_filter raise RuntimeError and delete() does nothing. During end_analysis, enable() and
+    Once the hook is deleted (delete(), unload_plugin("hooks"), or run() has returned), enable(),
+    disable() and setting proc_filter raise RuntimeError and delete() does nothing. A deleted
+    hook releases the filters it owns, in any order with the callbacks and hooks that share them. During end_analysis, enable() and
     disable() do nothing. All of them can be called from any thread, including from inside a
     callback or a hook.
     '''
@@ -331,14 +332,20 @@ class Hook:
         self._forget()
 
     def _forget(self):
-        ''' Deleted: release the filters it owns, and leave the panda's list. '''
+        '''
+        Deleted: leave the panda's list and drop its filter ids, then release the filters it owns.
+        In that order: releasing the last use of a filter removes it (proc_filter_remove), which
+        clears it from the hooks still listed, so this one must no longer be among them.
+        '''
         self._deleted = True
         self._id = 0
+        self._ids = ()
+        self._h.proc_mask = 0
+        if self in self._panda.hook_list:
+            self._panda.hook_list.remove(self)
         own, self._own = self._own, []
         for pf in own:
             self._panda._proc_filter_put(pf)
-        if self in self._panda.hook_list:
-            self._panda.hook_list.remove(self)
 
     @property
     def proc_filter(self):
@@ -948,7 +955,7 @@ class Panda(TaintMixin):
         self._initialized_panda = False
         self.disabled_tb_chaining = False
         self.hook_list = []     # the Hook handles of panda.hook, until deleted
-        self._old_hooks = []    # deleted when run() returned: their cffi callbacks kept alive
+        self._old_hooks = []    # deleted with the hooks plugin: their cffi callbacks kept alive
         self.hypercalls = {}
         self._disabled_hypercalls = []
         self._ppp_observers = {}
@@ -1468,7 +1475,7 @@ class Panda(TaintMixin):
         '''
         for rec in list(self.registered_callbacks.values()):
             h = rec.get('cb_handle')
-            if h is None or fid not in h._ids:
+            if h is None or fid not in h._ids or not h._live():
                 continue
             ids = tuple(i for i in h._ids if i != fid)
             if not ids and rec['enabled'] and not self.ending:
@@ -1476,7 +1483,7 @@ class Panda(TaintMixin):
             h._set_filter(ids, sum(1 << i for i in ids))
             h._own = [pf for pf in h._own if pf.fid != fid]
         for h in list(self.hook_list):
-            if fid not in h._ids:
+            if h._deleted or fid not in h._ids:
                 continue
             ids = tuple(i for i in h._ids if i != fid)
             if not ids and not self.ending:
@@ -1966,6 +1973,8 @@ class Panda(TaintMixin):
         # [NEW] Update cache
         if name == "osi_linux":
             self._osi_linux_loaded = False
+        if name == "hooks":
+            self._drop_hooks()
         name_ffi = self.ffi.new("char[]", bytes(name,"utf-8"))
         self.libpanda.panda_unload_plugin_by_name(name_ffi)
 
@@ -2008,6 +2017,8 @@ class Panda(TaintMixin):
 
         # Then unload C plugins. May be unsafe to do except from the top of the main loop
         self.queue_main_loop_wait_fn(self.libpanda.panda_unload_plugins)
+        # The hooks plugin's copies of the hooks go with it
+        self.queue_main_loop_wait_fn(self._drop_hooks)
 
     def physical_memory_read(self, addr, length, fmt='bytearray'):
         '''
@@ -3670,15 +3681,28 @@ class Panda(TaintMixin):
         del rec['handle']
         rec['cb_handle']._release()
 
+    def _drop_hooks(self):
+        '''
+        The hooks plugin has unloaded (or is unloading), and its copies of the hooks with it: every
+        Hook handle is deleted, and releases the filters it owns. Their cffi callbacks are kept
+        alive in _old_hooks, since the plugin may still call them until it has unloaded. Their
+        plugin ids are dropped first, so nothing here calls into the plugin.
+        '''
+        hooks, self.hook_list = list(self.hook_list), []
+        for h in hooks:
+            h._id = 0
+        for h in hooks:
+            self._old_hooks.append(h)
+            h._forget()
+
     def delete_callbacks(self):
+        # Hooks first: the hooks plugin has unloaded with their copies. A callback's filter
+        # released below must not reach a hook, whose disable() would call into the plugin.
+        self._drop_hooks()
+
         #for name in self.registered_callbacks.keys():
         while len(self.registered_callbacks.keys()) > 0:
             self.delete_callback(list(self.registered_callbacks.keys())[0])
-
-        # Hooks: the hooks plugin has unloaded with their copies; keep the cffi callbacks alive
-        for h in list(self.hook_list):
-            self._old_hooks.append(h)
-            h._forget()
 
         # Disable PPP callbacks
         for name in list(self.ppp_registered_cbs) if hasattr(self, 'ppp_registered_cbs') else []:

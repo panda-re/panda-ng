@@ -399,7 +399,7 @@ or hook make its filter, and its handle's proc_filter changes it later.
 
 **Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
 
-**Tests:** `tests/proc_filter.py`, `tests/proc_rename.py`, `tests/cb_proc_filter.py`, `tests/hooks_proc.py`, `tests/procname_cb.py`, `tests/blockcov_smp.py`
+**Tests:** `tests/proc_filter.py`, `tests/proc_rename.py`, `tests/cb_proc_filter.py`, `tests/hooks_proc.py`, `tests/procname_cb.py`, `tests/blockcov_smp.py`, `tests/hook_teardown.py`
 
 
 <a id="kvm"></a>
