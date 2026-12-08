@@ -252,6 +252,7 @@ static void pf_set(CPUState *cpu, uint64_t mask)
 
     if (old != mask) {
         qatomic_set(&v->mask, mask);
+        panda_block_gates_cpu(cpu);
         panda_callbacks_proc_filter_changed(cpu, old, mask);
     }
 }

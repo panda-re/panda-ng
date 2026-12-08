@@ -13,11 +13,13 @@
 #include "accel/tcg/cpu-ops.h"
 #include "tcg/tcg.h"
 #include "panda/panda_qemu_plugin_helpers.h"
+#include "callbacks-int.h"
 #include "panda/hooks.h"
 #include "qemu/plugin.h"
 #include "qemu/plugin-memory.h"
 #include "exec/memopidx.h"
 #include "qemu/rcu.h"
+#include "qemu/thread.h"
 #include "system/memory.h"
 #include "system/replay.h"
 #include "translate-int.h"
@@ -144,30 +146,83 @@ bool panda_bridge_tb_trans_on(int cpu_index){
            && test_bit(QEMU_PLUGIN_EV_VCPU_TB_TRANS, cpu->plugin_state->event_mask);
 }
 
-/* The block gates: one byte per vCPU (CPUState.plugin_tb_gates), written for all vCPUs together,
- * that the instrumentation loads at a fixed offset from env and tests before it calls out. The
- * instrumentation is there while a callback of the kind is registered; the gate says whether one
- * is enabled. Written under panda_cbs_lock, read by translated code with a plain load: a block that
- * reads the byte while it changes makes one call more (the dispatchers skip disabled callbacks) or
- * one fewer, as when the enable races the block. A vCPU created after an update gets its gates
- * from the bridge's vCPU init (panda_block_gates_sync), under the same lock; until then its byte
- * is zero (gates closed). */
+/* Per-vCPU engine state is kept in arrays of this many slots, by cpu_index. */
+#define PANDA_BLOCK_SLOTS 1024
+
+/* The block gates: one byte per vCPU (CPUState.plugin_tb_gates) that the instrumentation loads at a
+ * fixed offset from env and tests before it calls out. The instrumentation is there while a block
+ * callback is registered; the gate says whether a call can do anything on this vCPU now:
+ *
+ * - PANDA_BLOCK_GATE_ENTRY / _END: an enabled callback of the kind is unfiltered, or one of the
+ *   enabled callbacks' process filters (gate_mask) meets the vCPU's current mask. A filtered
+ *   callback outside its process then costs the inline test, not a call-out the dispatcher skips.
+ * - PANDA_BLOCK_GATE_SPLIT: any block callback is enabled, whatever its filter. The replay's split
+ *   path (panda_block_gate_for) tests only this bit, so whether a split is hidden never depends on
+ *   the process, and record and replay see the same blocks; its dispatchers apply the filters.
+ *
+ * Two kinds of writers. A callback change (register, enable, disable, filter) recomputes the
+ * globals and every vCPU's byte, from any thread, under panda_cbs_lock (panda_block_gates_update).
+ * A vCPU whose process mask changes recomputes its own byte, on its own thread
+ * (panda_block_gates_cpu). Each vCPU's byte is computed and stored under its gate_lock, from the
+ * mask and globals read inside it: the mask is stored before the vCPU takes the lock and the
+ * globals before the update takes it, so whichever critical section is second reads both new
+ * values and its store is the last. Translated code reads the byte with a plain load: a block that
+ * reads it while it changes makes one call more (the dispatchers check enable state and filters)
+ * or one fewer, as when an enable races the block. A vCPU created after an update gets its gates
+ * from the bridge's vCPU init (panda_block_gates_sync); until then its byte is zero. */
+static uint8_t gate_all;            /* gate bits open on every vCPU */
+static uint64_t gate_mask[2];       /* [0] entry, [1] end: union of enabled filtered callbacks */
+static QemuSpin gate_lock[PANDA_BLOCK_SLOTS];   /* zero: unlocked */
+
+static void gate_scan(panda_cb_type type, uint8_t bit, uint8_t *all, uint64_t *mask){
+    for (panda_cb_list *plist = panda_cbs[type]; plist != NULL; plist = plist->next) {
+        if (qatomic_read(&plist->enabled)) {
+            uint64_t m = qatomic_read(&((PandaCallbackEntry *)plist)->proc_mask);
+            *all |= PANDA_BLOCK_GATE_SPLIT;
+            if (m) {
+                *mask |= m;
+            } else {
+                *all |= bit;
+            }
+        }
+    }
+}
+
+static void gate_write(CPUState *cpu){
+    QemuSpin *lock = &gate_lock[(unsigned) cpu->cpu_index % PANDA_BLOCK_SLOTS];
+    qemu_spin_lock(lock);
+    uint64_t pm = panda_proc_filter_mask(cpu);
+    uint8_t g = qatomic_read(&gate_all);
+    if (qatomic_read(&gate_mask[0]) & pm) {
+        g |= PANDA_BLOCK_GATE_ENTRY;
+    }
+    if (qatomic_read(&gate_mask[1]) & pm) {
+        g |= PANDA_BLOCK_GATE_END;
+    }
+    qatomic_set(&cpu->plugin_tb_gates, g);
+    qemu_spin_unlock(lock);
+}
+
+void panda_block_gates_cpu(CPUState *cpu){
+    gate_write(cpu);
+}
+
 void panda_block_gates_update(void){
-    uint8_t gates = 0;
+    uint8_t all = 0;
+    uint64_t mask[2] = { 0, 0 };
     CPUState *cpu;
 
-    if (panda_any_enabled(PANDA_CB_START_BLOCK_EXEC)
-        || panda_any_enabled(PANDA_CB_BEFORE_BLOCK_EXEC)
-        || panda_any_enabled(PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT)) {
-        gates |= PANDA_BLOCK_GATE_ENTRY;
-    }
-    if (panda_any_enabled(PANDA_CB_END_BLOCK_EXEC)
-        || panda_any_enabled(PANDA_CB_AFTER_BLOCK_EXEC)) {
-        gates |= PANDA_BLOCK_GATE_END;
-    }
+    gate_scan(PANDA_CB_START_BLOCK_EXEC, PANDA_BLOCK_GATE_ENTRY, &all, &mask[0]);
+    gate_scan(PANDA_CB_BEFORE_BLOCK_EXEC, PANDA_BLOCK_GATE_ENTRY, &all, &mask[0]);
+    gate_scan(PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT, PANDA_BLOCK_GATE_ENTRY, &all, &mask[0]);
+    gate_scan(PANDA_CB_END_BLOCK_EXEC, PANDA_BLOCK_GATE_END, &all, &mask[1]);
+    gate_scan(PANDA_CB_AFTER_BLOCK_EXEC, PANDA_BLOCK_GATE_END, &all, &mask[1]);
+    qatomic_set(&gate_all, all);
+    qatomic_set(&gate_mask[0], mask[0]);
+    qatomic_set(&gate_mask[1], mask[1]);
     WITH_RCU_READ_LOCK_GUARD() {
         CPU_FOREACH(cpu) {
-            qatomic_set(&cpu->plugin_tb_gates, gates);
+            gate_write(cpu);
         }
     }
 }
@@ -278,7 +333,6 @@ bool panda_bridge_io_rewinds(CPUState *cpu){
 
 /* Only invalidate_opt retains state, to avoid invalidating its fresh translation.
  * No block-entry/end pairing, deferred callbacks or per-block stores. */
-#define PANDA_BLOCK_SLOTS 1024
 static struct {
     bool skip;
     uint64_t pc;
@@ -387,15 +441,18 @@ static inline bool panda_block_is_replay_exception(TranslationBlock *tb){
     return (cflags & (CF_COUNT_MASK | CF_USE_ICOUNT | CF_NOIRQ)) == (CF_NOIRQ | 1);
 }
 
-/* The split's two halves see both gates: the decision is taken at the cut TB's end (from what its
- * entry cleared) and consumed at the exception TB's entry, whichever block callbacks are enabled (only before_block_exec, say). A
- * TB cut to the budget ends once per budget expiry, and an exception TB runs once per logged
- * exception: the extra calls are that rare, and their dispatchers skip the disabled callbacks. */
+/* The split's two halves are called while any block callback is enabled (PANDA_BLOCK_GATE_SPLIT),
+ * whatever its kind and process filter: the decision is taken at the cut TB's end (from what its
+ * entry cleared) and consumed at the exception TB's entry, so both must run whenever either could,
+ * and a gate that followed the process (which can change inside the cut TB) could run one without
+ * the other. A TB cut to the budget ends once per budget expiry, and an exception TB runs once per
+ * logged exception: the extra calls are that rare, and their dispatchers skip the disabled and
+ * filtered-out callbacks. */
 unsigned panda_block_gate_for(TranslationBlock *tb, bool end){
     uint32_t cflags = tb_cflags(tb);
     if (((cflags & CF_COUNT_MASK) && (cflags & CF_USE_ICOUNT))
         || (!end && panda_block_is_replay_exception(tb))) {
-        return PANDA_BLOCK_GATE_ENTRY | PANDA_BLOCK_GATE_END;
+        return PANDA_BLOCK_GATE_SPLIT;
     }
     return end ? PANDA_BLOCK_GATE_END : PANDA_BLOCK_GATE_ENTRY;
 }

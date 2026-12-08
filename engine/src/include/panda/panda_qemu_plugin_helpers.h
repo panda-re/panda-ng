@@ -21,18 +21,24 @@ unsigned panda_bridge_wants(void);
 void panda_bridge_set_tb_trans(qemu_plugin_id_t id, qemu_plugin_vcpu_tb_trans_cb_t cb);
 void panda_bridge_tb_trans_sync(void);
 bool panda_bridge_tb_trans_on(int cpu_index);
-/* The block gates: bits of every vCPU's CPUState.plugin_tb_gates, set while a block-entry
- * (PANDA_BLOCK_GATE_ENTRY) or block-end (PANDA_BLOCK_GATE_END) callback is enabled. */
+/* The block gates: bits of each vCPU's CPUState.plugin_tb_gates. ENTRY (END) is set while an
+ * enabled block-entry (block-end) callback can run on the vCPU: one without a process filter, or a
+ * filtered one whose filter matches the vCPU's current process. SPLIT is set on every vCPU while
+ * any block callback is enabled. */
 #define PANDA_BLOCK_GATE_ENTRY 1
 #define PANDA_BLOCK_GATE_END   2
+#define PANDA_BLOCK_GATE_SPLIT 4
 /* The gate bits a TB's entry (@end false) or end callback tests. Usually its kind's own bit. A
  * replay splits a block at a logged mid-block exception into a TB cut to the icount budget and a
  * one-instruction exception TB, and hides the split (panda_block_replay_split): the cut TB's end and
- * the exception TB's entry, both rare, are called while either gate is open. */
+ * the exception TB's entry, both rare, test SPLIT, which doesn't follow the process. */
 unsigned panda_block_gate_for(TranslationBlock *tb, bool end);
 /* Recompute the gates from the enabled block callbacks and write them to every vCPU
  * (callbacks.c, under its lock; panda_block_gates_sync takes it, for a new vCPU). */
 void panda_block_gates_update(void);
+/* Recompute @cpu's gates after its process filter mask changed (on @cpu's thread, after the
+ * mask store). */
+void panda_block_gates_cpu(CPUState *cpu);
 void panda_block_gates_sync(void);
 /* The qemu_plugin_mem_rw (direction and phases) to register for reads (is_store false) or
  * writes; 0 for none. mmio_after_read needs every load's after event and mmio_before_write every
