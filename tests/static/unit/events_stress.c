@@ -21,6 +21,7 @@
 
 static void unit_inc_hook(void);
 #define UNIT_INC_HOOK(p) unit_inc_hook()
+#define UNIT_CMPXCHG_HOOK(p) unit_inc_hook()
 #include "compat.h"
 
 /* ---- a small RCU ---- */
@@ -202,23 +203,29 @@ static int window(void)
 {
     pthread_t u;
     panda_event_instance inst;
+    unsigned held;
     panda_sub s = panda_subscribe(NULL, ev, fn, NULL, ~0u, PANDA_SUB_OBSERVE);
 
     panda_sub_set_data_size(s, 16);
     pthread_create(&u, NULL, unsubscriber, s);
     __atomic_store_n(&window_mode, 1, __ATOMIC_RELEASE);
     rcu_read_lock();
-    inst = panda_event_open(ev, NULL);  /* checks live, waits in the hook, then takes a ref */
+    inst = panda_event_open(ev, NULL);  /* checks live, waits in the hook, then the ref */
     rcu_read_unlock();
     pthread_join(u, NULL);
-    printf("window: the instance holds %u subscription(s) after the unsubscribe\n",
-           inst ? inst->n : 0);
+    held = inst ? inst->n : 0;
+    printf("window: the instance holds %u subscription(s) after the unsubscribe\n", held);
     rcu_barrier();                      /* time passes before the call returns */
     rcu_read_lock();
     panda_event_close(ev, inst, NULL);  /* reads the subscription again, drops the ref */
     rcu_read_unlock();
     rcu_barrier();
     printf("window: closed\n");
+    if (held) {
+        fprintf(stderr, "window: open took a reference to a subscription whose last one was "
+                "dropped\n");
+        return 1;
+    }
     return 0;
 }
 
