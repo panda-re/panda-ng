@@ -14,8 +14,8 @@ timeline and each hypercall says which process is running. Checks:
   its asid (the pgd's physical address) is that page-table base;
 - the copies ran at the same time: their hypercall spans overlap in the timeline;
 - every one of the copies' address spaces appears in the asid_changed timeline;
-- pandare2's procname filter: a before_block_exec registered with procname="procs" runs in the
-  program's code and never in another process's user code.
+- pandare2's procname filter (on the engine's process filter): a before_block_exec registered
+  with procname="procs" runs in the program's code and never in another process's user code.
 Not checked: current_asid itself (its meaning changes with tbpc; tighten then: it should identify
 the process the same way at every hypercall).
 """
@@ -30,7 +30,7 @@ from pandare2 import Panda
 M, KIDS = 20, 3
 
 # Guest time from instructions. With time following the host, the hypercall handler's host time
-# (OSI) and the per-block procname callback pass as guest time: a copy's 20 sleeps were over before
+# (OSI) and the per-block procname= callback pass as guest time: a copy's 20 sleeps were over before
 # the next copy's exec was (aarch64 under load: the copies ran one after another). Under icount
 # both the exec and the sleeps are counted in instructions, so their overlap doesn't depend on the
 # host; 10 ms sleeps (not 2) leave the overlap a wide margin.
@@ -59,7 +59,7 @@ def asid_changed(cpu, old, new):
     return False
 
 
-# pandare2's procname filter: enabled only while OSI says "procs" runs.
+# pandare2's procname filter: enabled only while the engine's process filter says "procs" runs.
 @panda.cb_before_block_exec(procname="procs")
 def procs_only(cpu, tb):
     pc = panda.arch.get_pc(cpu)

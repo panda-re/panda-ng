@@ -36,8 +36,10 @@ class Callbacks:
         def before_block(cpu, tb):
             print(hex(panda.arch.get_pc(cpu)))
 
-    `@panda.cb_<name>(name=..., procname=..., enabled=...)` takes options; see
-    `Panda.register_cb_decorators`. The decorator registers the function and returns it unchanged.
+    `@panda.cb_<name>(name=..., procname=..., pid=..., enabled=...)` takes options; see
+    `Panda.register_cb_decorators` and `Panda.register_callback` (procname= and pid= run a block,
+    instruction or memory callback only on a vCPU in a matching process, on the engine's process
+    filter). The decorator registers the function and returns its `Callback` handle.
 
     Not every callback in cb-defs.h runs in panda-ng: `pandare2.callbacks` lists the ones that
     have no call site (NO_CALL_SITE) or abort at registration (ABORTS), and their decorators raise
