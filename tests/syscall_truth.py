@@ -758,7 +758,22 @@ def check(name, ftrace, trap, lost, overrun):
                 if exit_["ret"] < 0 and any(r.flags & ENDED for r in rets):
                     ended_bad.append((fmt_f(f), exit_["ret"]))
             if trace.toggled_run and not rets:
-                tn = trap_of.get((evs[j]["cpu"], evs[j]["i"])) if j < len(evs) else None
+                # A signal taken as the call returns runs its handler first: the call's return is
+                # seen when the handler's rt_sigreturn returns to it, after the task's next entry
+                # (the handler's calls, then rt_sigreturn). Then the entry after that sigreturn.
+                jn, seen = j, 0
+                for m in range(j, len(evs)):
+                    if evs[m]["kind"] != "enter":
+                        continue
+                    tm = trap_of.get((evs[m]["cpu"], evs[m]["i"]))
+                    if tm is not None and (tm.num & mask_of(tm.abi)) in SIGRETURN[tm.abi]:
+                        jn = next((q for q in range(m + 1, len(evs)) if evs[q]["kind"] == "enter"),
+                                  len(evs))
+                        break
+                    seen += 1
+                    if seen == 4:               # a handler makes a few calls at most
+                        break
+                tn = trap_of.get((evs[jn]["cpu"], evs[jn]["i"])) if jn < len(evs) else None
                 if not trace.sure_armed(t, tn):
                     continue                    # the return callback may have been off
             if exit_ is None:
