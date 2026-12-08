@@ -3265,7 +3265,8 @@ class Panda(TaintMixin):
         The engine filters for a callback's procname= and pid=, acquired for it (released with
         _proc_filter_put): one filter per distinct spec, shared by the callbacks that give it.
         Raises ValueError for a bad spec or a callback type the engine can't filter, and
-        RuntimeError without a process provider (osi_isf) that can name the current process.
+        RuntimeError when the process provider (osi_isf) is loaded and cannot name the current
+        process. Without a provider, the filter waits for one (proc_filter_add).
         '''
         if not self.libpanda.panda_callback_proc_filter_supported(cb.number):
             raise ValueError(f"callback {cb.name}: procname=/pid= are for the block, instruction and "
@@ -3288,12 +3289,11 @@ class Panda(TaintMixin):
                 pf = self._pf.get(key)
                 if pf is None:
                     try:
+                        # without a provider the filter waits for one, and proc_filter_add loads
+                        # osi_isf when it can (or says, at startup, what it lacked)
                         fid = self.proc_filter_add(**kw)
                     except RuntimeError as e:
-                        raise RuntimeError(f"callback {cb.name}: procname=/pid= filter the process that "
-                                           f"runs, which needs a process provider: load osi "
-                                           f"(disable-autoload) and osi_isf before registering the "
-                                           f"callback ({e})") from None
+                        raise RuntimeError(f"callback {cb.name}: procname=/pid=: {e}") from None
                     try:
                         self._proc_filter_check_provider()
                     except RuntimeError:
@@ -3357,9 +3357,12 @@ class Panda(TaintMixin):
           the callback, shared by the callbacks that give the same procname or pid and removed
           with the last of them (delete(), its name registered again, or proc_filter set to a
           list without it). A name is the comm, as `name=` in proc_filter_add: a name of more
-          than 15 characters also matches its first 15. Needs osi and osi_isf loaded first, with an
-          ISF that names the current process (its current-task and pid strategies): raises
-          RuntimeError otherwise, so a callback never silently matches nothing.
+          than 15 characters also matches its first 15. Needs a process provider: without one the
+          filter waits for one, and pandare2 loads osi and osi_isf itself when the guest is Linux
+          and the generic= image has an ISF (proc_filter_add says how, and how a filter still
+          without one at startup fails it). With osi_isf loaded, an ISF that cannot name the
+          current process (no current-task or pid strategy) raises RuntimeError, so a callback
+          never silently matches nothing.
         procname=, pid= and proc_filter= combine: the callback runs where any one of them matches.
         The filter is evaluated at the process provider's task switch and program start, so an
         exec into a matching name runs the callback from the program's first block; kernel code

@@ -20,7 +20,7 @@ time (on the other vCPU with --smp 2). Checks, with osi's current process as the
   runs /bin/true three times; it is deleted before the pfcbname runs);
 - disable_callback holds a filtered callback off while its process runs (by_name2, the first
   run), and enable_callback turns it back on;
-- procname= and pid= without a process provider raise RuntimeError at registration, a callback
+- procname= and pid= without a process provider register, their filters pending, a callback
   type the engine can't filter raises ValueError, and a second callback with the same procname
   shares the first one's filter, which stays until the last callback on it is deleted;
 - procname= with proc_filter= (by_union: procname="pfcbname" and a filter on "pfcbother",
@@ -68,8 +68,10 @@ for kw in ({"procname": "pfcbname"}, {"pid": 1}):
         errs[str(kw)] = "registered"
     except RuntimeError as e:
         errs[str(kw)] = str(e)
-checks.check("no provider: procname=/pid= raise RuntimeError at registration",
-             all("process provider" in e for e in errs.values()), errs)
+errs["status"] = panda.proc_filter_status()[0]
+panda.delete_callback("noprov")
+checks.check("no provider: procname=/pid= register, their filters pending (status -ENODEV)",
+             errs == {"{'procname': 'pfcbname'}": "registered", "{'pid': 1}": "registered", "status": -19}, errs)
 
 panda.load_plugin("osi", {"disable-autoload": "true"})
 panda.load_plugin("osi_isf", {"isf": isf})
