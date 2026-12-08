@@ -178,6 +178,14 @@ class PandaArch():
         Note for syscalls we define arg[0] as syscall number and then 1-index the actual args
         '''
         self.panda._check_guest_mutation("arch.set_arg", cpu)
+        if convention == 'linux_kernel':
+            loc = self.kernel_func_arg_loc(cpu, idx)
+            if loc[0] == "reg":
+                return self.set_reg(cpu, loc[1], val)
+            if isinstance(val, int):
+                _, endianness, _ = self._determine_bits()
+                val = (val & ((1 << (8 * loc[2])) - 1)).to_bytes(loc[2], byteorder=endianness)
+            return self.panda.virtual_memory_write(cpu, self.panda.current_sp(cpu) + loc[1], val)
         argloc = self._get_arg_loc(idx, convention)
 
         if self._is_stack_loc(argloc):
@@ -198,14 +206,42 @@ class PandaArch():
         read fails (i.e., paged out, invalid address).
 
         Note for syscalls we define arg[0] as syscall number and then 1-index the actual args
+
+        The 'linux_kernel' convention (a Linux kernel function, at its first instruction) is the
+        engine's table, panda_kernel_func_arg, on every architecture: see kernel_func_arg_loc.
         '''
         
+        if convention == 'linux_kernel':
+            return self._kernel_func_arg(cpu, idx)
+
         argloc = self._get_arg_loc(idx, convention)
 
         if self._is_stack_loc(argloc):
             return self._read_stack(cpu, argloc)
         else:
             return self.get_reg(cpu, argloc)
+
+    def kernel_func_arg_loc(self, cpu, idx):
+        '''
+        Where argument [idx] of a Linux kernel function is at the function's first instruction,
+        from the engine's table (panda_kernel_func_arg_loc), for the vCPU's current architecture
+        and mode. Returns ("reg", name, index) for a register, whose name get_reg and set_reg take
+        (index: in the CPU state's general-register array), or ("stack", offset, size) for a slot at the stack pointer plus offset.
+        Raises NotImplementedError when the architecture has no answer for [idx].
+        '''
+        loc = self.panda.ffi.new("panda_arg_loc *")
+        if not self.panda.libpanda.panda_kernel_func_arg_loc(cpu, idx, loc):
+            raise NotImplementedError(f"Unsupported linux_kernel argument {idx} on {self.panda.arch_name}")
+        if loc.kind == self.panda.libpanda.PANDA_ARG_IN_REG:
+            return ("reg", self.panda.ffi.string(loc.name).decode(), loc.reg)
+        return ("stack", loc.sp_offset, loc.size)
+
+    def _kernel_func_arg(self, cpu, idx):
+        loc = self.kernel_func_arg_loc(cpu, idx)
+        val = self.panda.ffi.new("uint64_t *")
+        if not self.panda.libpanda.panda_kernel_func_arg(cpu, idx, val):
+            raise ValueError(f"Failed to read linux_kernel argument {idx} at stack offset {loc[1]}")
+        return val[0]
 
     @staticmethod
     def _is_stack_loc(argloc):
@@ -372,7 +408,6 @@ class ArmArch(PandaArch):
                                  "syscall": ["R7", "R0", "R1", "R2", "R3", "R4", "R5"], # EABI
                                  }
         self.call_conventions['default'] = self.call_conventions['arm32']
-        self.call_conventions['linux_kernel'] = self.call_conventions['arm32']
 
         self.reg_retval = {"default":    "R0",
                            "syscall":    "R0",
@@ -428,7 +463,6 @@ class Aarch64Arch(PandaArch):
         self.call_conventions = {"arm64":         ["X0", "X1", "X2", "X3", "X4", "X5", "X6", "X7"],
                                  "syscall": ["XR", "X0", "X1", "X2", "X3", "X4", "X5", "X6", "X7"]}
         self.call_conventions['default'] = self.call_conventions['arm64']
-        self.call_conventions['linux_kernel'] = self.call_conventions['arm64']
 
         self.reg_retval = {"default":    "X0",
                            "syscall":    "X0",
@@ -628,7 +662,6 @@ class Riscv64Arch(PandaArch):
             "syscall": ["A7", "A0", "A1", "A2", "A3", "A4", "A5", "A6"]
         }
         self.call_conventions["default"] = self.call_conventions["riscv"]
-        self.call_conventions["linux_kernel"] = self.call_conventions["riscv"]
         
         # Return value registers (a0/a1 for 64/128-bit values)
         self.reg_retval = {
@@ -722,7 +755,6 @@ class MipsArch(PandaArch):
         self.call_conventions = {"mips":          ["A0", "A1", "A2", "A3"],
                 "syscall": ["V0", "A0", "A1", "A2", "A3", "stack_3", "stack_4", "stack_5", "stack_6"]} # XXX: Note it's not 0-indexed for stack args, I guess the syscall pushes stuff too
         self.call_conventions['default'] = self.call_conventions['mips']
-        self.call_conventions['linux_kernel'] = self.call_conventions['mips']
 
         self.reg_retval =  {"default":    "V0",
                             "syscall":    'V0',
@@ -862,7 +894,6 @@ class Mips64Arch(MipsArch):
         self.call_conventions = {"mips":          ["A0", "A1", "A2", "A3"], # XXX Unsure?
                                  "syscall": ["V0", "A0", "A1", "A2", "A3", "A4", "A5"]}
         self.call_conventions['default'] = self.call_conventions['mips']
-        self.call_conventions['linux_kernel'] = self.call_conventions['mips']
 
         self.reg_retval =  {"default":    "V0",
                             "syscall":    'V0'}
@@ -990,7 +1021,6 @@ class X86_64Arch(PandaArch):
                                  'syscall': ['RAX', 'RDI', 'RSI', 'RDX', 'R10', 'R8', 'R9']}
 
         self.call_conventions['default'] = self.call_conventions['sysv']
-        self.call_conventions['linux_kernel'] = self.call_conventions['sysv']
 
         self.reg_sp = regnames.index('RSP')
         self.reg_retval = {'sysv': 'RAX',
@@ -1231,8 +1261,7 @@ class X86Arch(X86_64Arch):
                            "linux_kernel":    "EAX"}
 
         self.call_conventions = {"cdecl": [f"stack_{x}" for x in range(20)], # 20: arbitrary but big
-                                 "syscall": ["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
-                                 "linux_kernel": ["EAX", "EDX", "ECX", "stack_3", "stack_4", "stack_5", "stack_6"]}
+                                 "syscall": ["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"]}
         self.call_conventions['default'] = self.call_conventions['cdecl']
 
         self.reg_sp = regnames.index('ESP')

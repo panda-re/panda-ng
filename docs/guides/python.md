@@ -146,7 +146,10 @@ in (`marker`), and a kernel symbol's address (`banner_addr`):
 
 Registers are in `panda.arch`: `get_reg(cpu, name)` and `set_reg(cpu, name, value)`, `get_pc`
 and `set_pc`, and `get_arg(cpu, n, convention=...)`, which reads the n-th argument of a call
-(`"syscall"` for system calls and hypercalls). `cpu_env(cpu)` is the whole CPU state, for
+(`"syscall"` for system calls and hypercalls, `"linux_kernel"` at a Linux kernel function's
+first instruction). `"linux_kernel"` is the engine's table (`panda_kernel_func_arg`), on every
+architecture, and `kernel_func_arg_loc(cpu, n)` says where the argument is: a register (the name
+`get_reg` takes) or a stack offset. `cpu_env(cpu)` is the whole CPU state, for
 registers without a name. This bare-metal test sets the pc before the CPU starts, and reads a
 hypercall's argument:
 
