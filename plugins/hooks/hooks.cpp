@@ -15,7 +15,8 @@ PANDAENDCOMMENT */
  *
  * Each hooked address is a site: one engine hook whose callback (on_hit) walks the hooks added
  * there and filters them in C, by asid (the engine's panda_current_asid), kernel/user mode and
- * process (the engine's process filters: one load of panda_proc_filter_mask), before calling
+ * process (the engine's process filters: one load of panda_proc_filter_mask, at the first hook
+ * with a filter), before calling
  * each one's function and emitting hooks.hit (hooks_events.h). The hooks at an address are an
  * array that writers replace and vCPUs read without a lock: the vCPUs run hooks inside an RCU
  * read-side critical section, so a replaced array and a removed hook are freed by the engine after
@@ -55,15 +56,16 @@ struct hook_list {
     uint32_t n;
     bool any_asid;          // a hook filters by asid: on_hit reads the asid
     bool any_mode;          // a hook filters by kernel/user mode
-    bool any_proc;          // a hook filters by process: on_hit reads the vCPU's filter mask
     struct hook *h[];       // the plugin's copies: hooks with an asid first, then asid 0 ones
 };
 
-// The plugin's copy of a hook, with the process filter it added for the hook's spec (-1: none).
-// h first: the copy is handed out, and freed, as a struct hook *.
+// The plugin's copy of a hook, with the process filter it added for the hook's spec (-1: none)
+// and its id (add_hook_id; 0 for add_hook). h first: the copy is handed out, and freed, as a
+// struct hook *.
 struct hook_copy {
     struct hook h;
     int owned_filter;
+    int64_t id;
 };
 
 struct hook_site {
@@ -74,6 +76,8 @@ struct hook_site {
 
 static std::mutex writers;                              // sites, their lists and engine hooks
 static std::unordered_map<uint64_t, hook_site *> sites;
+static std::unordered_map<int64_t, hook_copy *> by_id;  // add_hook_id's hooks, until freed
+static int64_t next_id = 1;
 static bool hooking = true;                             // atomic
 static panda_event_id hit_event;
 
@@ -86,6 +90,12 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque);
 static inline bool hook_enabled(const struct hook *h)
 {
     return __atomic_load_n(&h->enabled, __ATOMIC_RELAXED);
+}
+
+// A hook's process mask: set_hook_proc_mask writes it while the vCPUs run.
+static inline uint64_t hook_proc_mask(const struct hook *h)
+{
+    return __atomic_load_n(&h->proc_mask, __ATOMIC_RELAXED);
 }
 
 static hook_list *list_new(uint32_t n)
@@ -101,16 +111,18 @@ static void list_finish(hook_list *l)
     for (uint32_t i = 0; i < l->n; i++) {
         l->any_asid |= l->h[i]->asid != 0;
         l->any_mode |= l->h[i]->km != MODE_ANY;
-        l->any_proc |= l->h[i]->proc_mask != 0;
     }
 }
 
 // Free the plugin's copy @h after a grace period (a vCPU may still be in its function), and
-// remove the process filter it owns.
+// remove the process filter it owns. With writers held.
 static void hook_free(struct hook *h)
 {
     struct hook_copy *c = (struct hook_copy *)h;
 
+    if (c->id > 0) {
+        by_id.erase(c->id);
+    }
     if (c->owned_filter >= 0) {
         panda_proc_filter_remove(c->owned_filter);
     }
@@ -215,7 +227,8 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
     }
     target_ulong asid = l->any_asid ? panda_current_asid(cpu) : 0;
     bool in_kernel = l->any_mode ? panda_in_kernel_external(cpu) : false;
-    uint64_t procs = l->any_proc ? panda_proc_filter_mask(cpu) : 0;
+    uint64_t procs = 0;
+    bool have_procs = false;    // the vCPU's filter mask, read for the first hook with a filter
     for (uint32_t i = 0; i < l->n; i++) {
         struct hook *h = l->h[i];
         if (!hook_enabled(h)) {
@@ -229,8 +242,15 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
               (!in_kernel && h->km == MODE_USER_ONLY))) {
             continue;
         }
-        if (h->proc_mask && !(h->proc_mask & procs)) {
-            continue;
+        uint64_t mask = hook_proc_mask(h);
+        if (mask) {
+            if (!have_procs) {
+                procs = panda_proc_filter_mask(cpu);
+                have_procs = true;
+            }
+            if (!(mask & procs)) {
+                continue;
+            }
         }
         if (!tb) {
             tb = (TranslationBlock *)panda_address_hook_tb(cpu);
@@ -262,12 +282,10 @@ static bool same_hook(const struct hook *a, const struct hook *b)
            a->cb.before_tcg_codegen == b->cb.before_tcg_codegen;
 }
 
-int add_hook(struct hook* h) {
-    // A disabled hook never runs, and nothing can enable the plugin's copy: there is nothing to
-    // add.
-    if (h == NULL || !h->enabled) {
-        return 0;
-    }
+// Add a copy of @h; with @with_id, give it an id and skip the de-duplication. 0 (added, or the
+// same hook was there already), the id, or -errno.
+static int64_t hook_add(struct hook *h, bool with_id)
+{
     int owned = -1;
     if (h->proc != NULL) {
         // A process filter needs a process provider (osi_isf); without one yet the engine keeps
@@ -292,7 +310,7 @@ int add_hook(struct hook* h) {
     // The same function at the same address, asid, process mask and type is added once
     // (syscalls2 adds its return hook on every system call). A hook with a spec gets a filter of
     // its own: it is always added.
-    for (uint32_t i = 0; h->proc == NULL && i < n; i++) {
+    for (uint32_t i = 0; !with_id && h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
             return 0;
         }
@@ -301,6 +319,10 @@ int add_hook(struct hook* h) {
     assert(c != NULL);
     c->h = *h;
     c->owned_filter = owned;
+    c->id = with_id ? next_id++ : 0;
+    if (c->id > 0) {
+        by_id[c->id] = c;
+    }
     struct hook *copy = &c->h;
     copy->proc = NULL;                  // the caller's spec need not outlive the call
     if (owned >= 0) {
@@ -317,7 +339,67 @@ int add_hook(struct hook* h) {
     }
     list_finish(l);
     site_publish(s, l);
+    return c->id;
+}
+
+int add_hook(struct hook* h) {
+    // A disabled hook never runs, and nothing can enable the plugin's copy: there is nothing to
+    // add.
+    if (h == NULL || !h->enabled) {
+        return 0;
+    }
+    return (int)hook_add(h, false);
+}
+
+int64_t add_hook_id(struct hook *h)
+{
+    if (h == NULL || !h->enabled) {
+        return -EINVAL;
+    }
+    return hook_add(h, true);
+}
+
+int remove_hook(int64_t id)
+{
+    std::lock_guard<std::mutex> g(writers);
+    auto it = by_id.find(id);
+    if (it == by_id.end()) {
+        return -ENOENT;
+    }
+    struct hook *h = &it->second->h;
+    hook_site *s = sites[h->addr];
+    hook_list *cur = s->list;
+    assert(cur != NULL);
+    hook_list *l = cur->n == 1 ? NULL : list_new(cur->n - 1);
+    for (uint32_t i = 0, j = 0; i < cur->n; i++) {
+        if (cur->h[i] != h) {
+            l->h[j++] = cur->h[i];
+        }
+    }
+    if (l) {
+        list_finish(l);
+    }
+    site_publish(s, l);
+    hook_free(h);
     return 0;
+}
+
+int set_hook_proc_mask(int64_t id, uint64_t proc_mask)
+{
+    std::lock_guard<std::mutex> g(writers);
+    auto it = by_id.find(id);
+    if (it == by_id.end()) {
+        return -ENOENT;
+    }
+    __atomic_store_n(&it->second->h.proc_mask, proc_mask, __ATOMIC_RELAXED);
+    return 0;
+}
+
+bool hook_live(int64_t id)
+{
+    std::lock_guard<std::mutex> g(writers);
+    auto it = by_id.find(id);
+    return it != by_id.end() && hook_enabled(&it->second->h);
 }
 
 bool init_plugin(void *_self) {

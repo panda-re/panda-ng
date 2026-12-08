@@ -143,7 +143,8 @@ If the provider unloads, the filters stay registered but no process satisfies th
 process filter stop running, the others go on. A provider loaded again adopts them.
 
 Cost: a site whose hooks have no process filter never reads the mask. A site with one reads the
-vCPU's mask once per hit (one load, no lock) and tests each filtered hook's bits. The address is
+vCPU's mask once per hit, at its first filtered hook (one load, no lock), and tests each filtered
+hook's bits. The address is
 still hooked for every process: the engine's address hooks are per address, not per vCPU, so
 skipping a site while no vCPU's process matches would mean removing and inserting its engine hook
 at task switches.
@@ -186,6 +187,33 @@ def h2(cpu, tb, hook):
 Without a provider, `panda.hook(..., procname=...)` loads osi and osi_isf itself when it can (as
 for `proc_filter_add`: a Linux guest and an ISF from `generic=`); otherwise the hook waits for one,
 with a warning that names what was missing. `tests/hooks_proc.py` is the guest test.
+`panda.hook` returns a handle whose `proc_filter` can be changed later ("Hooks by id").
+
+Hooks by id
+-----------
+
+`add_hook` hands the caller nothing to refer to the plugin's copy by: a hook can only be removed by
+disabling it from its own function. `add_hook_id` adds the hook the same way and returns an id
+(> 0), or `-errno` as `add_hook`:
+
+| function | does |
+|---|---|
+| `int64_t add_hook_id(struct hook *h)` | add a copy of `h` (which must be enabled: `-EINVAL` otherwise); never merged with an equal hook already there |
+| `int remove_hook(int64_t id)` | remove it now; its function is not called again once this returns, except by a vCPU already in it |
+| `int set_hook_proc_mask(int64_t id, uint64_t proc_mask)` | replace its `proc_mask` (0: every process); a filter made for its `proc` spec is kept, but its bit is not set again |
+| `bool hook_live(int64_t id)` | whether it is still there: false once removed, disabled in its function, or the plugin unloaded |
+
+`remove_hook` and `set_hook_proc_mask` return 0, or `-ENOENT` once the hook is gone. All of them
+can be called from any thread, including from a hook's function. An id is never reused.
+
+pandare2's `panda.hook` uses them: it returns a `Hook` handle, with `enable()`, `disable()`,
+`delete()` and a `proc_filter` to read or replace:
+
+```python
+h = panda.hook(addr, kernel=False, procname="httpd")(fn)
+h.proc_filter = [fid, h.proc_filter[0]]     # filter ids; None: every process
+h.disable(); h.enable(); h.delete()
+```
 
 Example
 -------
@@ -201,7 +229,8 @@ def h(cpu, tb, hook):
 
 `panda.hook(addr, enabled=True, kernel=None, asid=None, proc_filter=None, procname=None,
 pid=None)`: `kernel=True` or `False` sets `km`, `asid` filters as above, and the last three set a
-process filter ("Process filters"). `python/examples/proc_start.py` hooks each program's entry point.
+process filter ("Process filters"). It returns a `Hook` handle ("Hooks by id"), which calls the
+function when called. `python/examples/proc_start.py` hooks each program's entry point.
 
 From C, as `osi_linux` does:
 
