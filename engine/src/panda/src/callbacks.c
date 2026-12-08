@@ -1303,6 +1303,9 @@ bool panda_callback_set_proc_filter_with_context(void *plugin, panda_cb_type typ
              (plist->entry.cbaddr == trampoline.cbaddr && cb.cbaddr == trampoline.cbaddr &&
               TRAMP_CTXT(plist->context) == TRAMP_CTXT(context)))) {
             qatomic_set(&((PandaCallbackEntry *)plist)->proc_mask, mask);
+            if (panda_is_block_cb_type(type)) {
+                panda_block_gates_update();
+            }
             return true;
         }
     }
