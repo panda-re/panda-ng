@@ -1,0 +1,15 @@
+# ThreadSanitizer suppressions for sc_litmus. Each is a plain read of a record's fields that the
+# protocol validates afterwards, so a stale or torn value is never used as the call's:
+#   sc_claim: r->ka, r->kb (the key's depth) and r->c.id (the victim's age) of a record that may be
+#             BUSY or about to be; a wrong value only changes the depth or the victim chosen, and
+#             the CAS on the tag word decides whether the way is taken.
+#   sc_find:  r->ka, r->kb of a way whose tag matches; the owner checks the key again after
+#             sc_take holds BUSY.
+#   sc_child: r->c.abi and r->c.id before the CAS; r->c.id is checked again under BUSY.
+# These are still data races in the C11 model (plain accesses, not relaxed atomics); see RESULTS.
+race:sc_claim
+race:sc_find
+race:sc_child
+# The dlv pin (an evicted record's entry delivery is over): a relaxed store and load in the engine.
+# sc_litmus_pin.py runs without this line.
+race:evicted_ok
