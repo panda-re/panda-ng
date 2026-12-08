@@ -48489,6 +48489,45 @@ unsafe extern "C" {
         cb: panda_cb,
     ) -> bool;
 }
+pub const PANDA_ARG_IN_REG: panda_arg_kind = 1;
+pub const PANDA_ARG_ON_STACK: panda_arg_kind = 2;
+pub type panda_arg_kind = ::std::os::raw::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct panda_arg_loc {
+    pub kind: i32,
+    pub reg: i32,
+    pub size: i32,
+    pub sp_offset: i32,
+    pub name: *const ::std::os::raw::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of panda_arg_loc"][::std::mem::size_of::<panda_arg_loc>() - 24usize];
+    ["Alignment of panda_arg_loc"][::std::mem::align_of::<panda_arg_loc>() - 8usize];
+    ["Offset of field: panda_arg_loc::kind"][::std::mem::offset_of!(panda_arg_loc, kind) - 0usize];
+    ["Offset of field: panda_arg_loc::reg"][::std::mem::offset_of!(panda_arg_loc, reg) - 4usize];
+    ["Offset of field: panda_arg_loc::size"][::std::mem::offset_of!(panda_arg_loc, size) - 8usize];
+    ["Offset of field: panda_arg_loc::sp_offset"]
+        [::std::mem::offset_of!(panda_arg_loc, sp_offset) - 12usize];
+    ["Offset of field: panda_arg_loc::name"][::std::mem::offset_of!(panda_arg_loc, name) - 16usize];
+};
+pub const PANDA_KERNEL_FUNC_ARGS_MAX: panda_kernel_func_args = 16;
+pub type panda_kernel_func_args = ::std::os::raw::c_uint;
+unsafe extern "C" {
+    pub fn panda_kernel_func_arg_loc(
+        cpu: *mut CPUState,
+        n: ::std::os::raw::c_int,
+        loc: *mut panda_arg_loc,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_kernel_func_arg(
+        cpu: *mut CPUState,
+        n: ::std::os::raw::c_int,
+        value: *mut u64,
+    ) -> bool;
+}
 pub const PANDA_CAP_RECORD: panda_capability = 1;
 pub const PANDA_CAP_TAINT: panda_capability = 2;
 pub type panda_capability = ::std::os::raw::c_uint;
