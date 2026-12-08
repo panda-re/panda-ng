@@ -16,6 +16,19 @@ typedef struct PandaCallbackEntry {
     uint64_t proc_mask;
 } PandaCallbackEntry;
 
+/* The next enabled node after @plist: panda_cb_list_next, inline for the hot dispatchers, which
+ * otherwise make an out-of-line call per node per dispatch. */
+static inline panda_cb_list *panda_cb_next_enabled(panda_cb_list *plist)
+{
+    for (panda_cb_list *node = qatomic_read(&plist->next); node != NULL;
+         node = qatomic_read(&node->next)) {
+        if (node->enabled) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
 /* Whether @plist runs on @cpu: enabled, and either unfiltered or one of its process filters
  * matches @cpu's current process. An unfiltered callback costs a load from its own node. */
 static inline bool panda_cb_runs(panda_cb_list *plist, CPUState *cpu)

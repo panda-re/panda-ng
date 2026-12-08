@@ -23,9 +23,29 @@
 #include "translate-int.h"
 
 
+/* qemu_get_cpu walks the vCPU list; the bridge asks on every callback. Cache the pointer by
+ * index, filled on first use and dropped when the vCPU goes (the bridge's vCPU exit). */
+#define PANDA_CPU_CACHE 256
+static CPUState *panda_cpu_cache[PANDA_CPU_CACHE];
+
 CPUState* panda_cpu_by_index(int index){
+    if (likely((unsigned) index < PANDA_CPU_CACHE)) {
+        CPUState *c = qatomic_read(&panda_cpu_cache[index]);
+        if (likely(c)) {
+            return c;
+        }
+    }
     CPUState *cpu = qemu_get_cpu(index);
+    if (cpu && (unsigned) index < PANDA_CPU_CACHE) {
+        qatomic_set(&panda_cpu_cache[index], cpu);
+    }
     return cpu;
+}
+
+void panda_cpu_cache_forget(int index){
+    if ((unsigned) index < PANDA_CPU_CACHE) {
+        qatomic_set(&panda_cpu_cache[index], NULL);
+    }
 }
 
 CPUState* panda_cpu_in_translate(void){

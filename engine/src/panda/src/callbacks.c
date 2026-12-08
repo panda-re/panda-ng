@@ -1514,12 +1514,7 @@ void panda_disable_plugin(void *plugin)
  */
 panda_cb_list *panda_cb_list_next(panda_cb_list *plist)
 {
-    for (panda_cb_list *node = qatomic_read(&plist->next); node != NULL;
-         node = qatomic_read(&node->next)) {
-        if (node->enabled)
-            return node;
-    }
-    return NULL;
+    return panda_cb_next_enabled(plist);
 }
 
 void panda_do_break_exec(void) {
