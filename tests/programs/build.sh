@@ -4,7 +4,9 @@
 # tests/asidstory.py, adbits_<arch>.S for tests/fastrestore.py, mmio_<arch>.S for tests/mmio.py,
 # fastcov_<arch>.S for tests/fastcov.py, syscalls_<arch>.S for tests/syscalls.py, answers_<arch>.S
 # for tests/hypercall_rr.py, flushsmp_<arch>.S for tests/flush_smp.py, agent.c for tests/testmachine.py,
-# sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py, osifacts.c for tests/osi_isf_facts.py,
+# sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py,
+# scstress.c for tests/syscall_pressure.py, tests/syscall_unload.py and tests/syscall_skip.py,
+# osifacts.c for tests/osi_isf_facts.py,
 # hooks_<arch>.S for tests/hooks.py, zeroing_aarch64.S for tests/zeroing.py.
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
 # with gcc -nostdlib for each arch in its list below; a <name>_<arch>.S is assembled for each arch
@@ -12,7 +14,7 @@
 # The ELFs are static, text at 0x400000 (the agent's at 0x10000000, hooks' at 0x20000000), stripped. Arguments: the names to build (default: all).
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace osifacts hooks zeroing}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts hooks zeroing}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -24,7 +26,7 @@ for name in $names; do
   case $name in
     agent) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64"
       src=${name}.c ;;
-    scpaths | scwork | scrace) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
+    scpaths | scwork | scrace | scstress) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
       src=${name}.c ;;
     sctruth) archs="x86_64 i386" src="${name}_<arch>.S" ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
