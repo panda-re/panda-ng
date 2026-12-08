@@ -63,7 +63,10 @@ osi_isf is also the engine's process provider (per-process coverage, the process
 tells the engine whether it can follow tasks: undecided until the pairing is; then yes only with
 the `current`, `pid`, `name` and `task_change` capabilities and the `finish_task_switch` hook put
 in. Otherwise the engine refuses new process filters (`-EOPNOTSUPP`) and warns that registered
-ones match nothing, with the first missing piece as the reason (`panda_proc_filter_status`).
+ones match nothing, with the first missing piece as the reason (`panda_proc_filter_status`) and a
+reason code (`PANDA_WHY_ISF_MISMATCH`, `PANDA_WHY_CAP_MISSING` or `PANDA_WHY_HOOK_FAILED`). Filters
+added before osi_isf loads wait for it, and it adopts them when it registers; pandare2 loads it
+for them when the guest is Linux and the `generic=` image has an ISF.
 
 Capabilities and strategies
 ---------------------------

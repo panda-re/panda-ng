@@ -24,8 +24,10 @@ None. A hook's `asid` is compared with the engine's `panda_current_asid`.
 
 A hook with a process filter (below) needs the engine's process provider, which `osi_isf`
 registers. Hooks does not load it: `osi_isf` needs the kernel's ISF, which hooks has no way to
-know, and `osi_isf` itself adds hooks. Without a provider, adding such a hook fails (`-ENODEV`) and
-the plugin prints why. Hooks without one work as before and never touch the process filters.
+know, and `osi_isf` itself adds hooks. Such a hook can be added before the provider loads: its
+filter waits (pending) and the hook runs once the provider registers. A filter that still has no
+provider once startup is over is named in the startup report (and fails startup in strict mode).
+Hooks without one work as before and never touch the process filters.
 
 APIs and Callbacks
 ------------------
@@ -35,8 +37,8 @@ int add_hook(struct hook*)
 ```
 
 Adds a hook. The plugin copies the struct, so the caller's copy can go away. Returns 0, or a
-negative errno when the hook's process filter spec is refused (`-ENODEV`: no process provider;
-`-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec); the hook is then not added.
+negative errno when the hook's process filter spec is refused (`-EOPNOTSUPP`: the provider
+cannot follow tasks; `-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec); the hook is then not added.
 
 Adding the same function at the same address, asid, `proc_mask` and `type` again is ignored (its
 `km` and `context` don't count). A hook with a `proc` spec is always added, with a filter of its
@@ -138,7 +140,7 @@ A hook gets one in either of two ways:
   removed (disabled) or the plugin unloads. The caller's spec is only read during the call.
 
 If the provider unloads, the filters stay registered but no process satisfies them: hooks with a
-process filter stop running, the others go on.
+process filter stop running, the others go on. A provider loaded again adopts them.
 
 Cost: a site whose hooks have no process filter never reads the mask. A site with one reads the
 vCPU's mask once per hit (one load, no lock) and tests each filtered hook's bits. The address is
@@ -161,7 +163,7 @@ h.km = MODE_USER_ONLY;
 h.enabled = true;
 h.proc = &spec;                      /* or: h.proc_mask = 1ull << id, id from panda_proc_filter_add */
 if (add_hook(&h) < 0) {
-    /* not added: no process provider (load osi_isf), or no filter slot */
+    /* not added: the provider cannot follow tasks, or no filter slot */
 }
 ```
 
@@ -181,8 +183,9 @@ def h2(cpu, tb, hook):
     ...
 ```
 
-Without a provider, `panda.hook(..., procname=...)` raises `RuntimeError`. `tests/hooks_proc.py`
-is the guest test.
+Without a provider, `panda.hook(..., procname=...)` loads osi and osi_isf itself when it can (as
+for `proc_filter_add`: a Linux guest and an ISF from `generic=`); otherwise the hook waits for one,
+with a warning that names what was missing. `tests/hooks_proc.py` is the guest test.
 
 Example
 -------

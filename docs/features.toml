@@ -408,14 +408,14 @@ filter is one of them. Nothing runs per switch while no filter is registered.
 Hooks and the block, instruction and memory execution callbacks can carry filters: the
 dispatcher skips them on a vCPU in another process.
 """
-limits = "Needs a process provider (osi_isf) that can follow tasks (decided at pairing; refused with a reason after that). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read."
+limits = "Needs a process provider (osi_isf) that can follow tasks (decided at pairing; refused with a reason after that). A filter added before the provider waits for it; pandare2 loads osi_isf itself for a Linux guest whose image has an ISF, and a filter still without a provider after startup is in the startup report (fatal in strict mode). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. A rename is seen at the next exec or name read."
 api = ["py:Panda.proc_filter_add", "py:Panda.proc_filter_match", "py:Panda.proc_filter_status",
        "py:Callback.proc_filter",
        "c:panda_proc_filter_add", "c:panda_callback_set_proc_filter",
        "c:panda_proc_filter_match", "c:panda_proc_filter_mask", "c:panda_proc_filter_remove",
        "c:panda_proc_filter_status"]
 docs = ["docs/guides/snapshots.md#process-filters"]
-tests = ["tests/proc_filter.py", "tests/cb_proc_filter.py", "tests/blockcov_smp.py"]
+tests = ["tests/proc_filter.py", "tests/cb_proc_filter.py", "tests/hooks_proc.py", "tests/blockcov_smp.py"]
 
 [[feature]]
 id = "kvm"
