@@ -116,7 +116,6 @@ class ReplayPolicy(unittest.TestCase):
         self.p.registered_callbacks = {}
         self.p._ppp_observers = {}
         self.p.hook_list = []
-        self.p._hook_observers = {}
         self.p.hypercalls = {}
         self.p._check_rr_observers()
         self.p._ppp_observers['mutator'] = False
@@ -133,14 +132,15 @@ class ReplayPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.p._check_rr_observers()
         self.p.registered_callbacks.clear()
-        hook = type('Hook', (), {'enabled': True})()
-        self.p.hook_list = [(hook, None)]
+        # panda.hook's Hook handles: each knows whether it is enabled and observe-only.
+        hook = type('Hook', (), {'enabled': True, 'observe_only': False})()
+        self.p.hook_list = [hook]
         with self.assertRaises(ValueError):
             self.p._check_rr_observers()
         hook.enabled = False
         self.p._check_rr_observers()
         hook.enabled = True
-        self.p._hook_observers[hook] = True
+        hook.observe_only = True
         self.p._check_rr_observers()
         def hypercall():
             pass
@@ -165,7 +165,6 @@ class ReplayPolicy(unittest.TestCase):
         self.p.registered_callbacks = {'unsafe': dict(enabled=True, observe_only=False, modes=4)}
         self.p._ppp_observers = {}
         self.p.hook_list = []
-        self.p._hook_observers = {}
         self.p.hypercalls = {}
         # No FFI/native request or replay file lookup may happen before rejection.
         with self.assertRaisesRegex(ValueError, 'observe_only'):
