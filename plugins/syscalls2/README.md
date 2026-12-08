@@ -63,7 +63,7 @@ How returns are paired
 Dependencies
 ------------
 
-`hooks` where returns are tracked with hooks (Windows and FreeBSD guests); it loads it itself. `linux_task` on Linux guests (it loads it itself): the task key and, on MIPS, the running task. `syscall_ctx_t.asid` is `hw_proc_id`'s identifier, computed without that plugin: the address space (`panda_current_asid`), and on MIPS the running task's `thread_info` (`panda_task_current`: linux_task reads the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than caching it from every kernel block). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
+`hooks` where returns are tracked with hooks (Windows and FreeBSD guests); it loads it itself. `linux_task` on Linux guests (it loads it itself): the task key and, on MIPS, the running task. `syscall_ctx_t.asid` is the engine's `panda_current_task_id`: the task locator's current task where it has one (on MIPS the running task's `thread_info`: linux_task reads the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than caching it from every kernel block), else the address space (`panda_current_asid`). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
 
 APIs and Callbacks
 ------------------

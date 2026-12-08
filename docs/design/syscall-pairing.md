@@ -199,6 +199,7 @@ typedef struct PandaTaskLocator {
 } PandaTaskLocator;
 panda_task_locator_register(&loc);      /* 0, or -1: one is registered, or a bad key */
 panda_task_current(cpu);                /* the running task's object, or 0 */
+panda_current_task_id(cpu);             /* the running task's object, else the ASID */
 ```
 
 - **The key.** When the consumer declares its first ABI, the engine takes the registered
@@ -210,7 +211,15 @@ panda_task_current(cpu);                /* the running task's object, or 0 */
 - **`current_task`** is the running task's kernel object in any mode, not only at the boundary;
   what object it is belongs to the locator. linux_task has it on MIPS (the task's `thread_info`,
   from `kernelsp[cpu]` masked with `_THREAD_MASK`; its first member is the `task_struct`), where
-  osi_linux and syscalls2 (`syscall_ctx_t.asid`) use it. Elsewhere it is 0 for now.
+  osi_linux uses it. Elsewhere it is 0 for now.
+- **`panda_current_task_id`** is a task identifier for any OS and architecture:
+  `panda_task_current` when a locator is registered and returns nonzero, else
+  `panda_current_asid`. syscalls2 (`syscall_ctx_t.asid`), pandare2's `Panda.get_id` and
+  hw_proc_id's `get_id` return it. On Linux MIPS with linux_task it is the task's `thread_info`,
+  as hw_proc_id's `$28` cache gave; with no locator, or one without `current_task`, it is the
+  ASID, which on MIPS is the hardware ASID the kernel recycles. `$28` holds the task only by
+  Linux's convention (elsewhere it is the small-data `$gp`), so hw_proc_id was Linux-specific on
+  MIPS; the locator keeps that knowledge in the OS plugin. Nothing runs per block.
 - **Cost.** Registering stores a pointer. The ppc64 and MIPS keys scan the kernel's text at
   their first use, once per run whatever asks (a scan that found nothing is repeated on the 1st,
   2nd, 4th, ... later query); nothing runs per block.

@@ -107,6 +107,14 @@ const char *panda_task_locator_name(void);
 /* The running task's kernel object (current_task above), or 0: no locator, no current_task, or
  * not known yet. */
 uint64_t panda_task_current(struct CPUState *cpu);
+/*
+ * An identifier for the running task, for any OS and architecture: panda_task_current when a
+ * locator is registered and returns nonzero, else panda_current_asid. Its kind depends on what
+ * is loaded (a locator's task object, or the address-space identifier, which on MIPS is the
+ * hardware ASID that the kernel recycles), so compare its values within one run only. Nothing
+ * runs per block: each call reads the locator or the ASID.
+ */
+uint64_t panda_current_task_id(struct CPUState *cpu);
 
 #ifdef __cplusplus
 }
