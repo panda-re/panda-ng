@@ -467,6 +467,9 @@ class Panda(TaintMixin):
         # An image json from pandare2.mkimage is the base; the keywords given override it.
         self.cdrom = None
         self.isf = None         # the image's kernel symbols (generic=), for osi_isf and osi_linux
+        self._generic_given = bool(generic)
+        self._pf_wanted = None  # what added the first process filter before run(), for the provider
+        self._pf_missing = None # why pandare2 loaded no process provider for the filters, if it didn't
         self.kconf_file = None
         disk_device = None      # the image's rr disk device, if it names one
         if generic:
@@ -919,12 +922,16 @@ class Panda(TaintMixin):
         '''
         self._prepare_engine()
 
+        self._proc_filter_provider_at_start()
         cenvp = self.ffi.new("char**", self.ffi.new("char[]", b""))
         len_cargs = self.ffi.cast("int", len(self.panda_args))
         panda_args_ffi = [self.ffi.new("char[]", bytes(str(i),"utf-8")) for i in self.panda_args]
         self._engine_started = True     # its callbacks (after_machine_init) may call in already
         if self.libpanda.panda_init(len_cargs, panda_args_ffi, cenvp):
-            raise EventsUnboundError(self._events_startup_report())
+            report = self._events_startup_report()
+            if self._pf_missing and "process filter" in report:
+                report += self._pf_missing + "\n"
+            raise EventsUnboundError(report)
         # Now we've run qemu init so we can connect to the sockets for the monitor and serial
         if self.serial_console and not self.serial_console.is_connected():
             self.serial_console.connect(self.serial_socket)
@@ -1195,9 +1202,16 @@ class Panda(TaintMixin):
         more than 15 characters also matches its first 15), prefix (a name prefix, or a list),
         or pid and start (exactly that process, by the provider's start time; pids are reused).
         Per vCPU, proc_filter_match(cpu, id) then says whether the current process satisfies it,
-        and the proc_filter_changed callback runs when that changes. Needs a process provider
-        (load osi_isf first) that can follow tasks: raises RuntimeError without one, or once it
-        has found it cannot (proc_filter_status says why). Before it has paired with the running
+        and the proc_filter_changed callback runs when that changes.
+
+        Filters follow processes through a process provider (osi_isf). Without one, the filter
+        waits for one (pending) and pandare2 loads osi (disable-autoload) and osi_isf itself when
+        the guest is Linux (os_version, -os linux-...) and the ISF is known (the generic= image's
+        isf): before run(), at startup unless loaded by then; during the run, at once. Otherwise
+        the filter keeps waiting: a filter still without a provider after startup fails it
+        (EventsUnboundError, unless PANDA_EVENTS_STRICT=0), and the error (or, during the run, a
+        warning) names what pandare2 was missing. Raises RuntimeError once the provider has found it
+        cannot follow tasks (proc_filter_status says why). Before it has paired with the running
         kernel, the filter is accepted; check proc_filter_status once the guest runs.
         '''
         spec, keep = self._proc_filter_spec("proc_filter_add", pid, name, prefix, start)
@@ -1206,9 +1220,64 @@ class Panda(TaintMixin):
             import errno
             import os
             raise RuntimeError(f"panda_proc_filter_add: {os.strerror(-rc)}"
-                               + (" (no process provider: load osi_isf first)" if -rc == errno.ENODEV else
-                                  f" ({self.proc_filter_status()[1]})" if -rc == errno.EOPNOTSUPP else ""))
+                               + (f" ({self.proc_filter_status()[1]})" if -rc == errno.EOPNOTSUPP else ""))
+        self._proc_filter_provider("proc_filter_add")
         return ProcFilter(rc, self)
+
+    def _proc_filter_autoload_missing(self):
+        '''None if pandare2 can load osi_isf as the process provider, else what is missing.'''
+        if not (self.os or "").lower().startswith("linux"):
+            return (f"the guest is not known to be Linux (os_version={self.os!r}), and osi_isf is for "
+                    f"Linux guests: give os_version='linux-...' (-os), or load a process provider")
+        if not self.isf:
+            return ("no ISF for osi_isf: pandare2 looks for the generic= image's isf, and "
+                    + ("no generic= image was given" if not self._generic_given else "the image has none")
+                    + ": give generic= an image with one (pandare2.mkimage), or load osi (disable-autoload) "
+                      "and osi_isf with isf= yourself")
+        if not isfile(self.isf):
+            return f"the generic= image's ISF ({self.isf}) is not a file"
+        return None
+
+    def _proc_filter_autoload(self):
+        '''Load osi (without its own OS plugin) and osi_isf with the image's ISF.'''
+        if "osi" not in self.plugins:
+            self.load_plugin("osi", {"disable-autoload": "true"})
+        self.load_plugin("osi_isf")
+
+    def _proc_filter_provider(self, what):
+        '''
+        A process filter was just added (by `what`). With no process provider registered: before
+        run(), note it for startup (_proc_filter_provider_at_start); during the run, load osi_isf
+        when that can be done, else warn with what is missing (the filter waits for a provider).
+        Nothing when a provider is registered.
+        '''
+        import errno
+        if self.libpanda.panda_proc_filter_status(self.ffi.NULL) != -errno.ENODEV:
+            return
+        if not getattr(self, "_initialized_panda", False):
+            self._pf_wanted = self._pf_wanted or what
+            return
+        if "osi_isf" in self.plugins:
+            self._pf_missing = f"{what}: osi_isf was unloaded; the filter waits for a process provider"
+        else:
+            self._pf_missing = self._proc_filter_autoload_missing()
+            if self._pf_missing is None:
+                self._proc_filter_autoload()
+                return
+            self._pf_missing = f"{what}: no process provider, and pandare2 did not load osi_isf: {self._pf_missing}"
+        warn(self._pf_missing + " (the filter matches no process until one loads)")
+
+    def _proc_filter_provider_at_start(self):
+        '''Before panda_init: filters were added and no process provider was loaded: load osi_isf
+        if that can be done, else note why for the startup report.'''
+        if not self._pf_wanted or "osi_isf" in self.plugins:
+            return
+        missing = self._proc_filter_autoload_missing()
+        if missing is None:
+            self._proc_filter_autoload()
+        else:
+            self._pf_missing = (f"{self._pf_wanted}: no process provider, and pandare2 did not load "
+                                f"osi_isf: {missing}")
 
     def _proc_filter_spec(self, what, pid, name, prefix, start):
         ''' A PandaProcFilterSpec for proc_filter_add's arguments, and the cdata it points to. '''
@@ -1236,7 +1305,8 @@ class Panda(TaintMixin):
         '''
         Whether the process filters follow the guest's processes (C: panda_proc_filter_status), as
         (status, why): 1 they do; 0 not decided yet (the provider pairs with the kernel once it
-        runs); -ENODEV no process provider; -EOPNOTSUPP the provider cannot follow tasks, and
+        runs); -ENODEV no process provider (filters wait for one); -EOPNOTSUPP the provider
+        cannot follow tasks, and
         filters match no process. why names what is missing, or is None.
         '''
         why = self.ffi.new("const char **")
@@ -3518,8 +3588,8 @@ class Panda(TaintMixin):
         Process filters (the hooks plugin's README, "Process filters"): proc_filter is a filter id from
         proc_filter_add (or a list of them: any one matches); procname (a name or a list of names) or pid
         makes a filter that the hook owns. The hook then runs only while the vCPU's current process
-        satisfies it. Both need a process provider (load osi_isf first): without one the hook is not
-        added and RuntimeError is raised.
+        satisfies it. Both need a process provider: without one, the hook waits for one, and
+        pandare2 loads osi_isf when it can, as for proc_filter_add.
         '''
         if procname is not None and pid is not None:
             raise ValueError("hook: give procname or pid, not both")
@@ -3580,8 +3650,9 @@ class Panda(TaintMixin):
                 import errno
                 import os
                 raise RuntimeError(f"hook at {addr:#x}: {os.strerror(-rc)}"
-                                   + (" (process filters need a process provider: load osi_isf first)"
-                                      if -rc == errno.ENODEV else ""))
+                                   + (f" ({self.proc_filter_status()[1]})" if -rc == errno.EOPNOTSUPP else ""))
+            if keep is not None:
+                self._proc_filter_provider("hook")
             self.hook_list.append((new_hook, hook_cb_passed))
             self._hook_observers[new_hook] = observe_only
             return fun
