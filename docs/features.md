@@ -391,11 +391,11 @@ and the proc_filter_changed callback runs when it changes. Per-process coverage'
 filter is one of them. Nothing runs per switch while no filter is registered.
 Hooks and the block, instruction and memory execution callbacks can carry filters: the
 dispatcher skips them on a vCPU in another process. In Python, procname= and pid= on a callback
-make its filter.
+or hook make its filter, and its handle's proc_filter changes it later.
 
 **Limits.** Needs a process provider (osi_isf) that can follow tasks (decided at pairing; refused with a reason after that). A filter added before the provider waits for it; pandare2 loads osi_isf itself for a Linux guest whose image has an ISF, and a filter still without a provider after startup is in the startup report (fatal in strict mode). No user-mode-only filter. Kernel code before the provider's switch point counts for the outgoing process. Names are the process's (the thread group leader's comm), not a thread's. A rename is seen at once through osi_isf's rename hook (in only while a name filter exists), else at the next task switch.
 
-**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `Panda.proc_filter_status`, `Callback.proc_filter`, `panda_proc_filter_add`, `panda_callback_set_proc_filter`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`, `panda_proc_filter_status`
+**Use it:** `Panda.proc_filter_add`, `Panda.proc_filter_match`, `Panda.proc_filter_status`, `Callback.proc_filter`, `Hook.proc_filter`, `panda_proc_filter_add`, `panda_callback_set_proc_filter`, `panda_proc_filter_match`, `panda_proc_filter_mask`, `panda_proc_filter_remove`, `panda_proc_filter_status`
 
 **Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
 

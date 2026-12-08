@@ -220,7 +220,9 @@ task switch while a name filter is registered, so a rename is seen at that vCPU'
 
 Hooks take a process filter too: `panda.hook(addr, procname="md5sum")` (or `pid=`, or
 `proc_filter=fid` for a filter made as above) runs only in that process; in C, `struct hook`'s
-`proc` (a spec) or `proc_mask` (filter ids). See plugins/hooks/README.md, "Process filters".
+`proc` (a spec) or `proc_mask` (filter ids). The `Hook` that `panda.hook` returns can change its
+filters later (`h.proc_filter = [fid]`, or None for every process), and removing a filter clears it
+from the hooks that use it. See plugins/hooks/README.md, "Process filters" and "Hooks by id".
 
 So do the block, instruction and memory execution callbacks. The dispatcher checks a callback's
 filter before calling it, so on a vCPU in another process the callback is not entered at all (for
