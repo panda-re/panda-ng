@@ -25,7 +25,7 @@ Origin: new
  1 file changed, 25 insertions(+), 3 deletions(-)
 
 diff --git a/accel/tcg/plugin-gen.c b/accel/tcg/plugin-gen.c
-index 7d8b13287513a931dcb7259307db225801d2e783..3e34ecea33afe5a0c03f0c56f50b4fef923e6cad 100644
+index b364240c782eab4b1f4f886fc427e7a30ce9d9b8..c8803fb790e0c3756502ca1e29ebf6207099d571 100644
 --- a/accel/tcg/plugin-gen.c
 +++ b/accel/tcg/plugin-gen.c
 @@ -29,6 +29,9 @@
