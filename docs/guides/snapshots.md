@@ -177,11 +177,35 @@ def changed(cpu, old, new):                     # only when the vCPU's mask chan
 provider reports a task switch or a program start, so an exec into a matching name matches from
 the program's first instruction, and again after a snapshot load or a reset. Each process's result
 is cached by its key, so a name is compared once per process, not at every switch. With no filter
-registered nothing runs per switch. Without a provider, `proc_filter_add` fails (-ENODEV in C).
+registered nothing runs per switch.
+
+A filter does not need the provider to be loaded first. Without one, the filter is kept, pending:
+it matches no process, and the provider adopts it when it registers (`proc_filter_status()` is
+-ENODEV meanwhile). pandare2 loads the provider itself when a filter (or a hook's `procname=`)
+needs one, nothing provides it, the guest is Linux (`os_version`, `-os linux-...`) and the ISF is
+known (the `generic=` image's `isf`). It loads `osi` with `disable-autoload` and then `osi_isf`,
+before `run()` at startup unless you loaded them by then, and during the run at once. So with
+such an image, the two `load_plugin` lines above can be left out:
+
+```python
+panda = Panda(generic="debian-13-x86_64.json")  # an image from pandare2.mkimage, with its ISF
+fid = panda.proc_filter_add(name="md5sum")     # osi and osi_isf load at startup
+```
+
+Otherwise the filter keeps waiting. A filter that still has no provider once startup is over is
+named in the engine's startup report, the same one that names unbound event subscriptions. By
+default this fails startup, and pandare2 raises `EventsUnboundError` with the report and with
+what it lacked to load osi_isf: an OS that is not Linux, no `generic=` image, or an image without
+an ISF. With `PANDA_EVENTS_STRICT=0` startup only warns, and the filter matches once a provider
+loads. During the run, pandare2 warns with the same reason. Nothing is loaded and nothing runs
+unless a filter is added.
+
 The provider must also be able to follow tasks; osi_isf decides when it pairs its ISF with the
 running kernel, so a filter added before that is accepted. Once it cannot (an ISF that isn't this
 kernel's, no current task, no `finish_task_switch` hook), adding a filter fails (-EOPNOTSUPP) and a
-warning says what is missing and that the registered filters match nothing.
+warning says what is missing and that the registered filters match nothing. In C, a provider's
+`can_follow` gives a reason code (`panda_why`, `PANDA_WHY_*` in `panda/proc-provider.h`) along
+with the text.
 `panda.proc_filter_status()` gives (1, None) when filters follow, 0 while undecided, or the error
 and its reason.
 A pid filter matches whichever process holds the pid; `pid=` with `start=` pins one process. The
@@ -223,7 +247,8 @@ filter removed later clears its bit in every vCPU's mask, so its callbacks stop 
 filter may get the same id, so clear a removed filter's bit from callbacks (pandare2 does this
 for Python callbacks) and hooks first. If
 the provider unloads, the filters stay registered but no process satisfies them: every mask
-becomes 0 and filtered callbacks and hooks stop running.
+becomes 0 and filtered callbacks and hooks stop running. Filters added then are kept, pending, and
+a provider loaded again adopts them all; pandare2 does not load osi_isf again by itself.
 
 ### Limits
 

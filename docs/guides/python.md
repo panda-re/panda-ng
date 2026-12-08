@@ -218,7 +218,9 @@ instruments only the test program's code:
 `panda.enable_callback("it")` and `panda.disable_callback("it")` turn one on and off by name, from
 any thread, including from inside another callback. `delete_callback(name)` removes it. The
 handle does the same without the name: `it.enable()`, `it.disable()`, `it.delete()`, and
-`it.proc_filter` for a process filter (see [process filters](snapshots.md#process-filters)).
+`it.proc_filter` for a process filter (see [process filters](snapshots.md#process-filters); a
+filter can be added before osi_isf loads, and pandare2 loads osi_isf itself for a Linux image that
+has an ISF).
 Registering a name again replaces the earlier callback, so callbacks registered in a loop need
 their own `name=`:
 
