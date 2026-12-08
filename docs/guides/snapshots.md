@@ -208,6 +208,44 @@ warning says what is missing and that the registered filters match nothing. In C
 with the text.
 `panda.proc_filter_status()` gives (1, None) when filters follow, 0 while undecided, or the error
 and its reason.
+
+#### Is it active, and if not, why
+
+Each filter, each callback or hook with a filter, and the provider's task-switch watch (what
+filters and per-process coverage follow) has a status record: active, pending (it becomes active
+without more from you: a provider loads, or pairs with the kernel), unavailable (it never runs as
+things stand), or disabled. Each record has a reason code (`PANDA_WHY_*`), who decided it (the
+engine, or the provider) and the reason in words. The records are computed when asked, from what
+the engine already keeps, so they cost nothing on any dispatch path.
+
+```python
+h = panda.cb_before_block_exec(fn, procname="md5sum")
+print(h.status)
+# callback before_block_exec 'fn': pending [no_provider, engine]: no process provider is registered ...
+for st in panda.proc_status():     # the provider, every filter, every filtered callback
+    print(st)                       # st.state, st.code, st.source, st.reason; bool(st): active
+# process provider: unavailable [isf_mismatch, osi_isf]: osi_isf cannot follow tasks: the ISF is not this kernel's: ...
+```
+
+| code | state | when |
+|---|---|---|
+| `no_provider` | pending | no process provider is registered (or it cannot report task switches) |
+| `strict_unbound` | unavailable | still none after startup, in strict mode: startup failed |
+| `provider_pairing` | pending | the provider has not paired with the running kernel yet |
+| `isf_mismatch` | unavailable | the provider's ISF is not this kernel's |
+| `cap_missing` | unavailable | no way to read the current task, its pid or its name (the text names the symbol) |
+| `hook_failed` | unavailable | the task-switch report could not be put in |
+| `type_unfilterable` | unavailable | the callback type cannot carry a process filter |
+| `filter_removed` | unavailable | none of its filters is registered any more |
+| `disabled` | disabled | its owner disabled it |
+
+A callback or hook is active when any of its filters is. An active record may still carry a
+note: on a kernel without a rename hook, that names are read again at every task switch.
+`ProcFilter.status` gives one filter's record, and `panda.proc_mask_status(mask)` the record of
+anything that runs under a mask of filter ids (a hook's `proc_mask`). In C:
+`panda_proc_watch_status`, `panda_proc_filter_status_of`, `panda_proc_mask_status`,
+`panda_callback_status` and `panda_callback_type_status` fill a `PandaWatchStatus`
+(panda_api.h), and `panda_why_name` names a code.
 A pid filter matches whichever process holds the pid; `pid=` with `start=` pins one process. The
 mask is decided at the provider's switch point, so kernel code on the way into a process still
 counts for the one switched out; user code is always attributed to its own process. There is no
@@ -260,9 +298,9 @@ that uses it: `delete()`, its name registered again, or `proc_filter` set to a l
 and its `proc_filter` lists every id. The filter needs a process provider, as any process filter
 does (above): pandare2 loads osi and osi_isf for it when the guest is Linux and the `generic=`
 image has an ISF, or you load them yourself; a filter still without one after startup fails it,
-with the reason. With osi_isf loaded, an ISF that does not give the current task and pids (its
-capability report) makes registration raise `RuntimeError`, so a callback never silently matches
-nothing. Registration can come before `run()`.
+with the reason. Registration raises `RuntimeError` when the filter's status is already
+unavailable (the provider has found it cannot follow tasks); otherwise `Callback.status` says
+whether the callback is active, and why not. Registration can come before `run()`.
 `enable()` and `disable()` (and `enable_callback`, `disable_callback`) still apply on top: the
 callback runs while it is enabled and its filter matches.
 
