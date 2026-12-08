@@ -45,11 +45,13 @@ typedef struct PandaProcProvider {
      * panda_proc_program_started. Optional: without it, per-process coverage is not available. */
     void (*watch)(bool on);
     /* Whether it can follow tasks, i.e. report every task switch and program start with the
-     * process's key and name: PANDA_PROC_FOLLOW_*. On NO, *why (may be NULL) is set to what is
-     * missing, a string valid while the provider is registered. Not called per block or per
-     * switch: when a filter is added and after panda_proc_follow_changed. Optional: without it,
-     * the provider is taken to follow tasks once it watches. */
-    int (*can_follow)(const char **why);
+     * process's key and name: PANDA_PROC_FOLLOW_*. *code (may be NULL) is set to the reason, a
+     * panda_why: PANDA_WHY_NONE on YES, PANDA_WHY_PROVIDER_PAIRING while PENDING, and on NO the
+     * kind of what is missing. On NO, *why (may be NULL) is set to what is missing in words, a
+     * string valid while the provider is registered. Not called per block or per switch: when a
+     * filter is added and after panda_proc_follow_changed. Optional: without it, the provider is
+     * taken to follow tasks once it watches. */
+    int (*can_follow)(int *code, const char **why);
 } PandaProcProvider;
 
 /* can_follow's answers. PENDING: not decided yet (an OS introspection provider that has not
@@ -59,6 +61,19 @@ enum {
     PANDA_PROC_FOLLOW_PENDING = 0,
     PANDA_PROC_FOLLOW_YES = 1,
 };
+
+/* Why something does not (yet) follow the guest's tasks: can_follow's reason codes, and the
+ * engine's own (NO_PROVIDER). The same codes, with the text beside them, are meant for a later
+ * per-filter status. */
+typedef enum panda_why {
+    PANDA_WHY_NONE = 0,             /* nothing missing: it follows */
+    PANDA_WHY_NO_PROVIDER,          /* no process provider is registered (filters wait for one) */
+    PANDA_WHY_PROVIDER_PAIRING,     /* the provider has not paired with the running kernel yet */
+    PANDA_WHY_ISF_MISMATCH,         /* the provider's kernel description is not this kernel's */
+    PANDA_WHY_CAP_MISSING,          /* no way to read the current task, its pid or its name */
+    PANDA_WHY_HOOK_FAILED,          /* the task-switch report could not be put in */
+    PANDA_WHY_OTHER,                /* another reason: the text says */
+} panda_why;
 
 /* Register @p (static storage) as the process provider; 0, or -1 when another one is registered. */
 int panda_proc_provider_register(const PandaProcProvider *p);

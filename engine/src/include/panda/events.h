@@ -132,7 +132,8 @@ bool panda_unsubscribe(panda_sub sub);
 
 /*
  * Strictness. Once startup is over, every subscription still PENDING or MISMATCH is reported
- * with its reason, in one block. Startup is over when the machine is ready on the command line,
+ * with its reason, in one block, and so is every process filter still waiting for a process
+ * provider (panda_proc_filter_add); such a filter counts as an unbound subscription. Startup is over when the machine is ready on the command line,
  * and when panda_init has run after_machine_init under pandare2. By default (strict) an unbound
  * subscription fails startup: the command line exits, and panda_init returns nonzero (pandare2
  * raises EventsUnboundError with the report). Not strict, the block is a warning and the run

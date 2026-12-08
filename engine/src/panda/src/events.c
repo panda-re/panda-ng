@@ -20,6 +20,7 @@
 #include "system/capabilities.h"
 #include "system/kvm.h"
 #include "system/replay.h"
+#include "panda-proc-int.h"
 #include "system/system.h"
 #include "panda/plugin.h"
 #include "panda/admission.h"
@@ -1170,14 +1171,37 @@ static GString *startup_report;         /* its lines, for panda_events_startup_r
 bool panda_events_startup_done(void)
 {
     bool strict = panda_events_strict();
-    unsigned unbound = 0;
+    unsigned unbound = 0, procs;
 
     if (!qatomic_read(&registry_up)) {
-        /* Nothing used the registry, so nothing is unbound, and a run without analysis must
-         * not set it up. */
+        /* Nothing used the registry, so no subscription is unbound, and a run without analysis
+         * must not set it up. Process filters waiting for a provider are reported all the same. */
+        GString *list = g_string_new(NULL);
+        if (startup_result >= 0) {
+            g_string_free(list, true);
+            return startup_result;
+        }
         events_started = true;
-        startup_result = 1;
-        return true;
+        procs = panda_proc_filter_unbound(list);
+        startup_result = !(procs && strict);
+        if (procs) {
+            startup_report = g_string_new(NULL);
+            g_string_append_printf(startup_report,
+                "PANDA: %u process filter%s bound to no process provider after startup:\n%s",
+                procs, procs == 1 ? "" : "s", list->str);
+            if (!startup_result) {
+                g_string_append(startup_report,
+                    "Startup fails: such a filter never matches. Load a process provider (osi_isf "
+                    "for a Linux guest), or set PANDA_EVENTS_STRICT=0 to only warn.\n");
+                error_report("%s", startup_report->str);
+            } else {
+                g_string_append(startup_report,
+                    "PANDA_EVENTS_STRICT=0: continuing; they match once a provider loads.\n");
+                warn_report("%s", startup_report->str);
+            }
+        }
+        g_string_free(list, true);
+        return startup_result;
     }
     QEMU_LOCK_GUARD(&events_lock);
     if (startup_result >= 0) {
@@ -1187,6 +1211,8 @@ bool panda_events_startup_done(void)
     startup_report = g_string_new(NULL);
     GString *list = g_string_new(NULL);
     unsigned optional = 0;
+    procs = panda_proc_filter_unbound(list);
+    unbound += procs;
     for (guint i = 0; i < events_all->len; i++) {
         PandaEvent *ev = g_ptr_array_index(events_all, i);
         for (guint j = 0; j < ev->subs->len; j++) {
@@ -1207,14 +1233,15 @@ bool panda_events_startup_done(void)
     startup_result = !(unbound && strict);
     if (unbound || optional) {
         g_string_append_printf(startup_report,
-            "PANDA events: %u subscription%s bound to nothing after startup%s:\n%s",
+            "PANDA events: %u subscription%s%s bound to nothing after startup%s:\n%s",
             unbound + optional, unbound + optional == 1 ? "" : "s",
+            procs ? (unbound + optional == 1 ? " or process filter" : " or process filters") : "",
             optional ? (unbound ? " (some optional)" : " (all optional)") : "", list->str);
         if (!startup_result) {
             g_string_append(startup_report,
-                "Startup fails: an unbound subscription never runs. Load its publisher, mark a "
-                "conditional one PANDA_SUB_OPTIONAL, or set PANDA_EVENTS_STRICT=0 to only "
-                "warn.\n");
+                "Startup fails: an unbound subscription never runs. Load its publisher (for a "
+                "process filter, a process provider such as osi_isf), mark a conditional "
+                "subscription PANDA_SUB_OPTIONAL, or set PANDA_EVENTS_STRICT=0 to only warn.\n");
             error_report("%s", startup_report->str);
         } else if (unbound) {
             g_string_append(startup_report,

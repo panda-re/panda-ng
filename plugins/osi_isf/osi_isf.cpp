@@ -650,10 +650,14 @@ bool switch_hook_in, exec_hook_in, exec_watch_loaded;
 // written once, before follow_state is set to NO.
 std::atomic<int> follow_state{PANDA_PROC_FOLLOW_PENDING};
 std::string follow_why;
+int follow_code = PANDA_WHY_PROVIDER_PAIRING;  // a panda_why, written with follow_why
 
-void follow_decide(int st, const std::string &why) {
+void follow_decide(int st, int code, const std::string &why) {
     if (follow_state.load(std::memory_order_acquire) == PANDA_PROC_FOLLOW_NO) return;
-    if (st == PANDA_PROC_FOLLOW_NO) follow_why = why;
+    if (st == PANDA_PROC_FOLLOW_NO) {
+        follow_why = why;
+        follow_code = code;
+    }
     follow_state.store(st, std::memory_order_release);
     panda_proc_follow_changed();
 }
@@ -668,6 +672,7 @@ void pair_reset() {
     pair_method.clear();
     pair_detail.clear();
     follow_why.clear();
+    follow_code = PANDA_WHY_PROVIDER_PAIRING;
     follow_state.store(PANDA_PROC_FOLLOW_PENDING, std::memory_order_release);
 }
 
@@ -734,7 +739,7 @@ void pair_fail(const std::string &why) {
     pair_state = Pair::Mismatch;
     pair_detail = why;
     fprintf(stderr, PLUGIN_NAME ": the ISF is not this kernel's: %s; OSI answers nothing\n", why.c_str());
-    follow_decide(PANDA_PROC_FOLLOW_NO, "the ISF is not this kernel's: " + why);
+    follow_decide(PANDA_PROC_FOLLOW_NO, PANDA_WHY_ISF_MISMATCH, "the ISF is not this kernel's: " + why);
 }
 
 // Pairs the ISF with the kernel: at the ISF's addresses, else at a KASLR slide found from the
@@ -867,7 +872,7 @@ bool add_kernel_hook(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, s
 void add_task_switch_hook() {
     if (switch_hook_in || !cap.task_change) return;
     if (!add_kernel_hook(sym_fts, task_switched)) {
-        follow_decide(PANDA_PROC_FOLLOW_NO, panda_get_plugin_by_name("hooks")
+        follow_decide(PANDA_PROC_FOLLOW_NO, PANDA_WHY_HOOK_FAILED, panda_get_plugin_by_name("hooks")
                 ? "the task-switch hook (finish_task_switch) could not be put in: no address"
                 : "the task-switch hook (finish_task_switch) could not be put in: the hooks plugin is not loaded");
         return;
@@ -1084,9 +1089,14 @@ void choose() {
             {"task_change", "the task-switch hook (finish_task_switch)"}};
         const bool have[] = {cap.current, cap.pid, cap.name, cap.task_change};
         std::string why;
-        for (size_t i = 0; i < sizeof(have) / sizeof(have[0]) && why.empty(); i++)
-            if (!have[i]) why = std::string(need[i][1]) + " is not available: " + plan.why(need[i][0]);
-        follow_decide(why.empty() ? PANDA_PROC_FOLLOW_YES : PANDA_PROC_FOLLOW_NO, why);
+        int code = PANDA_WHY_CAP_MISSING;
+        for (size_t i = 0; i < sizeof(have) / sizeof(have[0]) && why.empty(); i++) {
+            if (have[i]) continue;
+            why = std::string(need[i][1]) + " is not available: " + plan.why(need[i][0]);
+            if (i == 3) code = PANDA_WHY_HOOK_FAILED;   // no finish_task_switch to hook
+        }
+        follow_decide(why.empty() ? PANDA_PROC_FOLLOW_YES : PANDA_PROC_FOLLOW_NO,
+                      why.empty() ? PANDA_WHY_NONE : code, why);
     }
     install_hooks_if_wanted();
 }
@@ -1450,8 +1460,12 @@ void provider_watch(bool on) {
     if (on) install_hooks_if_wanted();
 }
 
-int provider_can_follow(const char **why) {
+int provider_can_follow(int *code, const char **why) {
     int st = follow_state.load(std::memory_order_acquire);
+    if (code) {
+        *code = st == PANDA_PROC_FOLLOW_NO ? follow_code
+              : st == PANDA_PROC_FOLLOW_PENDING ? PANDA_WHY_PROVIDER_PAIRING : PANDA_WHY_NONE;
+    }
     if (st == PANDA_PROC_FOLLOW_NO && why) *why = follow_why.c_str();
     return st;
 }

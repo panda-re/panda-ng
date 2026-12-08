@@ -14,6 +14,12 @@
  * a key read and a lookup. With no filter registered nothing runs per switch, and the provider
  * does not watch on the filters' behalf.
  *
+ * Filters do not need a provider to exist yet: one added before any provider registers (a plugin
+ * loaded later, or pandare2 loading osi_isf on demand) is kept, pending, and the provider adopts
+ * every registered filter when it registers. Once startup is over, a filter that still has no
+ * provider is named in the events registry's startup report (panda_events_startup_report), and
+ * fails startup there in strict mode, like an unbound event subscription.
+ *
  * A provider may not be able to follow tasks (an OS introspection plugin whose kernel description
  * is not this kernel's, or lacks what locates the current task or reports switches): it says so
  * through can_follow, asked when a filter is added and when the provider reports a change. While
@@ -100,17 +106,29 @@ static void pf_refresh_all(void);
 
 /* ---- the provider ---- */
 
+/* A provider that can back filters: it reports switches (watch) and the current process. */
+static bool pf_usable(const PandaProcProvider *p)
+{
+    return p && p->watch && p->current_key;
+}
+
 int panda_proc_provider_register(const PandaProcProvider *p)
 {
     if (panda_proc_prov && panda_proc_prov != p) {
         return -1;
     }
     qemu_mutex_lock(&pf_lock);
-    panda_proc_prov = p;
+    qatomic_set(&panda_proc_prov, p);
     if (pf_watchers && p->watch) {
         p->watch(true);
     }
     qemu_mutex_unlock(&pf_lock);
+    if (qatomic_read(&pf_used)) {
+        /* filters added before it (pending) follow from here: ask whether it can, and evaluate
+         * every vCPU's process */
+        panda_proc_follow_changed();
+        pf_refresh_all();
+    }
     return 0;
 }
 
@@ -131,7 +149,8 @@ void panda_proc_provider_unregister(const PandaProcProvider *p)
         g_hash_table_remove_all(pf_cache);
     }
     qemu_mutex_unlock(&pf_lock);
-    /* the filters stay registered; without a provider no process satisfies them */
+    /* the filters stay registered, pending: without a provider no process satisfies them, and
+     * the next provider to register adopts them */
     pf_refresh_all();
 }
 
@@ -149,12 +168,20 @@ void panda_proc_watch(bool on)
     qemu_mutex_unlock(&pf_lock);
 }
 
-/* The provider's can_follow (YES without one); on NO, *why is what is missing. */
-static int pf_follow(const PandaProcProvider *p, const char **why)
+/* The provider's can_follow (YES without one); on NO, *why is what is missing. *code (may be
+ * NULL): the reason, a panda_why. */
+static int pf_follow(const PandaProcProvider *p, int *code, const char **why)
 {
     const char *w = NULL;
-    int st = p->can_follow ? p->can_follow(&w) : PANDA_PROC_FOLLOW_YES;
+    int c = PANDA_WHY_NONE;
+    int st = p->can_follow ? p->can_follow(&c, &w) : PANDA_PROC_FOLLOW_YES;
 
+    if (st == PANDA_PROC_FOLLOW_NO && c == PANDA_WHY_NONE) {
+        c = PANDA_WHY_OTHER;
+    }
+    if (code) {
+        *code = c;
+    }
     *why = st == PANDA_PROC_FOLLOW_NO ? (w ? w : "no reason given") : NULL;
     return st;
 }
@@ -170,7 +197,7 @@ void panda_proc_follow_changed(void)
     if (!p) {
         return;
     }
-    no = pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO;
+    no = pf_follow(p, NULL, &why) == PANDA_PROC_FOLLOW_NO;
     if (qatomic_xchg(&pf_cannot, no) != no && used) {
         pf_refresh_all();
     }
@@ -187,11 +214,11 @@ int panda_proc_filter_status(const char **why)
     const char *w = NULL;
     int rc;
 
-    if (!p || !p->watch || !p->current_key) {
-        w = "no process provider (an OS introspection plugin such as osi_isf)";
+    if (!pf_usable(p)) {
+        w = "no process provider (an OS introspection plugin such as osi_isf); filters wait for one";
         rc = -ENODEV;
     } else {
-        switch (pf_follow(p, &w)) {
+        switch (pf_follow(p, NULL, &w)) {
         case PANDA_PROC_FOLLOW_NO:
             rc = -EOPNOTSUPP;
             break;
@@ -345,7 +372,7 @@ static void pf_resolve(CPUState *cpu, bool reread)
     int32_t pid;
     uint64_t start;
 
-    if (qatomic_read(&pf_used) && p && p->current_key(cpu, &pid, &start)) {
+    if (qatomic_read(&pf_used) && pf_usable(p) && p->current_key(cpu, &pid, &start)) {
         mask = pf_lookup(cpu, p, pid, start, reread, NULL);
     }
     pf_set(cpu, mask);
@@ -401,13 +428,12 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     bool first;
     int id;
 
-    if (!p || !p->watch || !p->current_key) {
-        return -ENODEV;
-    }
     if (!s) {
         return -EINVAL;
     }
-    if (pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO) {
+    if (!pf_usable(p)) {
+        p = NULL;               /* none yet: the filter waits for one (pending) */
+    } else if (pf_follow(p, NULL, &why) == PANDA_PROC_FOLLOW_NO) {
         return pf_refuse(p, why);
     }
     switch (s->kind) {
@@ -469,7 +495,7 @@ int panda_proc_filter_add(const PandaProcFilterSpec *s)
     if (first) {
         panda_proc_watch(true);
         /* watching puts in the provider's switch report, which may fail only now */
-        if (pf_follow(p, &why) == PANDA_PROC_FOLLOW_NO) {
+        if (p && pf_follow(p, NULL, &why) == PANDA_PROC_FOLLOW_NO) {
             panda_proc_filter_remove(id);
             return pf_refuse(p, why);
         }
@@ -530,4 +556,42 @@ void panda_proc_program_started(CPUState *cpu)
         pf_resolve(cpu, true);  /* the process has the new program's name */
     }
     panda_cov_program_started(cpu);
+}
+
+/* ---- the startup report ---- */
+
+static void pf_describe(GString *out, int id, const PfFilter *f)
+{
+    g_string_append_printf(out, "  - process filter %d (", id);
+    switch (f->kind) {
+    case PANDA_PROC_FILTER_PID:
+        g_string_append_printf(out, "pid %d", f->pid);
+        break;
+    case PANDA_PROC_FILTER_PROCESS:
+        g_string_append_printf(out, "process %d started at %" PRIu64, f->pid, f->start);
+        break;
+    default: {
+        g_autofree char *w = g_strjoinv(",", f->names);
+        g_string_append_printf(out, "%s %s", f->kind == PANDA_PROC_FILTER_NAME ? "name" : "prefix", w);
+    }
+    }
+    g_string_append(out, ")");
+}
+
+unsigned panda_proc_filter_unbound(GString *out)
+{
+    unsigned n = 0;
+
+    if (!qatomic_read(&pf_used) || pf_usable(qatomic_read(&panda_proc_prov))) {
+        return 0;
+    }
+    qemu_mutex_lock(&pf_lock);
+    for (uint64_t u = pf_used; u; u &= u - 1) {
+        pf_describe(out, ctz64(u), &pf[ctz64(u)]);
+        g_string_append(out, " is pending: no process provider is registered (an OS introspection "
+                             "plugin such as osi_isf); it matches no process until one loads\n");
+        n++;
+    }
+    qemu_mutex_unlock(&pf_lock);
+    return n;
 }
