@@ -54,6 +54,12 @@ R = dict(pending=[], after=[], late=0, cycles=0)
 live = {"gone": False, "n": 0}
 
 
+# Calls that never return past the call: exit and exit_group, rt_sigreturn (it returns to the
+# interrupted code), and execve/execveat that succeed. The workload's ls processes make all three.
+NO_RETURN = {"x86_64": {60, 231, 15, 59, 322}, "aarch64": {93, 94, 139, 221, 281},
+             "riscv64": {93, 94, 139, 221, 281}}
+
+
 def loaded():
     return panda.libpanda.panda_get_plugin_by_name(b"syscalls2") != panda.ffi.NULL
 
@@ -82,13 +88,15 @@ def unload(close=True):
 
 
 def pairs(suffix):
-    """syscalls2's calls in a short workload: (entries, entries without a return)"""
+    """syscalls2's calls in a short workload: (entries, entries without a return), the calls that
+    never return left out"""
     trace = sclib.Sc2Calls(panda, arch, ffi, lib, suffix=suffix)
     trace.start()
     agent.run("for i in $(seq 20); do ls / > /dev/null; done")
     calls = trace.stop()
     trace.close()
-    ls = [c for c in calls if c.kind == sclib.ENTER and c.id is not None]
+    ls = [c for c in calls if c.kind == sclib.ENTER and c.id is not None
+          and c.nr not in NO_RETURN[arch]]
     by_id = sclib.returns_by_id(calls)
     return len(ls), sum(1 for c in ls if c.id not in by_id)
 
