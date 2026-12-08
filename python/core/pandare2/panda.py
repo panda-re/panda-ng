@@ -99,7 +99,7 @@ class ProcFilter(int):
     '''
     An engine process filter, as `Panda.proc_filter_add` returns it. It is its id (0-63), an int,
     so `1 << pf` and every API that takes filter ids accept it. remove() unregisters it, as
-    `Panda.proc_filter_remove`, and first clears it from the callbacks that use it.
+    `Panda.proc_filter_remove`, and first clears it from the callbacks and hooks that use it.
     '''
     def __new__(cls, fid, panda):
         self = super().__new__(cls, fid)
@@ -236,6 +236,131 @@ class Callback:
         own, self._own = self._own, []
         for pf in own:
             self._panda._proc_filter_put(pf)
+
+
+class Hook:
+    '''
+    An address hook, as the `Panda.hook` decorator returns it. Calling it calls the function. Each
+    hook returns its own handle, so a hook added in a loop keeps one.
+
+    - `proc_filter`: the process filters it runs under, a tuple of filter ids (`proc_filter_add`,
+      and the filters made for its procname= and pid=), or None for every process. Set it to an
+      id, a list of ids, or None: that replaces all of them, and a filter made for procname= or
+      pid= that is not in the new list is released. A hook whose last filter is removed
+      (`ProcFilter.remove`) is disabled.
+    - `enable()`, `disable()`, `delete()`. A disabled hook is removed from the hooks plugin, so it
+      costs nothing; enable() adds it again. A hook that sets `hook.enabled = False` on the
+      `struct hook` its function receives is disabled the same way.
+    - `enabled`, `deleted`, `addr`.
+
+    Once the hook is deleted (delete(), or run() has returned), enable(), disable() and setting
+    proc_filter raise RuntimeError and delete() does nothing. During end_analysis, enable() and
+    disable() do nothing. All of them can be called from any thread, including from inside a
+    callback or a hook.
+    '''
+    def __init__(self, panda, struct, cdata, fun, observe_only):
+        self._panda = panda
+        self._h = struct            # the hook as added (the plugin keeps a copy)
+        self._cdata = cdata         # the cffi callback in it, kept alive
+        self.observe_only = observe_only
+        self._id = 0                # the plugin's id while added (add_hook_id)
+        self._ids = ()
+        self._own = []              # the _OwnedProcFilters made for its procname=/pid=
+        self._deleted = False
+        self._fn = fun
+        functools.update_wrapper(self, fun)
+
+    def __call__(self, *args, **kwargs):
+        return self._fn(*args, **kwargs)
+
+    def __repr__(self):
+        return f"<Hook {self._h.addr:#x}{' deleted' if self._deleted else ''}>"
+
+    def _plugin(self):
+        return self._panda.plugins['hooks']
+
+    def _check(self, what):
+        if self._deleted:
+            raise RuntimeError(f"hook at {self._h.addr:#x}: {what} after it was deleted")
+
+    @property
+    def addr(self):
+        return self._h.addr
+
+    @property
+    def enabled(self):
+        return not self._deleted and self._id > 0 and bool(self._plugin().hook_live(self._id))
+
+    @property
+    def deleted(self):
+        return self._deleted
+
+    def _add(self):
+        ''' Add the hook to the plugin, with its current process mask. '''
+        self._h.enabled = True
+        self._h.proc_mask = sum(1 << i for i in self._ids)
+        rc = self._plugin().add_hook_id(self._h)
+        if rc < 0:
+            import os
+            raise RuntimeError(f"hook at {self._h.addr:#x}: {os.strerror(-rc)}")
+        self._id = rc
+
+    def _remove(self):
+        if self._id > 0:
+            self._plugin().remove_hook(self._id)   # -ENOENT: disabled in its function
+            self._id = 0
+
+    def enable(self):
+        if self._panda.ending:
+            return
+        self._check("enable()")
+        if not self.enabled:
+            self._remove()
+            self._add()
+
+    def disable(self):
+        if self._panda.ending:
+            return
+        self._check("disable()")
+        self._remove()
+
+    def delete(self):
+        if self._deleted:
+            return
+        self._remove()
+        self._forget()
+
+    def _forget(self):
+        ''' Deleted: release the filters it owns, and leave the panda's list. '''
+        self._deleted = True
+        self._id = 0
+        own, self._own = self._own, []
+        for pf in own:
+            self._panda._proc_filter_put(pf)
+        if self in self._panda.hook_list:
+            self._panda.hook_list.remove(self)
+
+    @property
+    def proc_filter(self):
+        return self._ids or None
+
+    @proc_filter.setter
+    def proc_filter(self, proc_filter):
+        self._check("setting proc_filter")
+        ids, mask = self._panda._proc_filter_ids(f"hook at {self._h.addr:#x}", proc_filter)
+        self._set_filter(ids, mask)
+        keep = [pf for pf in self._own if pf.fid in ids]
+        drop = [pf for pf in self._own if pf.fid not in ids]
+        self._own = keep
+        for pf in drop:
+            self._panda._proc_filter_put(pf)
+
+    def _set_filter(self, ids, mask):
+        ''' Write mask to the plugin's copy (if added); ids are the filters it was made from. '''
+        self._ids = ids
+        self._h.proc_mask = mask
+        if self._id > 0:
+            self._plugin().set_hook_proc_mask(self._id, mask)
 
 
 class EngineInUseError(RuntimeError):
@@ -822,11 +947,11 @@ class Panda(TaintMixin):
 
         self._initialized_panda = False
         self.disabled_tb_chaining = False
-        self.hook_list = []
+        self.hook_list = []     # the Hook handles of panda.hook, until deleted
+        self._old_hooks = []    # deleted when run() returned: their cffi callbacks kept alive
         self.hypercalls = {}
         self._disabled_hypercalls = []
         self._ppp_observers = {}
-        self._hook_observers = {}
 
         # Shutdown stuff
         self.exception = None # When set to an exn, we'll raise and exit
@@ -1338,8 +1463,8 @@ class Panda(TaintMixin):
     def proc_filter_remove(self, fid):
         '''
         Unregister process filter fid (C: panda_proc_filter_remove). It is cleared first from the
-        callbacks that use it, since a later filter may get the same id; a callback left with no
-        filter is disabled.
+        callbacks and hooks (`Hook`) that use it, since a later filter may get the same id; a
+        callback or hook left with no filter is disabled.
         '''
         for rec in list(self.registered_callbacks.values()):
             h = rec.get('cb_handle')
@@ -1347,6 +1472,14 @@ class Panda(TaintMixin):
                 continue
             ids = tuple(i for i in h._ids if i != fid)
             if not ids and rec['enabled'] and not self.ending:
+                h.disable()
+            h._set_filter(ids, sum(1 << i for i in ids))
+            h._own = [pf for pf in h._own if pf.fid != fid]
+        for h in list(self.hook_list):
+            if fid not in h._ids:
+                continue
+            ids = tuple(i for i in h._ids if i != fid)
+            if not ids and not self.ending:
                 h.disable()
             h._set_filter(ids, sum(1 << i for i in ids))
             h._own = [pf for pf in h._own if pf.fid != fid]
@@ -1365,16 +1498,20 @@ class Panda(TaintMixin):
         return self.libpanda.panda_proc_filter_mask(cpu)
 
     def _proc_filter_ids(self, cb, proc_filter):
-        ''' The ids in proc_filter (an id, a list of ids, or None) and their mask, for callback type cb. '''
+        '''
+        The ids in proc_filter (an id, a list of ids, or None) and their mask, for callback type
+        cb, or for what a str cb names (a hook: any filter).
+        '''
+        what = cb if isinstance(cb, str) else f"callback {cb.name}"
         ids = () if proc_filter is None else (
             (proc_filter,) if isinstance(proc_filter, int) else tuple(proc_filter))
         mask = 0
         for fid in ids:
             if isinstance(fid, bool) or not isinstance(fid, int) or not 0 <= fid < 64:
-                raise ValueError(f"callback {cb.name}: bad process filter id {fid!r}")
+                raise ValueError(f"{what}: bad process filter id {fid!r}")
             mask |= 1 << fid
-        if mask and not self.libpanda.panda_callback_proc_filter_supported(cb.number):
-            raise ValueError(f"callback {cb.name}: a process filter is not supported for this type")
+        if mask and not isinstance(cb, str) and not self.libpanda.panda_callback_proc_filter_supported(cb.number):
+            raise ValueError(f"{what}: a process filter is not supported for this type")
         return tuple(dict.fromkeys(ids)), mask
 
     def _finish_timer(self, start, msg):
@@ -3143,7 +3280,7 @@ class Panda(TaintMixin):
             self._needs_tcg(f"callback {cb_name}")
 
         def decorator(fun):
-            if isinstance(fun, Callback):   # stacked decorators: register the function again
+            if isinstance(fun, (Callback, Hook)):   # stacked decorators: register the function again
                 fun = fun._fn
             local_name = fun.__name__ if name is None else name
             cb_name = self.callback_dictionary[pandatype].name
@@ -3164,8 +3301,8 @@ class Panda(TaintMixin):
         for name, observer in self._ppp_observers.items():
             if not observer:
                 raise ValueError(f"PPP callback {name!r}: record/replay requires observe_only=True")
-        for hook, _ in self.hook_list:
-            if hook.enabled and not self._hook_observers.get(hook, False):
+        for hook in self.hook_list:
+            if hook.enabled and not hook.observe_only:
                 raise ValueError("address hook: record/replay requires observe_only=True")
         # @hypercall handlers may mutate: their writes are recorded and replayed. Each says which.
         for fun, info in self.hypercalls.items():
@@ -3267,19 +3404,21 @@ class Panda(TaintMixin):
         Raises ValueError for a bad spec or a callback type the engine can't filter, and
         RuntimeError when the process provider (osi_isf) is loaded and cannot name the current
         process. Without a provider, the filter waits for one (proc_filter_add).
+        cb is the callback type, or a str naming what the filter is for (a hook: no type check).
         '''
-        if not self.libpanda.panda_callback_proc_filter_supported(cb.number):
+        what = cb if isinstance(cb, str) else f"callback {cb.name}"
+        if not isinstance(cb, str) and not self.libpanda.panda_callback_proc_filter_supported(cb.number):
             raise ValueError(f"callback {cb.name}: procname=/pid= are for the block, instruction and "
                              f"memory execution callbacks (the engine filters them before the call)")
         specs = []
         if pid is not None:
             if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
-                raise ValueError(f"callback {cb.name}: pid= must be a pid (int >= 0), not {pid!r}")
+                raise ValueError(f"{what}: pid= must be a pid (int >= 0), not {pid!r}")
             specs.append((("pid", pid), {"pid": pid}))
         if procname is not None:
             names = [procname] if isinstance(procname, str) else list(procname)
             if not names or any(not isinstance(n, str) or not n or "," in n for n in names):
-                raise ValueError(f"callback {cb.name}: procname= must be a process name or a list of them, "
+                raise ValueError(f"{what}: procname= must be a process name or a list of them, "
                                  f"not {procname!r}")
             names = sorted(set(names))
             specs.append((("name", tuple(names)), {"name": names}))
@@ -3293,7 +3432,7 @@ class Panda(TaintMixin):
                         # osi_isf when it can (or says, at startup, what it lacked)
                         fid = self.proc_filter_add(**kw)
                     except RuntimeError as e:
-                        raise RuntimeError(f"callback {cb.name}: procname=/pid=: {e}") from None
+                        raise RuntimeError(f"{what}: procname=/pid=: {e}") from None
                     try:
                         self._proc_filter_check_provider()
                     except RuntimeError:
@@ -3536,6 +3675,11 @@ class Panda(TaintMixin):
         while len(self.registered_callbacks.keys()) > 0:
             self.delete_callback(list(self.registered_callbacks.keys())[0])
 
+        # Hooks: the hooks plugin has unloaded with their copies; keep the cffi callbacks alive
+        for h in list(self.hook_list):
+            self._old_hooks.append(h)
+            h._forget()
+
         # Disable PPP callbacks
         for name in list(self.ppp_registered_cbs) if hasattr(self, 'ppp_registered_cbs') else []:
             self.disable_ppp(name)
@@ -3656,15 +3800,21 @@ class Panda(TaintMixin):
         Process filters (the hooks plugin's README, "Process filters"): proc_filter is a filter id from
         proc_filter_add (or a list of them: any one matches); procname (a name or a list of names) or pid
         makes a filter that the hook owns. The hook then runs only while the vCPU's current process
-        satisfies it. Both need a process provider: without one, the hook waits for one, and
-        pandare2 loads osi_isf when it can, as for proc_filter_add.
+        satisfies it. procname, pid and proc_filter combine: the hook runs where any one of them
+        matches. A filter made for procname or pid is shared by the hooks and callbacks that give
+        the same one, and removed with the last of them. They need a process provider: without one,
+        the hook waits for one, and pandare2 loads osi_isf when it can, as for proc_filter_add.
+
+        Returns a `Hook` handle, which calls the function when called: `enable()`, `disable()`,
+        `delete()`, and `proc_filter` to read or replace its filters later. With enabled=False the
+        hook is added at its first enable().
         '''
-        if procname is not None and pid is not None:
-            raise ValueError("hook: give procname or pid, not both")
 
         self._needs_tcg(f"hook (a {cb_type} callback)")
 
         def decorator(fun):
+            if isinstance(fun, (Callback, Hook)):   # stacked decorators: hook the function too
+                fun = fun._fn
             result = None
             if cb_type in ("after_block_translate", "before_block_exec", "start_block_exec", "end_block_exec"):
                 hook_cb_type = self.ffi.callback("void(CPUState*, TranslationBlock* , struct hook *)")
@@ -3701,29 +3851,20 @@ class Panda(TaintMixin):
                 new_hook.km = self.libpanda.MODE_USER_ONLY
             else:
                 new_hook.km = self.libpanda.MODE_ANY
-            new_hook.enabled = enabled
-            if proc_filter is not None:
-                for fid in ([proc_filter] if isinstance(proc_filter, int) else proc_filter):
-                    if not 0 <= fid < 64:
-                        raise ValueError(f"hook: proc_filter {fid} is not a filter id")
-                    new_hook.proc_mask |= 1 << fid
-            keep = None
-            if procname is not None or pid is not None:
-                spec, keep = self._proc_filter_spec("hook", pid, procname, None, None)
-                new_hook.proc = spec
-
-            rc = self.plugins['hooks'].add_hook(new_hook)
-            new_hook.proc = self.ffi.NULL       # the spec was the call's only
-            if rc < 0:
-                import errno
-                import os
-                raise RuntimeError(f"hook at {addr:#x}: {os.strerror(-rc)}"
-                                   + (f" ({self.proc_filter_status()[1]})" if -rc == errno.EOPNOTSUPP else ""))
-            if keep is not None:
-                self._proc_filter_provider("hook")
-            self.hook_list.append((new_hook, hook_cb_passed))
-            self._hook_observers[new_hook] = observe_only
-            return fun
+            label = f"hook at {addr:#x}"
+            ids, _ = self._proc_filter_ids(label, proc_filter)
+            handle = Hook(self, new_hook, hook_cb_passed, fun, observe_only)
+            own = self._proc_filter_get(label, procname, pid) if procname is not None or pid is not None else []
+            try:
+                handle._own = own
+                handle._ids = tuple(dict.fromkeys(ids + tuple(pf.fid for pf in own)))
+                if enabled:
+                    handle._add()
+            except BaseException:
+                handle._forget()
+                raise
+            self.hook_list.append(handle)
+            return handle
         return decorator
 
     # HYPERCALLS
