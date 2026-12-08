@@ -721,6 +721,7 @@ def check(name, ftrace, trap, lost, overrun):
     closed, ended_bad, execs = set(), [], 0
     vdso_restarts = 0                           # vDSO calls the kernel ended with -ERESTART*
     restarted = 0                               # calls restarted: -ERESTART*, and no return
+    held = set()                                # RACE: tasks with such a call (siglongjmp loop)
     for pid, evs in tasks.items():
         for k, f in enumerate(evs):
             if f["kind"] != "enter":
@@ -779,6 +780,8 @@ def check(name, ftrace, trap, lost, overrun):
             elif exit_["ret"] in RESTART:
                 vdso_restarts += t.vdso
                 restarted += not rets and not last
+                if not rets and not last:
+                    held.add(pid)
                 ok = len(rets) <= 1 and (not rets or ((rets[0].ret + EINTR) & mask) == 0)
                 want = f"none (a restart) or -EINTR ({exit_['ret']})"
             elif not rets and last:
@@ -830,6 +833,7 @@ def check(name, ftrace, trap, lost, overrun):
         C.check(p + "signals interrupted calls made through the vDSO", vdso_restarts >= 11,
                 vdso_restarts)
     R[name + " execs"] = execs
+    R[name + " held"] = len(held)
     return n_enters, dict(sorted((c, len(v)) for c, v in enters.items())), moved, restarted
 
 
@@ -917,14 +921,19 @@ for name, _, _ in WORKLOADS[arch]:
         # pending: at its restart address (the trap, or the vDSO's int $0x80 after it)
         d = R[name + " stats"]
         # (RACE: or dropped, a call the handler jumped out of; or still pending: the last such
-        # call is dropped only when its task enters again at that call's stack pointer)
+        # call of each task is dropped only when its task enters again at that call's stack
+        # pointer, which a task that then exits never does. Counted per task from the kernel's
+        # trace, not from the engine's pending count: that one is global, and moves by a call or
+        # two with whatever other tasks, the agent's among them, have in flight when the counters
+        # are read before and after the workload.)
+        held = R[name + " held"] if RACE and name == "siglongjmp loop" else 0
         C.check(f"{name}: the engine saw each restart",
-                d["restarts"] + (d["evicted"] + max(d["pending"], 0) if RACE else 0) >= restarted,
+                d["restarts"] + (d["evicted"] + held if RACE else 0) >= restarted,
                 dict(restarted=restarted, engine=d["restarts"], dropped=d["evicted"],
-                     pending=d["pending"]))
+                     held=held, pending=d["pending"]))
     summary.append(f"{name.replace(' ', '_')}={n}")
     print(f"{name}: kernel enters {n}; syscalls2 enters per vCPU {per_cpu}; returns on another "
-          f"vCPU {moved}")
+          f"vCPU {moved}; restarted {restarted} in {R.get(name + ' held', 0)} tasks")
 print("guest:", " ".join(R.get("cpu", "?").split()), "vCPUs:", R.get("ncpu", "?"),
       *(["CPU: hart", R["harts"]] if "harts" in R else []))
 print("child returns:", trace.children, "engine:", R.get("stats"))
