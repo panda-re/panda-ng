@@ -2,6 +2,7 @@
  * as -errno in r3, CR0.SO not set), with sc 0 calls between them. 64 rounds of: getpid (20) by
  * scv, write(-1, 0, 0) (4: -EBADF) by scv, getppid (64) by sc; then exit_group(0) (234) by scv. */
     .machine power9
+    .abiversion 2
     .text
     .globl _start
 _start:
