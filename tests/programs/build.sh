@@ -7,14 +7,15 @@
 # sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py,
 # scstress.c for tests/syscall_pressure.py, tests/syscall_unload.py and tests/syscall_skip.py,
 # osifacts.c for tests/osi_isf_facts.py,
-# hooks_<arch>.S for tests/hooks.py, zeroing_aarch64.S for tests/zeroing.py.
+# hooks_<arch>.S for tests/hooks.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
+# tests/syscall_gaps.py (thumb, oabi: arm; micromips: mipsel; x86_64).
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
 # with gcc -nostdlib for each arch in its list below; a <name>_<arch>.S is assembled for each arch
 # it exists for. i386 is a 32-bit task on the x86_64 guest.
 # The ELFs are static, text at 0x400000 (the agent's at 0x10000000, hooks' at 0x20000000), stripped. Arguments: the names to build (default: all).
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts hooks zeroing}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts hooks zeroing abigaps}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -26,9 +27,13 @@ for name in $names; do
   case $name in
     agent) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64"
       src=${name}.c ;;
-    scpaths | scwork | scrace | scstress) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
+    # mips64el-n32 and mips64-n32: n32 programs, run on the mips64 kernels
+    scpaths | scwork) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le mips64el-n32 mips64-n32"
       src=${name}.c ;;
-    sctruth) archs="x86_64 i386" src="${name}_<arch>.S" ;;
+    scrace | scstress) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
+      src=${name}.c ;;
+    sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
+    abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
     hooks) archs="x86_64 aarch64" src="${name}_<arch>.S" ;;
     zeroing) archs=aarch64 src="${name}_<arch>.S" ;;
@@ -44,15 +49,18 @@ for name in $names; do
         [ -e ${name}.c ] && cross=gnu32 ldflags=;;
       aarch64) cross=aarch64-multiplatform ccflags=-mno-outline-atomics;;
       arm) cross=armv7l-hf-multiplatform ccflags=-marm;; riscv64) cross=riscv64 ldflags=-Wl,--no-relax;;
-      mipsel | mips | mips64el | mips64) ccflags="-mno-abicalls -fno-pic" ldflags=$big;;&
+      mipsel | mips | mips64el | mips64 | mips64el-n32 | mips64-n32) ccflags="-mno-abicalls -fno-pic" ldflags=$big;;&
+      mips64el-n32) cross=mips64el-linux-gnuabi64 ccflags="$ccflags -mabi=n32";;
+      mips64-n32) cross=mips64-linux-gnuabi64 ccflags="$ccflags -mabi=n32";;
+      thumb | oabi) cross=armv7l-hf-multiplatform;; micromips) cross=mipsel-linux-gnu ldflags=$big;;
       mipsel) cross=mipsel-linux-gnu;; mips) cross=mips-linux-gnu;;
       mips64el) cross=mips64el-linux-gnuabi64;; mips64) cross=mips64-linux-gnuabi64;;
-      ppc) cross=ppc32 ldflags=$big;; ppc64) cross=ppc64-elfv2 ccflags=-mabi=elfv2 ldflags=$big;;
-      ppc64le) cross=powernv ldflags=$big;; loongarch64) cross=loongarch64-linux ldflags=$big;; esac
+      ppc) cross=ppc32 ldflags=$big;; ppc64) cross=ppc64-elfv2 ccflags=-mabi=elfv2 asflags=-mpower9 ldflags=$big;;
+      ppc64le) cross=powernv asflags=-mpower9 ldflags=$big;; loongarch64) cross=loongarch64-linux ldflags=$big;; esac
     tmp=$(mktemp -d)
     if [ -e ${name}.c ]; then
       # CC_<arch>: another cross gcc for the arch (any libc: the programs use none)
-      ccvar=CC_$a
+      ccvar=CC_${a//-/_}
       if [ -n "${!ccvar:-}" ]; then
         gcc=${!ccvar}
       else

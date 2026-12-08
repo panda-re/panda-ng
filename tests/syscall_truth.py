@@ -89,7 +89,7 @@ from testmachine import AGENT_ARCH, Agent, Machine, agent_key
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64"],
+                          "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=1800)
 
 ap = argparse.ArgumentParser()
@@ -101,7 +101,8 @@ ap.add_argument("--set", choices=["truth", "races"], default="truth")
 opt = ap.parse_args()
 RACE = opt.set == "races"
 
-ABI_X86_64, ABI_I386, ABI_AARCH64, ABI_ARM, ABI_RISCV64, ABI_O32, ABI_N64, ABI_PPC32, ABI_PPC64 = range(9)
+ABI_X86_64, ABI_I386, ABI_AARCH64, ABI_ARM, ABI_RISCV64, ABI_O32, ABI_N64, ABI_PPC32, ABI_PPC64, \
+    ABI_N32 = range(10)
 ENTER, RETURN = 1, 2
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 T = "/sys/kernel/tracing"
@@ -111,30 +112,30 @@ EINTR = 4
 # (rt_sigreturn), calls that don't return when they succeed (execve), vfork, and clone.
 NO_EXIT = {ABI_X86_64: {60, 231}, ABI_I386: {1, 252}, ABI_AARCH64: {93, 94}, ABI_ARM: {1, 248},
            ABI_RISCV64: {93, 94}, ABI_O32: {4001, 4246}, ABI_N64: {5058, 5205},
-           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}}
+           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}, ABI_N32: {6058, 6205}}
 SIGRETURN = {ABI_X86_64: {15}, ABI_I386: {119, 173}, ABI_AARCH64: {139}, ABI_ARM: {119, 173},
              ABI_RISCV64: {139}, ABI_O32: {4119, 4193}, ABI_N64: {5211}, ABI_PPC32: {119, 172},
-             ABI_PPC64: {119, 172}}
+             ABI_PPC64: {119, 172}, ABI_N32: {6211}}
 EXECVE = {ABI_X86_64: {59, 322}, ABI_I386: {11, 358}, ABI_AARCH64: {221, 281}, ABI_ARM: {11, 387},
           ABI_RISCV64: {221, 281}, ABI_O32: {4011, 4356}, ABI_N64: {5057, 5316},
-          ABI_PPC32: {11, 362}, ABI_PPC64: {11, 362}}
+          ABI_PPC32: {11, 362}, ABI_PPC64: {11, 362}, ABI_N32: {6057, 6320}}
 # Calls syscalls2's tables mark panda_noreturn: it reports no return for them, even a failed one
 SC2_NORETURN = {ABI_X86_64: {322}, ABI_I386: {11, 358}, ABI_AARCH64: set(), ABI_ARM: {11, 387},
                 ABI_RISCV64: set(), ABI_O32: {4356}, ABI_N64: set(), ABI_PPC32: set(),
-                ABI_PPC64: set()}
+                ABI_PPC64: set(), ABI_N32: set()}
 VFORK = {ABI_X86_64: {58}, ABI_I386: {190}, ABI_AARCH64: set(), ABI_ARM: {190}, ABI_RISCV64: set(),
-         ABI_O32: set(), ABI_N64: set(), ABI_PPC32: {189}, ABI_PPC64: {189}}
+         ABI_O32: set(), ABI_N64: set(), ABI_PPC32: {189}, ABI_PPC64: {189}, ABI_N32: set()}
 CLONE = {ABI_X86_64: 56, ABI_I386: 120, ABI_AARCH64: 220, ABI_ARM: 120, ABI_RISCV64: 220,
-         ABI_O32: 4120, ABI_N64: 5055, ABI_PPC32: 120, ABI_PPC64: 120}
+         ABI_O32: 4120, ABI_N64: 5055, ABI_PPC32: 120, ABI_PPC64: 120, ABI_N32: 6055}
 CLONE3 = 435
 CLONE_VFORK = 0x4000
 ABI_GROUP = {ABI_X86_64: "x86_64 ABI", ABI_I386: "i386 ABI", ABI_AARCH64: "aarch64 ABI",
              ABI_ARM: "arm ABI", ABI_RISCV64: "riscv64 ABI", ABI_O32: "o32 ABI", ABI_N64: "n64 ABI",
-             ABI_PPC32: "ppc32 ABI", ABI_PPC64: "ppc64 ABI"}
+             ABI_PPC32: "ppc32 ABI", ABI_PPC64: "ppc64 ABI", ABI_N32: "n32 ABI"}
 # syscalls2's ProfileType (syscalls2.h) of each ABI it pairs through the engine; 0, its i386
 # profile for the vDSO's entries
 PROFILE_ABI = {12: ABI_X86_64, 1: ABI_I386, 0: ABI_I386, 3: ABI_AARCH64, 2: ABI_ARM,
-               14: ABI_RISCV64, 4: ABI_O32, 6: ABI_N64, 15: ABI_PPC32, 16: ABI_PPC64}
+               14: ABI_RISCV64, 4: ABI_O32, 6: ABI_N64, 15: ABI_PPC32, 16: ABI_PPC64, 5: ABI_N32}
 PROFILE_VDSO = 0
 MMAP2 = 192
 CHILD = 1 << 4                          # PANDA_SYSCALL_CHILD
@@ -202,6 +203,20 @@ TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
 # Races the engine does not handle yet: not run
 RACES_NOT_RUN = set()
 
+# The 32-bit ABIs of the 64-bit kernels (the forms the engine declares, which no other test runs):
+# o32 and n32 programs on mips64 (MIPS32_O32, MIPS32_N32), 32-bit programs on big-endian ppc64
+# (PPC_SC32: sc 0 from a task with MSR.SF clear), and scv 0 on ppc64 (PPC_SCV)
+COMPAT = lambda tag, b: [(f"{tag} return paths", [("scpaths", b)], "/tmp/scpaths"),
+                         (f"{tag} threads", [("scwork", b)], "/tmp/scwork threads"),
+                         (f"{tag} signals", [("scwork", b)], "/tmp/scwork signals")]
+EXTRA = {"mips64el": COMPAT("o32", "mipsel") + COMPAT("n32", "mips64el-n32"),
+         "mips64": COMPAT("o32", "mips") + COMPAT("n32", "mips64-n32"),
+         "ppc64": [("scv program", [("sctruth", "ppc64")], "/tmp/sctruth")] + COMPAT("ppc32", "ppc"),
+         "ppc64le": [("scv program", [("sctruth", "ppc64le")], "/tmp/sctruth")]}
+# Arches the engine has no system-call form for: the shell workloads still run, and their checks
+# are one gap, which fails (GAP) until syscalls2 reports the kernel's calls there.
+UNDECLARED = {"loongarch64": "no engine pairing site and no syscalls2 profile for loongarch64: "
+                             "syscalls2 reports none of the kernel's calls"}
 # Not yet declared to the engine: GAP while they fail, XPASS (a failure) once fixed.
 GAPS = {}
 
@@ -220,8 +235,10 @@ arch = machine.arch
 if arch == "i386":
     # a 32-bit kernel: int 0x80 and the vDSO's sysenter
     WORKLOADS[arch] = [("i386 program", [("sctruth", "i386")], "/tmp/sctruth")] + OTHER("i386")
+elif arch in UNDECLARED:
+    WORKLOADS[arch] = list(SHELL)
 elif arch not in WORKLOADS and arch in AGENT_ARCH:
-    WORKLOADS[arch] = OTHER(agent_key(machine.image))
+    WORKLOADS[arch] = OTHER(agent_key(machine.image)) + EXTRA.get(agent_key(machine.image), [])
 if RACE and arch in AGENT_ARCH:
     WORKLOADS[arch] = [w for w in RACES(agent_key(machine.image)) if w[0] not in RACES_NOT_RUN]
 BYTE_ORDER = "big" if agent_key(machine.image) in ("mips", "mips64", "ppc", "ppc64") else "little"
@@ -246,7 +263,8 @@ TYPED = ["sys_read", "sys_write", "sys_close", "sys_openat", "sys_wait4", "sys_r
 # Each ABI's table (plugins/syscalls2/generated-in) and its numbers' range
 PROTOTYPES = {ABI_X86_64: ("x64", 0), ABI_I386: ("x86", 0), ABI_AARCH64: ("arm64", 0),
               ABI_ARM: ("arm", 0), ABI_RISCV64: ("riscv64", 0), ABI_O32: ("mips", 4000),
-              ABI_N64: ("mips64", 5000), ABI_PPC32: ("ppc", 0), ABI_PPC64: ("ppc64", 0)}
+              ABI_N64: ("mips64", 5000), ABI_PPC32: ("ppc", 0), ABI_PPC64: ("ppc64", 0),
+              ABI_N32: ("mips64n32", 6000)}
 MISSING = [0]                           # EVICT: calls with no return
 JUMPED = {}                             # RACE: calls with no return in the siglongjmp loop
 # RACE: tasks each workload kills while they wait in a call (tests/programs/scrace.c)
@@ -255,6 +273,7 @@ if EVICT:
     os.environ["PANDA_SYSCALL_PAIR_SETS_LOG"] = os.environ["SC2_SETS_LOG"]
 panda = machine.panda()
 agent = Agent(panda)
+SCV = 0x44000001                        # scv 0
 
 # flags: syscalls2_current_call's (the engine's delivery flags); gen, t: the toggle generation and
 # the host time at the callback (TOGGLE)
@@ -296,6 +315,8 @@ class Sc2Trace:
         self.tls = threading.local()        # cffi releases the GIL in the call: per-vCPU buffers
         self.typed = defaultdict(list)      # (id, ENTER or RETURN): [(name, args)]
         self.typed_nr = {}                  # ABI: {number: subscribed name}
+        self.scv_ids = set()                # ppc64: the calls made by scv
+        self.scv_call = False
         if MODE == "typed":
             self.subscribe_typed()
         if MODE != "context":
@@ -382,7 +403,7 @@ class Sc2Trace:
         if arch == "riscv64":
             return ABI_RISCV64, False
         if arch.startswith("mips"):
-            return (ABI_O32 if 4000 <= no < 5000 else ABI_N64), False
+            return (ABI_O32 if 4000 <= no < 5000 else ABI_N32 if 6000 <= no < 7000 else ABI_N64), False
         if arch.startswith("ppc"):
             return (ABI_PPC64 if arch.startswith("ppc64") and env.msr >> 63 else ABI_PPC32), False
         return None, False
@@ -409,7 +430,7 @@ class Sc2Trace:
             return [env.xregs[i] for i in range(6)], env.xregs[0]
         if abi == ABI_RISCV64:
             return [env.gpr[10 + i] for i in range(6)], env.gpr[10]
-        if abi in (ABI_O32, ABI_N64):
+        if abi in (ABI_O32, ABI_N64, ABI_N32):
             g, m = env.active_tc.gpr, mask_of(abi)
             a = [g[4 + i] & m for i in range(6)]
             if abi == ABI_O32:
@@ -427,6 +448,9 @@ class Sc2Trace:
         if abi in (ABI_PPC32, ABI_PPC64):
             m = mask_of(abi)
             ret = env.gpr[3] & m
+            if self.scv_call:
+                # scv: an error is -errno in r3, and CR0.SO is whatever the call left
+                return [env.gpr[3 + i] & m for i in range(6)], ret
             return [env.gpr[3 + i] & m for i in range(6)], (-ret & m) if env.crf[0] & 1 else ret
         return [env.regs[i] & M32 for i in range(6)], env.regs[0] & M32
 
@@ -463,6 +487,18 @@ class Sc2Trace:
             # syscalls2's own decoding of mmap2's argument 6 (the one in ebp, or on the stack)
             arg6 = int.from_bytes(bytes(list(ctx.args[5])[:4]), "little") \
                 if kind == ENTER and abi == ABI_I386 and ctx.no == MMAP2 else None
+        self.scv_call = False
+        if abi == ABI_PPC64:
+            if kind == ENTER:
+                # the entry's pc is the instruction's, or the one after it
+                for at in (pc, pc - 4):
+                    try:
+                        if int.from_bytes(bytes(panda.virtual_memory_read(cpu, at, 4)), BYTE_ORDER) == SCV:
+                            self.scv_ids.add(t.idp[0])
+                            break
+                    except ValueError:
+                        pass
+            self.scv_call = t.idp[0] in self.scv_ids
         args, ret = self.regs(cpu, abi, pc, vdso and kind == ENTER)
         now = time.monotonic()
         self.events.append(Event(kind, abi, cpu.cpu_index, vdso, t.idp[0], no,
@@ -546,7 +582,14 @@ class Sc2Trace:
                                            "resolves", "call_key", "pending")}
 
 
-trace = Sc2Trace()
+try:
+    trace = Sc2Trace()
+except Exception as e:
+    if arch not in UNDECLARED:
+        raise
+    C.gaps["syscalls2 reports the kernel's calls"] = UNDECLARED[arch]
+    C.check("syscalls2 reports the kernel's calls", False, f"syscalls2 does not load: {e}")
+    sys.exit(C.report(f"SYSCALL_TRUTH arch={arch}"))
 
 LINE = re.compile(r"^\s*(.*)-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+\.\d+): sys_(enter|exit): NR (-?\d+) "
                   r"(?:\(([0-9a-f, ]*)\)|= (-?\d+))$")
@@ -557,7 +600,7 @@ def program(name, build):
 
 
 def mask_of(abi):
-    return M32 if abi in (ABI_I386, ABI_ARM, ABI_O32, ABI_PPC32) else M64
+    return M32 if abi in (ABI_I386, ABI_ARM, ABI_O32, ABI_PPC32, ABI_N32) else M64
 
 
 def run(name, progs, cmd, ncpu):
@@ -991,5 +1034,11 @@ if EVICT:
     C.check("every call with no return was evicted or not kept (no return lost otherwise)",
             MISSING[0] <= dropped, dict(missing=MISSING[0], evicted=st.get("evicted"),
                                         not_kept=st.get("not_kept")))
+if arch in UNDECLARED:
+    # one gap for the arch: every check of every workload
+    bad = [f"{n}: {d}" for n, (ok, d) in C.results.items() if not ok]
+    print("the arch's failed checks:", *bad, sep="\n  ")
+    C.results = {"syscalls2 reports the kernel's calls": (not bad, "; ".join(bad)[:2000])}
+    C.gaps["syscalls2 reports the kernel's calls"] = UNDECLARED[arch]
 sys.exit(C.report(f"SYSCALL_TRUTH arch={arch} smp={opt.smp} mode={MODE} set={opt.set} " +
                   " ".join(summary)))

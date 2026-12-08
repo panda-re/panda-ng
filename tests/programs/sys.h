@@ -387,7 +387,7 @@ __asm__(".text\n.globl _start\n_start:\n move $fp, $zero\n move $a0, $sp\n"
 #endif
 
 #elif defined(__mips__)
-/* o32 (mips, mipsel) or n64 (mips64, mips64el): an error sets $a3, with the positive error
+/* o32 (mips, mipsel), n64 (mips64, mips64el) or n32: an error sets $a3, with the positive error
  * number in $v0; o32 passes arguments 5 and 6 on the stack (16 and 20 bytes above $sp) */
 #if _MIPS_SIM == _ABIO32
 #define NR_BASE 4000
@@ -417,6 +417,34 @@ __asm__(".text\n.globl _start\n_start:\n move $fp, $zero\n move $a0, $sp\n"
 #define NR_pipe2 4328
 #define NR_exit 4001
 #define NR_clone3 4435
+#elif _MIPS_SIM == _ABIN32
+/* n32 (a 32-bit program on a mips64 kernel): n64's registers, numbers from 6000 */
+#define NR_read 6000
+#define NR_write 6001
+#define NR_close 6003
+#define NR_lseek 6008
+#define NR_munmap 6011
+#define NR_rt_sigaction 6013
+#define NR_nanosleep 6034
+#define NR_setitimer 6036
+#define NR_getpid 6038
+#define NR_clone 6055
+#define NR_execve 6057
+#define NR_exit 6058
+#define NR_wait4 6059
+#define NR_kill 6060
+#define NR_getppid 6108
+#define NR_setsid 6110
+#define NR_mount 6160
+#define NR_futex 6194
+#define NR_exit_group 6205
+#define NR_rt_sigreturn 6211
+#define NR_restart_syscall 6214
+#define NR_openat 6251
+#define NR_mkdirat 6252
+#define NR_dup3 6290
+#define NR_pipe2 6291
+#define NR_clone3 6435
 #else
 #define NR_read 5000
 #define NR_write 5001
@@ -506,20 +534,28 @@ static inline long hc(long op, long a, long b, long c)
     return v0;
 }
 
-/* n64 clone: flags, stack, parent_tid, tls, child_tid */
+#define SC_STR_(x) #x
+#define SC_STR(x) SC_STR_(x)
+/* n64 and n32 clone: flags, stack, parent_tid, tls, child_tid */
 long clone_fn(unsigned long flags, void *stack, volatile int *ctid, void (*fn)(void));
 __asm__(".text\n.set push\n.set noreorder\n.globl clone_fn\nclone_fn:\n"
-        " move $25, $7\n move $8, $6\n move $6, $0\n move $7, $0\n li $2, 5055\n syscall\n"
+        " move $25, $7\n move $8, $6\n move $6, $0\n move $7, $0\n li $2, " SC_STR(NR_clone) "\n syscall\n"
         " bnez $7, 2f\n nop\n bnez $2, 1f\n nop\n"
-        " daddiu $sp, $sp, -32\n jalr $25\n nop\n move $4, $0\n li $2, 5058\n syscall\n"
+        " daddiu $sp, $sp, -32\n jalr $25\n nop\n move $4, $0\n li $2, " SC_STR(NR_exit) "\n syscall\n"
         "2: dsubu $2, $0, $2\n1: jr $31\n nop\n.set pop\n");
 
-#define SIGRETURN_ASM " li $2, 5211\n syscall\n break\n"
+#define SIGRETURN_ASM " li $2, " SC_STR(NR_rt_sigreturn) "\n syscall\n break\n"
+#if _MIPS_SIM == _ABIN32
+__asm__(".text\n.set push\n.set noreorder\n.globl _start\n_start:\n move $4, $sp\n li $8, -16\n"
+        " and $sp, $sp, $8\n addiu $sp, $sp, -32\n lui $28, %hi(_gp)\n addiu $28, $28, %lo(_gp)\n"
+        " jal _start_c\n nop\n1: b 1b\n nop\n.set pop\n");
+#else
 __asm__(".text\n.set push\n.set noreorder\n.globl _start\n_start:\n move $4, $sp\n li $8, -16\n"
         " and $sp, $sp, $8\n daddiu $sp, $sp, -32\n lui $28, %highest(_gp)\n"
         " daddiu $28, $28, %higher(_gp)\n dsll $28, $28, 16\n daddiu $28, $28, %hi(_gp)\n"
         " dsll $28, $28, 16\n daddiu $28, $28, %lo(_gp)\n jal _start_c\n nop\n1: b 1b\n nop\n"
         ".set pop\n");
+#endif
 #endif
 
 static inline void hc_setup(void) {}
