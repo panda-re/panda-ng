@@ -270,14 +270,12 @@ int add_hook(struct hook* h) {
     }
     int owned = -1;
     if (h->proc != NULL) {
-        // The first use of a process filter is where hooks needs a process provider (osi_isf):
-        // without one the engine refuses the filter, and so this hook. Hooks does not load one.
+        // A process filter needs a process provider (osi_isf); without one yet the engine keeps
+        // the filter pending, and the hook runs once a provider registers. Hooks does not load one.
         owned = panda_proc_filter_add(h->proc);
         if (owned < 0) {
             fprintf(stderr, "hooks: hook at 0x%" PRIx64 " not added: its process filter was "
-                    "refused (%s)%s\n", h->addr, strerror(-owned),
-                    owned == -ENODEV ? "; process filters need a process provider: load osi_isf "
-                    "(with the kernel's ISF) before adding a hook with one" : "");
+                    "refused (%s)\n", h->addr, strerror(-owned));
             return owned;
         }
     }

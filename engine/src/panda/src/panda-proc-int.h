@@ -25,4 +25,11 @@ void panda_cov_program_started(CPUState *cpu);
 /* After a snapshot load or a fast restore: every vCPU's process is evaluated again. */
 void panda_proc_filter_restored(void);
 
+/*
+ * For the events registry's startup report: with filters registered and no process provider, one
+ * line per filter (each pending) appended to @out; the number of them. 0, and nothing appended,
+ * otherwise.
+ */
+unsigned panda_proc_filter_unbound(GString *out);
+
 #endif /* PANDA_PROC_INT_H */

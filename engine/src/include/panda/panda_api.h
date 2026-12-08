@@ -324,17 +324,21 @@ typedef struct PandaProcFilterSpec {
 
 /**
  * panda_proc_filter_add() - Register a filter. Any thread. Every vCPU's mask is evaluated again
- * before it runs its next block. Return: the filter's id (0-63); -ENODEV without a process
- * provider (or one that cannot report task switches), -EOPNOTSUPP when the provider has decided
- * that it cannot follow tasks (panda_proc_filter_status says why; a warning too), -ENOSPC when 64
- * are registered, -EINVAL for a bad spec.
+ * before it runs its next block. Without a process provider yet (or one that cannot report task
+ * switches), the filter is kept, pending: it matches no process until a provider registers, which
+ * adopts it; still without one once startup is over, it is named in the startup report
+ * (panda_events_startup_report) and fails startup in strict mode. Costs nothing until then.
+ * Return: the filter's id (0-63); -EOPNOTSUPP when the provider has decided that it cannot
+ * follow tasks (panda_proc_filter_status says why; a warning too), -ENOSPC when 64 are
+ * registered, -EINVAL for a bad spec.
  */
 int panda_proc_filter_add(const PandaProcFilterSpec *spec);
 
 /**
  * panda_proc_filter_status() - Whether the filters follow the guest's processes. Any thread.
  * Return: 1 they do; 0 not decided yet (the provider has not paired with the running kernel;
- * filters are kept and follow once it has); -ENODEV no process provider; -EOPNOTSUPP the
+ * filters are kept and follow once it has); -ENODEV no process provider (filters are kept,
+ * pending, and follow once one registers); -EOPNOTSUPP the
  * provider cannot follow tasks, so filters match no process. @why, if not NULL, is set to what is
  * missing (valid while the provider is loaded), or NULL when nothing is.
  */
@@ -347,7 +351,7 @@ int panda_proc_filter_status(const char **why);
  *
  * Unloading the provider leaves the filters registered: every mask becomes 0 (a
  * PANDA_CB_PROC_FILTER_CHANGED where it was not), filtered callbacks and hooks stop running, and
- * new filters fail with -ENODEV.
+ * new filters are kept, pending, like the old ones; a provider registered again adopts them all.
  */
 int panda_proc_filter_remove(int id);
 
