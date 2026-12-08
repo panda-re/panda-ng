@@ -1,0 +1,29 @@
+Stock QEMU for the Ir gate (tests/perf/ir): the test kernel's AArch64 hypercall instruction
+(HINT-space encoding 0xd500501f) as a no-op, so stock boots the same kernel the engine does. It
+runs at boot, not on the system-call path the gate measures.
+
+--- a/target/arm/tcg/a64.decode
++++ b/target/arm/tcg/a64.decode
+@@ -314,6 +314,7 @@ MSR_i_SVCR      1101 0101 0000 0 011 0100 0 mask:2 imm:1 011 11111
+ # same instruction as far as QEMU is concerned.
+ # NB: op0 is bits [20:19], but op0=0b00 is other insns, so we have
+ # to hand-decode it.
++HYPERCALL_NOP   1101 0101 00 0   00 000 0101 0000 000 11111
+ SYS             1101 0101 00 l:1 01 op1:3 crn:4 crm:4 op2:3 rt:5 op0=1
+ SYS             1101 0101 00 l:1 10 op1:3 crn:4 crm:4 op2:3 rt:5 op0=2
+ SYS             1101 0101 00 l:1 11 op1:3 crn:4 crm:4 op2:3 rt:5 op0=3
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -3278,6 +3278,12 @@ static bool trans_SYS(DisasContext *s, arg_SYS *a)
+     return true;
+ }
+ 
++/* the test kernel's hypercall, a no-op (x0 unchanged) */
++static bool trans_HYPERCALL_NOP(DisasContext *s, arg_HYPERCALL_NOP *a)
++{
++    return true;
++}
++
+ static bool trans_SVC(DisasContext *s, arg_i *a)
+ {
+     /*

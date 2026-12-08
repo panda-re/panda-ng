@@ -1,0 +1,10 @@
+#!/bin/busybox sh
+# The Ir gate's initrd init: runs scwork once per pt= entry (MODE:N[:PAUSE_MS], comma-separated),
+# then powers off. Read-only, no disk.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+for t in $(tr ' ' '\n' < /proc/cmdline | sed -n 's/^pt=//p' | tr , ' '); do
+  /scwork $(echo "$t" | tr : ' '); echo "EXIT $t $?"
+done
+echo ALLDONE
+poweroff -f
