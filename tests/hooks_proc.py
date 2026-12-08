@@ -8,8 +8,9 @@ On a busybox test machine with osi_isf (the kernel's ISF next to it): one static
 and /tmp/hkb, so two processes with different names run the same code at the same address, while
 a shell loop runs on the other vCPU. User-mode hooks at the program's entry point (its first
 instruction, once per run):
-- before a process provider is loaded: a hook with procname= is refused (RuntimeError; the
-  plugin's add_hook returns -ENODEV and says why), and an unfiltered hook added then still fires;
+- before a process provider is loaded: a hook with procname= is added, its filter pending, and
+  once osi_isf has loaded it fires as the one added after the provider does; an unfiltered hook
+  added then fires too;
 - unfiltered (added before and after the provider): hits in each of the R hka and R hkb
   processes, the same per process for both;
 - procname="hka" (a filter the hook owns): hits only in hka processes, as many in each as the
@@ -61,7 +62,7 @@ end = "<" if elf[5] == 1 else ">"
 entry = struct.unpack_from(end + ("Q" if elf[4] == 2 else "I"), elf, 24)[0]
 
 panda.load_plugin("hooks")
-HITS = {k: [] for k in ("early", "name", "pid", "all", "multi")}
+HITS = {k: [] for k in ("early", "pend", "name", "pid", "all", "multi")}
 S = {"hkb": None, "pidf": None}
 E = {}
 osi = None
@@ -80,13 +81,14 @@ def counter(key):
     return fn
 
 
-# No provider yet: a filtered hook is refused, an unfiltered one is added.
+# No provider yet: a filtered hook is added (its filter pending), and so is an unfiltered one.
 try:
-    panda.hook(entry, kernel=False, procname="hka")(counter("name"))
+    panda.hook(entry, kernel=False, procname="hka")(counter("pend"))
     noprov = "added"
 except RuntimeError as e:
     noprov = str(e)
-checks.check("no provider: a hook with procname= is refused", "No such device" in noprov, noprov)
+checks.check("no provider: a hook with procname= is added, its filter pending",
+             noprov == "added" and panda.proc_filter_status()[0] == -19, (noprov, panda.proc_filter_status()))
 panda.hook(entry, kernel=False)(counter("early"))
 
 panda.load_plugin("osi", {"disable-autoload": "true"})
@@ -151,6 +153,8 @@ checks.check("unfiltered before and after the provider: the same hits per proces
 want = Counter({p: c for p, c in per["all"].items() if names[p] == "hka"})
 checks.check("procname='hka': only hka's processes, each as often as unfiltered",
              set(by["name"]) == {"hka"} and per["name"] == want, (dict(by["name"]), dict(per["name"]), dict(want)))
+checks.check("procname='hka' added before the provider: the same hits, once it loaded",
+             per["pend"] == want, (dict(per["pend"]), dict(want)))
 checks.check("pid filter (by id): only the first hkb's process, as often as unfiltered",
              S["hkb"] is not None and set(p for p, _ in HITS["pid"]) == {S["hkb"]}
              and len(HITS["pid"]) == per["all"][S["hkb"]], (S["hkb"], HITS["pid"][:5], per["all"].get(S["hkb"])))
@@ -162,5 +166,6 @@ checks.check("a filter removed while a hook uses it: the hook keeps its other fi
              E.get("removed") is not None and set(E["removed"]) == {"hka"}, E.get("removed"))
 u = E.get("unloaded", {})
 checks.check("the provider unloaded: no crash, filtered hooks stop, unfiltered ones go on",
-             u.get("all", 0) > 0 and u.get("early", 0) > 0 and u.get("name") == 0 and u.get("multi") == 0, u)
+             u.get("all", 0) > 0 and u.get("early", 0) > 0 and u.get("name") == 0 and u.get("pend") == 0
+             and u.get("multi") == 0, u)
 sys.exit(checks.report())
