@@ -290,20 +290,24 @@ std::vector<Strategy> make_strategies() {
     // vector), else the new program's first instruction in user mode (proc_start_linux, which
     // watches every block from execve's entry until then).
     s.push_back({"program_start", "finalize_exec hook", ANY, ANY, {}, {}, {Sym("finalize_exec")},
-                 "the new program is set up, just before it starts"});
+                 "the new program is set up, just before it starts", {"finalize_exec"}});
     s.push_back({"program_start", "set_binfmt hook", ANY, ANY, {}, {}, {Sym("set_binfmt")},
-                 "the new program and its interpreter are mapped; the vDSO and the stack's auxiliary vector are not yet"});
+                 "the new program and its interpreter are mapped; the vDSO and the stack's auxiliary vector are not yet",
+                 {"set_binfmt"}});
     s.push_back({"program_start", "proc_start_linux", ANY, ANY, {}, {}, {},
                  "the new program's first user-mode block (a block callback from execve's entry until then)"});
     // Where a rename is seen (prctl, a comm file, kernel threads, and the name an exec gives):
     // perf_event_comm, called once the new name is written; else the function that writes it
     // (__set_task_comm, set_task_comm before 3.18), its new name the second argument.
     s.push_back({"renames", "perf_event_comm hook", ANY, ANY, {}, {"current", "pid", "name", "thread_group"},
-                 {Sym("perf_event_comm")}, "a hook on perf_event_comm, after the new name is written"});
+                 {Sym("perf_event_comm")}, "a hook on perf_event_comm, after the new name is written",
+                 {"perf_event_comm", 0, -1}});
     s.push_back({"renames", "__set_task_comm hook", V(3, 18), ANY, {}, {"current", "pid", "name", "thread_group"},
-                 {Sym("__set_task_comm")}, "a hook on __set_task_comm, the new name its second argument"});
+                 {Sym("__set_task_comm")}, "a hook on __set_task_comm, the new name its second argument",
+                 {"__set_task_comm", 0, 1}});
     s.push_back({"renames", "set_task_comm hook", ANY, V(3, 18), {}, {"current", "pid", "name", "thread_group"},
-                 {Sym("set_task_comm")}, "a hook on set_task_comm, the new name its second argument"});
+                 {Sym("set_task_comm")}, "a hook on set_task_comm, the new name its second argument",
+                 {"set_task_comm", 0, 1}});
 
     // Lifecycle events from system calls (syscalls2 on the engine's pairing; lifecycle=true): the
     // creator and its clone flags at fork/vfork/clone/clone3's entry, the child at its return (or
@@ -876,6 +880,12 @@ const std::string &Plan::strategy(const std::string &name) const {
     static const std::string none;
     const CapResult *c = cap(name);
     return c && c->strategy ? c->strategy->name : none;
+}
+
+const KernelHook &Plan::hook(const std::string &name) const {
+    static const KernelHook none;
+    const CapResult *c = cap(name);
+    return c && c->strategy ? c->strategy->hook : none;
 }
 
 const Input *Plan::value(const std::string &key) const {
