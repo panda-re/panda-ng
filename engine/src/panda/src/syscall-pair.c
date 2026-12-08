@@ -134,17 +134,25 @@ uint32_t panda_task_key(CPUState *cpu, uint64_t *key)
 
 void sc_watch_add(ScState *P, ScRec *r, CPUArchState *env)
 {
+    unsigned old = 0;
+
     QEMU_LOCK_GUARD(&P->lock);
     for (unsigned i = 0; i < SC_WATCH; i++) {
         if (!P->watch[i].r) {
-            P->watch[i] = (ScWatch) {
-                .r = r, .id = r->c.id, .root = sc_root(env), .retpc = r->c.pc + r->c.len,
-            };
+            old = i;
             qatomic_inc(P->watch_n);
-            return;
+            break;
+        }
+        if (P->watch[i].seq < P->watch[old].seq) {
+            old = i;
         }
     }
-    /* full: this call's child returns are not delivered */
+    /* full: the oldest watch goes (most likely a caller killed while it waited, whose call
+     * stays pending until its key is used again) */
+    P->watch[old] = (ScWatch) {
+        .r = r, .id = r->c.id, .root = sc_root(env), .retpc = r->c.pc + r->c.len,
+        .seq = ++P->watch_seq,
+    };
 }
 
 static void sc_watch_del(ScState *P, ScRec *r, uint64_t id)
@@ -194,16 +202,110 @@ static bool sc_pinned(ScState *P, const ScRec *r, int self)
 #define SC_CLAIM(way, low) ((int)(way) | ((int)(low) << 8))
 
 /*
+ * The key's records in set @s that its task, entering a new call with user stack pointer @usp,
+ * can no longer return to are dropped (no return delivered):
+ *   - every one, if the newest has not seen a return of the key since its entry: a task that
+ *     enters again has returned to user mode, so the task that made it is gone (killed while it
+ *     waited) and the key is reused. Not a shared_child call under the call key: its child
+ *     runs under that key.
+ *   - one a signal handler left (a return went elsewhere) that has the entry's stack pointer:
+ *     a handler runs on a frame of its own, so the handler did not return to the call (a
+ *     longjmp out of it) and the task is back at the call's frame.
+ * Without this, such a call would take a later return of its key at its address.
+ */
+static void sc_prune(ScState *P, CPUState *cpu, unsigned s, uint64_t tb, uint64_t ka,
+                     uint64_t kb, uint64_t usp)
+{
+    uint64_t *T = P->sets[s].tag;
+    uint64_t tw[SC_WAYS];
+    unsigned top = 0;
+    int newest = -1;
+    bool dead;
+
+    for (unsigned w = 0; w < SC_WAYS; w++) {
+        uint64_t t = qatomic_load_acquire(&T[w]);
+        ScRec *r = sc_rec(P, s, w);
+
+        tw[w] = 0;
+        if (!t || (t & ~SC_TAG_LOW) != tb || r->ka != ka || r->kb != kb) {
+            continue;
+        }
+        tw[w] = t;
+        if (newest < 0 || ((t >> 1) & SC_DEPTH_MAX) > top) {
+            newest = w;
+            top = (t >> 1) & SC_DEPTH_MAX;
+        }
+    }
+    if (newest < 0) {
+        return;
+    }
+    dead = !(sc_rec(P, s, newest)->rflags & SC_R_HANDLER) &&
+           !(kb && (sc_rec(P, s, newest)->rflags & SC_W_CHILD));
+    for (unsigned w = 0; w < SC_WAYS; w++) {
+        ScRec *r = sc_rec(P, s, w);
+        uint64_t t = tw[w];
+
+        if (!t || (t & SC_BUSY) || qatomic_cmpxchg(&T[w], t, t | SC_BUSY) != t) {
+            continue;
+        }
+        if (r->ka != ka || r->kb != kb ||
+            !(dead || ((r->rflags & SC_R_HANDLER) && r->usp == usp))) {
+            qatomic_store_release(&T[w], t);
+            continue;
+        }
+        if (r->rflags & SC_W_CHILD) {
+            sc_watch_del(P, r, r->c.id);
+        }
+        sc_vcpu(P, cpu)->st.evicted++;
+        qatomic_store_release(&T[w], 0);
+        qatomic_dec(&P->sets[s].cnt);
+    }
+}
+
+/*
+ * The key's records renumbered 1, 2, ... in their order: its depth reached SC_DEPTH_MAX (records
+ * left by calls that did not return, each evicted in turn, while the key kept making calls).
+ */
+static void sc_renumber(ScState *P, unsigned s, uint64_t tb, uint64_t ka, uint64_t kb)
+{
+    uint64_t *T = P->sets[s].tag;
+    unsigned way[SC_WAYS], n = 0;
+    uint64_t tw[SC_WAYS];
+
+    for (unsigned w = 0; w < SC_WAYS; w++) {
+        uint64_t t = qatomic_load_acquire(&T[w]);
+        ScRec *r = sc_rec(P, s, w);
+        unsigned i = n++;
+
+        if (!t || (t & SC_BUSY) || (t & ~SC_TAG_LOW) != tb || r->ka != ka || r->kb != kb) {
+            n--;
+            continue;
+        }
+        while (i && ((tw[i - 1] >> 1) & SC_DEPTH_MAX) > ((t >> 1) & SC_DEPTH_MAX)) {
+            tw[i] = tw[i - 1];
+            way[i] = way[i - 1];
+            i--;
+        }
+        tw[i] = t;
+        way[i] = w;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        qatomic_cmpxchg(&T[way[i]], tw[i], tb | ((uint64_t)(i + 1) << 1));
+    }
+}
+
+/*
  * A key's entry into a set whose way 0 was not free at once: a free way and the key's depth;
  * if the set is full, its oldest record without BUSY is evicted. SC_CLAIM(way, depth << 1),
  * claimed with BUSY and counted, or -1 (every way busy or pinned).
  */
 static int sc_claim(ScState *P, CPUState *cpu, unsigned s, uint64_t tb, uint64_t ka,
-                    uint64_t kb)
+                    uint64_t kb, uint64_t usp)
 {
     uint64_t *T = P->sets[s].tag;
     ScVcpu *v = sc_vcpu(P, cpu);
 
+    sc_prune(P, cpu, s, tb, ka, kb, usp);
     for (unsigned tries = 0; tries < 8; tries++) {
         unsigned depth = 0;
         int free_way = -1, victim = -1;
@@ -230,7 +332,11 @@ static int sc_claim(ScState *P, CPUState *cpu, unsigned s, uint64_t tb, uint64_t
                 vt = t;
             }
         }
-        depth = depth < SC_DEPTH_MAX ? depth + 1 : SC_DEPTH_MAX;
+        if (depth == SC_DEPTH_MAX) {
+            sc_renumber(P, s, tb, ka, kb);
+            continue;
+        }
+        depth++;
         tag = tb | (depth << 1);
         if (free_way >= 0) {
             if (qatomic_cmpxchg(&T[free_way], 0, tag | SC_BUSY) == 0) {
@@ -285,7 +391,7 @@ static bool sc_keep_late(ScState *P, CPUState *cpu, CPUArchState *env, ScAbi *A,
     hm = sc_mix(ka, kb);
     s = sc_set(P, hm);
     tb = sc_tag(hm);
-    cl = sc_claim(P, cpu, s, tb, ka, kb);
+    cl = sc_claim(P, cpu, s, tb, ka, kb, sc_user_sp(env));
     if (cl < 0) {
         return false;
     }
@@ -374,7 +480,7 @@ static void sc_enter(ScState *P, ScAbi *A, CPUState *cpu, CPUArchState *env, uns
         hm = sc_mix(ka, kb);
         s = sc_set(P, hm);
         tb = sc_tag(hm);
-        cl = sc_claim(P, cpu, s, tb, ka, kb);
+        cl = sc_claim(P, cpu, s, tb, ka, kb, sc_user_sp(env));
         if (cl < 0) {
             goto not_kept;
         }
@@ -495,7 +601,7 @@ static PandaSyscallCall *sc_child_slot(ScState *P, CPUState *cpu)
 /*
  * A child's first return (a 0 at a watched call's return address, in its address space): the
  * caller's call, copied under BUSY into this vCPU's child slot, delivered CHILD. True if
- * delivered. Once per child (key @ka, @kb): a child that comes back to user mode at that address
+ * delivered, or delivered before for this child. Once per child (key @ka, @kb): a child that comes back to user mode at that address
  * again before it moves on (an interrupt or a fault there) is not a new child.
  */
 static bool sc_child(ScState *P, CPUState *cpu, CPUArchState *env, uint64_t pc, uint64_t ka,
@@ -519,7 +625,7 @@ static bool sc_child(ScState *P, CPUState *cpu, CPUArchState *env, uint64_t pc, 
             continue;
         }
         if (wt.cka == ka && wt.ckb == kb) {
-            return false;                       /* this child's, delivered */
+            return true;                        /* this child's, delivered */
         }
         A = P->by_id[r->c.abi];
         if (!A || sc_retval(A, env) != 0) {
@@ -602,6 +708,15 @@ void sc_return_other(CPUArchState *env, unsigned s, unsigned w, uint64_t bt, ScR
         qatomic_dec(&P->sets[s].cnt);
         return;
     } else {
+        if (qatomic_read(P->watch_n)) {
+            /* a child's first return under a key whose calls a killed task left (they are
+             * dropped at its first entry) */
+            qatomic_store_release(T, bt);
+            if (sc_child(P, cpu, env, pc, r->ka, r->kb) ||
+                qatomic_cmpxchg(T, bt, bt | SC_BUSY) != bt) {
+                return;
+            }
+        }
         r->rflags |= SC_R_HANDLER;              /* elsewhere: a signal handler; still pending */
         qatomic_store_release(T, bt);
         v->st.elsewhere++;

@@ -201,10 +201,6 @@ RACES = lambda b: [
 TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
 # Races the engine does not handle yet: not run
 RACES_NOT_RUN = {
-    "kill and reuse",
-    "siglongjmp loop",
-    "vfork parent killed",
-    "return paths after",
     "toggled return wants",
 }
 
@@ -254,6 +250,9 @@ PROTOTYPES = {ABI_X86_64: ("x64", 0), ABI_I386: ("x86", 0), ABI_AARCH64: ("arm64
               ABI_ARM: ("arm", 0), ABI_RISCV64: ("riscv64", 0), ABI_O32: ("mips", 4000),
               ABI_N64: ("mips64", 5000), ABI_PPC32: ("ppc", 0), ABI_PPC64: ("ppc64", 0)}
 MISSING = [0]                           # EVICT: calls with no return
+JUMPED = {}                             # RACE: calls with no return in the siglongjmp loop
+# RACE: tasks each workload kills while they wait in a call (tests/programs/scrace.c)
+KILLED = {"kill and reuse": 200, "vfork parent killed": 40}
 if EVICT:
     os.environ["PANDA_SYSCALL_PAIR_SETS_LOG"] = os.environ["SC2_SETS_LOG"]
 panda = machine.panda()
@@ -783,6 +782,11 @@ def check(name, ftrace, trap, lost, overrun):
             elif not rets and last:
                 continue                        # the task may have died before user mode (a group
                                                 # exit), or not got there by the window's end
+            elif not rets and RACE and name == "siglongjmp loop":
+                # it completed, but a signal came before its return reached user mode, and the
+                # handler jumped out: its return value is in the abandoned signal frame
+                JUMPED[name] = JUMPED.get(name, 0) + 1
+                continue
             elif not rets and EVICT:
                 MISSING[0] += 1                 # evicted from a full set: no return, never a wrong one
                 continue
@@ -869,9 +873,15 @@ for name, _, _ in WORKLOADS[arch]:
     if RACE:
         d = R[name + " stats"]
         # the agent's own calls in flight when the counters are read: a few
-        C.check(f"{name}: the engine's pending calls are back where they were", d["pending"] <= 4,
-                dict(pending=d["pending"], ended=d["ended"], elsewhere=d["elsewhere"],
-                     evicted=d["evicted"]))
+        # a call of a killed task stays pending until its key is used again (or it is evicted):
+        # the engine cannot tell that a task is gone
+        C.check(f"{name}: the engine's pending calls are back where they were",
+                d["pending"] <= 4 + KILLED.get(name, 0),
+                dict(pending=d["pending"], killed=KILLED.get(name, 0), ended=d["ended"],
+                     elsewhere=d["elsewhere"], evicted=d["evicted"]))
+        if name in JUMPED or name == "siglongjmp loop":
+            C.check(f"{name}: few calls lost to a handler jumping out after they completed",
+                    JUMPED.get(name, 0) <= max(20, n // 100), dict(n=JUMPED.get(name, 0), calls=n))
         # syscalls2 delivers no return for an ENDED call: count them against the kernel's execs in
         # the window. The counters also span the agent's own execs around it: as many as in the
         # control workload ("return paths before"), and 2 more at most.
@@ -893,8 +903,10 @@ for name, _, _ in WORKLOADS[arch]:
         # each call the kernel restarted (no return reported) was popped as a restart, not left
         # pending: at its restart address (the trap, or the vDSO's int $0x80 after it)
         d = R[name + " stats"]
-        C.check(f"{name}: the engine saw each restart", d["restarts"] >= restarted,
-                dict(restarted=restarted, engine=d["restarts"]))
+        # (RACE: or dropped, a call the handler jumped out of)
+        C.check(f"{name}: the engine saw each restart",
+                d["restarts"] + (d["evicted"] if RACE else 0) >= restarted,
+                dict(restarted=restarted, engine=d["restarts"], dropped=d["evicted"]))
     summary.append(f"{name.replace(' ', '_')}={n}")
     print(f"{name}: kernel enters {n}; syscalls2 enters per vCPU {per_cpu}; returns on another "
           f"vCPU {moved}")

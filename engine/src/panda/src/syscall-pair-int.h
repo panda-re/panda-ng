@@ -140,6 +140,7 @@ typedef struct ScWatch {
     uint64_t root;                      /* its address space */
     uint64_t cka, ckb;                  /* the key of the child last delivered (0, 0: none) */
     uint64_t retpc;
+    uint64_t seq;                       /* the order watches were set in */
 } ScWatch;
 
 typedef struct ScState {
@@ -168,6 +169,7 @@ typedef struct ScState {
     bool a32;                           /* A32_SVC declared: returns to AArch32 EL0 checked */
     unsigned nret;                      /* (ABI, number)s whose return is wanted */
     QemuMutex lock;                     /* wants, watches, declarations */
+    uint64_t watch_seq;
     ScWatch watch[SC_WATCH];
     ScVcpu v[SC_VCPUS];
 } ScState;
