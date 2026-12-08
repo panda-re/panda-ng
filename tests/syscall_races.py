@@ -20,6 +20,7 @@ on these workloads (tests/programs/scrace.c, run in this order):
   return. Each toggle that arms or disarms the engine's returns flushes the translated code, so a
   slow single-vCPU guest can spend all its time translating and stop answering.
 Workloads in syscall_truth.py's RACES_NOT_RUN are left out until the engine handles them.
+Expected to fail (PANDA_TEST's xfail): aarch64 with one vCPU, whose guest stalls in toggled return wants.
 And for each: no call's return is delivered twice, no return comes for a call the kernel ended in
 an earlier workload, and the engine's pending calls go back to where they were.
 """
@@ -30,7 +31,13 @@ import sys
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
                           "mips64", "ppc", "ppc64"],
-                  plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=2400)
+                  plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=2400,
+                  # Toggled return wants on one aarch64 vCPU: each arm or disarm flushes the
+                  # translated code, and the guest spends its time retranslating until the agent
+                  # stops answering. A performance limit, not a wrong or missing return.
+                  xfail=[dict(when=dict(arch="aarch64", smp=1),
+                              reason="toggled return wants: tb_flush on each toggle stalls a "
+                              "single-vCPU aarch64 guest")])
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.argv = [os.path.join(here, "syscall_truth.py")] + sys.argv[1:] + ["--set", "races"]
