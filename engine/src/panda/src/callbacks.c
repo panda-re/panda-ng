@@ -1038,6 +1038,7 @@ static void panda_cb_list_changed(panda_cb_type type, bool was_registered)
     if (panda_is_block_cb_type(type)) {
         panda_block_gates_update();
     }
+    panda_memcb_needs_update();
     if (type == PANDA_CB_BEFORE_HANDLE_EXCEPTION) {
         if (panda_cbs[type]) {
             qatomic_or(&panda_loop_hooks, PANDA_LOOP_EXCEPTION);

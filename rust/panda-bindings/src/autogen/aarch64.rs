@@ -49122,13 +49122,10 @@ unsafe extern "C" {
     ) -> u64;
 }
 unsafe extern "C" {
-    pub fn panda_memcb_phys_before(is_store: bool) -> bool;
+    pub fn panda_memcb_needs(is_store: bool, is_before: bool) -> ::std::os::raw::c_uint;
 }
 unsafe extern "C" {
-    pub fn panda_memcb_mmio_before_write() -> bool;
-}
-unsafe extern "C" {
-    pub fn panda_memcb_before_enabled(is_store: bool) -> bool;
+    pub fn panda_memcb_needs_update();
 }
 unsafe extern "C" {
     pub fn panda_bridge_io_rewinds(cpu: *mut CPUState) -> bool;

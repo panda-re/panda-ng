@@ -300,29 +300,46 @@ int panda_memcb_rw(bool is_store){
 
 static bool panda_any_enabled(panda_cb_type type);
 
-/* Enabled, not merely registered: the bridge walks the page tables before every access of that
- * direction when this is true. A registered-but-disabled phys_mem_before_* callback (api.py,
- * mem.py: registered disabled, enabled in a window) keeps its instrumentation, so enabling it
- * needs no retranslation, but must not cost a software page walk per access while disabled: on a
- * HZ=1000 guest (ubuntu-24.04) that walk made the guest so slow its serial console stopped
- * answering. */
-bool panda_memcb_phys_before(bool is_store){
-    return panda_any_enabled(is_store ? PANDA_CB_PHYS_MEM_BEFORE_WRITE
-                                      : PANDA_CB_PHYS_MEM_BEFORE_READ);
+/* Enabled, not merely registered: a registered-but-disabled callback keeps its instrumentation, so
+ * enabling it needs no retranslation, but costs nothing beyond this test while disabled. That
+ * matters most before an access, where the physical address takes a TLB lookup and a page walk on
+ * a miss: for a disabled phys_mem_before_* callback (api.py, mem.py: registered disabled, enabled
+ * in a window) that walk on every access made a HZ=1000 guest (ubuntu-24.04) so slow its serial
+ * console stopped answering. After an access the address is a TLB lookup, done only for an
+ * enabled phys_mem_after_* or mmio_after_read callback; with virt_mem_* callbacks alone the
+ * bridge passes no physical address. */
+/* panda_memcb_needs per [is_store][is_before], kept by panda_memcb_needs_update: the bridge asks on
+ * every memory event, and walking the lists there cost more than the lookups it saves. */
+static uint8_t panda_memcb_needs_tab[2][2];
+
+void panda_memcb_needs_update(void){
+    static const panda_cb_type virt[2][2] = {
+        { PANDA_CB_VIRT_MEM_AFTER_READ, PANDA_CB_VIRT_MEM_BEFORE_READ },
+        { PANDA_CB_VIRT_MEM_AFTER_WRITE, PANDA_CB_VIRT_MEM_BEFORE_WRITE },
+    };
+    static const panda_cb_type phys[2][2] = {
+        { PANDA_CB_PHYS_MEM_AFTER_READ, PANDA_CB_PHYS_MEM_BEFORE_READ },
+        { PANDA_CB_PHYS_MEM_AFTER_WRITE, PANDA_CB_PHYS_MEM_BEFORE_WRITE },
+    };
+    for (int is_store = 0; is_store < 2; is_store++) {
+        for (int is_before = 0; is_before < 2; is_before++) {
+            unsigned needs = 0;
+            if (panda_any_enabled(phys[is_store][is_before])) {
+                needs |= PANDA_MEMCB_DISPATCH | PANDA_MEMCB_PHYS;
+            } else if (panda_any_enabled(virt[is_store][is_before])) {
+                needs |= PANDA_MEMCB_DISPATCH;
+            }
+            if (is_store == is_before
+                && panda_any_enabled(is_store ? PANDA_CB_MMIO_BEFORE_WRITE : PANDA_CB_MMIO_AFTER_READ)) {
+                needs |= PANDA_MEMCB_MMIO;
+            }
+            qatomic_set(&panda_memcb_needs_tab[is_store][is_before], needs);
+        }
+    }
 }
 
-/* mmio_before_write enabled: before each store the bridge asks whether it goes to a device (a TLB
- * lookup, a page walk and region lookup on a miss). Registered and disabled: no lookup. */
-bool panda_memcb_mmio_before_write(void){
-    return panda_any_enabled(PANDA_CB_MMIO_BEFORE_WRITE);
-}
-
-bool panda_memcb_before_enabled(bool is_store){
-    return is_store ? panda_any_enabled(PANDA_CB_VIRT_MEM_BEFORE_WRITE)
-                      || panda_any_enabled(PANDA_CB_PHYS_MEM_BEFORE_WRITE)
-                      || panda_any_enabled(PANDA_CB_MMIO_BEFORE_WRITE)
-                    : panda_any_enabled(PANDA_CB_VIRT_MEM_BEFORE_READ)
-                      || panda_any_enabled(PANDA_CB_PHYS_MEM_BEFORE_READ);
+unsigned panda_memcb_needs(bool is_store, bool is_before){
+    return qatomic_read(&panda_memcb_needs_tab[is_store][is_before]);
 }
 
 /* io_prepare's test: a device access from an instruction that is not the last of its TB makes it
