@@ -9,9 +9,13 @@ away in a set of calls that all block. syscalls2 is loaded with on_all_sys_enter
 on_all_sys_return2. Load is skewed: the agent and everything it starts run on vCPU 0, which first
 makes some 100,000 calls (`dd bs=1`); the last vCPU makes almost none, so its calls' entry counts
 (the engine's ages, per vCPU) are far below vCPU 0's. Then, R times: three `sleep 2` on vCPU 0 (old
-calls), two `usleep`s on the last vCPU (newer calls; two, because a vCPU's last delivered call
-is pinned against eviction by other vCPUs while that vCPU is idle), then two more sleeps and a burst of
-short calls on vCPU 0, which find the set full.
+calls), then, in the foreground, a shell on the last vCPU that starts `usleep 300000` (a newer
+call), sleeps 20 ms itself and starts `usleep 280000`. vCPU 0 is idle meanwhile (its shell waits
+for that one), so the set holds vCPU 0's old calls, kept before the new sleep, and nothing on
+vCPU 0 evicts them. A vCPU's last kept call is pinned only against other vCPUs, so the last
+vCPU's next call after its first sleep finds the set full and evicts a record while calls older
+than that sleep are still kept, whatever the timing.
+Then two more sleeps and a burst of short calls on vCPU 0, which find the set full.
 The order of the calls is the order syscalls2 reports them in. When a full set evicts its oldest
 call, a call evicted before its return leaves no older call behind in the set: so if the last
 vCPU's sleep gets no return, no call entered before it may get a return after it (after that
@@ -70,10 +74,10 @@ def drive():
     agent.run("dd if=/dev/zero of=/dev/null bs=1 count=50000 2> /dev/null")
     st0 = sclib.stats(ffi, lib)
     trace.start()
-    progress(f"{opt.rounds} rounds: three old sleeps on vCPU 0, a new one on vCPU {ncpu - 1}")
+    progress(f"{opt.rounds} rounds: three old sleeps on vCPU 0, new ones on vCPU {ncpu - 1}")
     _, out = agent.run(f"for i in $(seq {opt.rounds}); do sleep 2 & sleep 2 & sleep 2 & usleep 100000; "
-                       f"taskset {last:#x} usleep 300000 & usleep 20000; taskset {last:#x} usleep 280000 & "
-                       f"usleep 100000; sleep 1 & sleep 1 & "
+                       f"taskset {last:#x} sh -c 'usleep 300000 & usleep 20000; usleep 280000 & wait'; "
+                       f"sleep 1 & sleep 1 & "
                        f"dd if=/dev/zero of=/dev/null bs=1 count=500 2> /dev/null; wait; done; echo rc=$?")
     R["rc"] = out.decode(errors="replace").rsplit("rc=", 1)[-1].strip()
     R["calls"] = trace.stop()
