@@ -473,7 +473,10 @@ void panda_block_end(CPUState *cpu, TranslationBlock *tb)
     if (index < PANDA_BLOCK_SLOTS) {
         ending[index].tb = tb;
     }
-    panda_callbacks_end_block_exec(cpu, tb);
+    /* The end gate opens for either list: call each only when it has a callback. */
+    if (unlikely(panda_cbs[PANDA_CB_END_BLOCK_EXEC])) {
+        panda_callbacks_end_block_exec(cpu, tb);
+    }
     /* Compatibility spelling: normal completion only, like end_block_exec. */
     if (unlikely(panda_cbs[PANDA_CB_AFTER_BLOCK_EXEC])) {
         panda_callbacks_after_block_exec_dispatch(cpu, tb, TB_EXIT_IDX0);
