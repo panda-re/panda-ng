@@ -35,6 +35,8 @@ keep=(PATH= HOME="$HOME" TERM="${TERM:-dumb}" USER="${USER:-}" LOGNAME="${LOGNAM
   PANDA_DEV_DIR="$DEV" PANDA_DEV_ROOT="$ROOT")
 BASH_BIN=$(command -v bash)
 [ -n "${MAKEFLAGS:-}" ] && keep+=(MAKEFLAGS="$MAKEFLAGS")
+# ccache's own settings and PANDA_DEV_CCACHE (dev.py's ccache_env()).
+while IFS= read -r v; do keep+=("$v=${!v}"); done < <(compgen -e | grep -E '^(CCACHE_|PANDA_DEV_CCACHE$)' || true)
 inner='source "$PANDA_DEV_DIR/env.sh" >/dev/null 2>&1
 trap '\''rm -rf "$NIX_BUILD_TOP"'\'' EXIT
 cd "$PANDA_DEV_ROOT"
