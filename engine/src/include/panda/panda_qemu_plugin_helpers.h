@@ -54,13 +54,17 @@ uint64_t panda_bridge_virt_to_phys(CPUState *cpu, uint64_t vaddr);
  * direction; on a miss, the memory region at the address); false when there is no address. */
 uint64_t panda_bridge_before_phys(CPUState *cpu, uint32_t info, uint64_t vaddr, bool is_store,
                                   bool *is_io);
-/* Is a phys_mem_before_read (is_store false) or _write callback enabled? (Registered and
- * disabled: no page walk.) */
-bool panda_memcb_phys_before(bool is_store);
-/* Is an mmio_before_write callback enabled? (Registered and disabled: no lookup before stores.) */
-bool panda_memcb_mmio_before_write(void);
-/* Is a before-access callback for loads (is_store false) or stores enabled? */
-bool panda_memcb_before_enabled(bool is_store);
+/* What the bridge does for one memory event (a load's when is_store is false; before or after
+ * the access): PANDA_MEMCB_DISPATCH, a virt_ or phys_mem_* callback for it is enabled (call
+ * panda_callbacks_mem_access); PANDA_MEMCB_PHYS, a phys_mem_* one is (find the physical address);
+ * PANDA_MEMCB_MMIO, mmio_after_read (after a load) or mmio_before_write (before a store) is (find
+ * whether the access goes to a device). 0: nothing to do. */
+#define PANDA_MEMCB_DISPATCH 1u
+#define PANDA_MEMCB_PHYS 2u
+#define PANDA_MEMCB_MMIO 4u
+unsigned panda_memcb_needs(bool is_store, bool is_before);
+/* Recompute panda_memcb_needs after a memory callback is registered, removed, enabled or disabled. */
+void panda_memcb_needs_update(void);
 /* Would a device access by the instruction running now be rewound? An instruction that is not the
  * last of its TB may not access a device: io_prepare rewinds the TB (cpu_io_recompile) and runs the
  * instruction again alone. Its before-access events then came twice, the first time for an access
