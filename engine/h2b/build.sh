@@ -35,6 +35,8 @@ cands = ([e for e in cands if f"-{arch}-softmmu" in e["output"]] or
          [e for e in cands if "-softmmu" not in e["output"]])
 for e in cands[:1]:
         a = shlex.split(e["command"])
+        if a[0].rsplit("/", 1)[-1] in ("ccache", "sccache"):  # a compiler launcher (dev builds)
+            a = a[1:]
         args, skip = [], False
         for x in a[1:]:
             if skip:
