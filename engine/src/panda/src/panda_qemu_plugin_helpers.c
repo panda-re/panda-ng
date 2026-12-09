@@ -565,7 +565,11 @@ void panda_block_start(CPUState *cpu, TranslationBlock *tb)
     if (unlikely(panda_cbs[PANDA_CB_BEFORE_BLOCK_EXEC])) {
         panda_callbacks_before_block_exec_dispatch(cpu, tb);
     }
-    panda_callbacks_start_block_exec(cpu, tb);
+    /* start_block_exec also consumes a break request (panda_do_break_exec), which any callback,
+     * not only a start_block_exec one, can make: call it when either is there. */
+    if (unlikely(panda_cbs[PANDA_CB_START_BLOCK_EXEC]) || unlikely(panda_please_break_exec)) {
+        panda_callbacks_start_block_exec(cpu, tb);
+    }
 }
 
 
