@@ -792,6 +792,8 @@
             ++ engineTools.buildInputs
             ++ pluginTools.nativeBuildInputs
             ++ (with pkgs; [
+              # dev.sh compiles through it (docs/guides/development.md); the packages never do.
+              ccache
               curl
               nlohmann_json
               xz

@@ -13,6 +13,11 @@ Layout of the build directory (.dev/ by default):
   plugins/             the plugins' meson build; plugins/plugins is PANDA_PLUGIN_DIR
   bin/python3          Python with pandare2 from python/core on this build (PANDA_PYTHON)
   state.json           what each step last built from
+  ccache-env           the toolchain's flag variables, hashed by ccache with every compile
+
+The engine and the plugins compile through ccache when there is one (the dev shell's, or
+PANDA_DEV_CCACHE): configured so that builds of the same sources in different checkouts share
+results (ccache_env()).
 
 Each step does its work only when its inputs changed: the patch series (a changed series is
 applied to a fresh checkout of the base and the tree moved to it with `git reset --hard`, so only
@@ -58,6 +63,7 @@ PANDA_HEADERS = ("analysis-effect.h", "guest-write.h", "events.h", "syscall-pair
                  "address-hook.h", "proc-provider.h", "task-locator.h")
 # QEMU's firmware bundle in the build tree (configure's default prefix, /usr/local).
 FIRMWARE = BUILD / "qemu-bundle/usr/local/share/qemu"
+CCACHE = None  # the ccache compiles go through (find_ccache), set by main()
 
 
 def log(msg):
@@ -208,11 +214,17 @@ def sync_overlay():
 
 def configure(state, targets, jobs):
     want = ",".join(f"{t}-softmmu" for t in targets)
+    cc = ["gcc", "g++"]
+    if CCACHE:
+        # QEMU's configure splits --cc into the compiler entry of its meson machine file.
+        cc = [f"{CCACHE} {c}" for c in cc]
+        want += f" ccache={CCACHE}"
     if (BUILD / "build.ninja").exists() and state.get("configured") == want:
         return
     BUILD.mkdir(exist_ok=True)
     log(f"configuring the engine for {want}")
-    run([TREE / "configure", f"--target-list={want}", *CONFIGURE], cwd=BUILD)
+    run([TREE / "configure", f"--target-list={want.split()[0]}", f"--cc={cc[0]}",
+         f"--cxx={cc[1]}", *CONFIGURE], cwd=BUILD)
     state.set("configured", want)
 
 
@@ -389,6 +401,12 @@ def step_plugins(state, targets, jobs, names):
             if (PREFIX / "include").resolve().is_relative_to(ROOT.resolve()) else str(PREFIX / "include"),
             "engine_libdir": str(PREFIX / "lib")}
     flags = [f"-D{k}={v}" for k, v in opts.items()]
+    # meson fixes the compilers at setup (and picks up a ccache on PATH by itself): set them, and
+    # set up again when the ccache changes.
+    env["CC"], env["CXX"] = (f"{CCACHE} cc", f"{CCACHE} c++") if CCACHE else ("cc", "c++")
+    if state.get("plugins_cc") != env["CC"] and PLUGINS_BUILD.exists():
+        shutil.rmtree(PLUGINS_BUILD)
+    state.set("plugins_cc", env["CC"])
     if not (PLUGINS_BUILD / "build.ninja").exists():
         if PLUGINS_BUILD.exists():
             shutil.rmtree(PLUGINS_BUILD)
@@ -436,6 +454,56 @@ def step_bindings(state, targets, jobs):
         for arch in ex.map(bindings_one, todo):
             done[arch] = digests[arch]
             state.set("bindings", done)
+
+
+# ---------------------------------------------------------------- ccache
+
+
+def find_ccache():
+    """The ccache to compile through: PANDA_DEV_CCACHE (a path, or 0 for none), else the one on
+    PATH (the dev shell's); None when there is none."""
+    want = os.environ.get("PANDA_DEV_CCACHE")
+    if want is not None:
+        if want in ("", "0", "off", "no"):
+            return None
+        path = shutil.which(want)
+        if not path:
+            die(f"PANDA_DEV_CCACHE={want}: no such program")
+        return path
+    return shutil.which("ccache")
+
+
+def ccache_env():
+    """Settings for every compile of this build, set in the environment (which outranks
+    ccache.conf; dev.sh passes the caller's CCACHE_* through, and those win):
+
+    - base_dir: the directory above the checkout, so absolute paths under it are made relative to
+      the build directory, and hash_dir=false, so the build directory itself is not hashed: the
+      same sources compiled in two checkouts (or two build directories) of one parent hit the same
+      results. Objects then carry the compile directory of the build that first made them.
+    - sloppiness include_file_mtime,include_file_ctime: QEMU's generated headers (and a freshly
+      imported tree) are newer than ccache's start-of-compile check allows.
+    - compiler_check=content: the compiler is the nix cc-wrapper, a script whose content names the
+      real compiler; every file in the store has the same mtime.
+    - extra_files_to_hash: the wrapper adds flags from NIX_CFLAGS_COMPILE and the like, which are
+      not on the command line ccache hashes; ccache-env holds them."""
+    if not CCACHE:
+        # meson would otherwise use a ccache it finds on PATH.
+        os.environ["CCACHE_DISABLE"] = "1"
+        return
+    flags = sorted(f"{k}={v}" for k, v in os.environ.items()
+                   if k.startswith("NIX_") and any(w in k for w in ("CFLAGS", "HARDENING", "ENFORCE")))
+    text = "\n".join(flags) + "\n"
+    out = DEV / "ccache-env"
+    if not out.is_file() or out.read_text() != text:
+        out.write_text(text)
+    defaults = {"CCACHE_BASEDIR": str(ROOT.parent),
+                "CCACHE_NOHASHDIR": "1",
+                "CCACHE_SLOPPINESS": "include_file_mtime,include_file_ctime",
+                "CCACHE_COMPILERCHECK": "content",
+                "CCACHE_EXTRAFILES": str(DEV / "ccache-env")}
+    for k, v in defaults.items():
+        os.environ.setdefault(k, v)
 
 
 # ---------------------------------------------------------------- python wrapper and env
@@ -506,6 +574,8 @@ def cmd_build(args):
     if "h2b" in steps and not args.steps and args.no_h2b:
         steps.remove("h2b")
     jobs = args.jobs or len(os.sched_getaffinity(0))
+    ccache_env()
+    log(f"ccache: {CCACHE}" if CCACHE else "ccache: none")
     names = [n for n in (args.plugins or "").split(",") if n]
     t0 = time.monotonic()
     times = []
@@ -600,6 +670,8 @@ def main():
     c.add_argument("what", nargs="?", choices=["all", "engine", "plugins"])
     c.set_defaults(fn=cmd_clean)
     args = ap.parse_args()
+    global CCACHE
+    CCACHE = find_ccache() if args.cmd == "build" else None
     DEV.mkdir(parents=True, exist_ok=True)
     if args.cmd in ("build", "clean"):
         lock = open(DEV / "lock", "w")
