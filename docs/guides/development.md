@@ -33,6 +33,28 @@ Options of `build`:
 - `-j N` (default: the CPUs the process may run on, so `taskset` limits it), `--force-headers`,
   `--no-h2b`.
 
+## ccache
+
+The engine and the plugins compile through ccache: the dev shell's, or the program
+`PANDA_DEV_CCACHE` names (`PANDA_DEV_CCACHE=0` for none; without a ccache, the build compiles
+directly). Changing it configures the engine and sets up the plugins again. The cache is ccache's
+own (`~/.cache/ccache`, its size in `~/.config/ccache/ccache.conf`), shared by every checkout's
+build, and `dev.sh` sets these for each build in the environment:
+
+| setting | value | why |
+|---|---|---|
+| `base_dir` | the directory above the checkout | absolute paths under it become relative to the build directory, the same in every checkout next to this one |
+| `hash_dir` | `false` | the build directory is not hashed, so another checkout's build reuses the results; objects keep the compile directory of the build that made them (in a debugger, `directory` or `set substitute-path` maps it) |
+| `sloppiness` | `include_file_mtime,include_file_ctime` | QEMU's generated headers and a freshly imported tree are newer than ccache's start-of-compile check otherwise allows, which costs the direct mode |
+| `compiler_check` | `content` | the compiler is nix's cc-wrapper, a script that names the real compiler; every file in the store has the same mtime |
+| `extra_files_to_hash` | `.dev/ccache-env` | the wrapper adds flags from `NIX_CFLAGS_COMPILE` and the like, which are not on the command line ccache hashes |
+
+`CCACHE_*` variables set by the caller pass through `dev.sh` and win over these. A fresh `.dev/`
+of sources another checkout has built compiles nothing: on 96 cores of a 2026 x86_64 server,
+for x86_64, 2 minutes 10 seconds, nearly all of it importing the series and configuring QEMU
+(the build itself is about 8 s), against 3 minutes cold. The packages (`nix build`) never use
+ccache.
+
 ## Run
 
 `.dev/bin/python3` (also `.dev/bin/panda-python`) is the dev shell's Python with `python/core` on
