@@ -3,8 +3,9 @@ dev shell first; docs/guides/development.md describes the commands.
 
 Layout of the build directory (.dev/ by default):
 
-  qemu/                the engine's tree: engine/scripts/import-series.sh's git tree (the tarball,
-                       one commit per patch, the engine/src overlay), with QEMU's build in build/
+  qemu/                the engine's tree: a git tree of the tarball (without roms/), one commit per
+                       patch and the engine/src overlay, borrowing its objects from the import
+                       cache (CACHE); QEMU's build in build/
   headers/<target>/    libpanda-ng's working directories
   h2b/                 the taint H2b shadow helpers (engine/h2b)
   prefix/              what the plugins and pandare2 use, laid out like the flake's engine:
@@ -19,8 +20,12 @@ The engine and the plugins compile through ccache when there is one (the dev she
 PANDA_DEV_CCACHE): configured so that builds of the same sources in different checkouts share
 results (ccache_env()).
 
+The import cache (~/.cache/panda-dev/qemu, PANDA_DEV_CACHE overrides) holds, as bare git
+repositories that never change once made, each base (the tarball) and each series applied to it;
+every checkout's tree checks out from it and borrows its objects instead of importing again.
+
 Each step does its work only when its inputs changed: the patch series (a changed series is
-applied to a fresh checkout of the base and the tree moved to it with `git reset --hard`, so only
+taken from the import cache and the tree moved to it with `git reset --hard`, so only
 files whose content changed get new mtimes), the overlay (files copied when their content
 differs), the engine's headers (libpanda-ng runs when the content of any header in the tree or the
 build changed; its output is copied into prefix/include only where it differs, so the plugins
@@ -85,11 +90,7 @@ def run(cmd, cwd=None, env=None, quiet=False):
 
 
 def git(*args, capture=False):
-    cmd = ["git", "-C", TREE, "-c", "user.email=dev@local", "-c", "user.name=dev", *args]
-    if capture:
-        return subprocess.run([str(c) for c in cmd], check=True, capture_output=True,
-                              text=True).stdout.strip()
-    run(cmd, quiet=True)
+    return git_at(TREE, *args, capture=capture)
 
 
 def sha(*parts):
@@ -166,41 +167,159 @@ def overlay_files():
     return sorted(str(p.relative_to(src)) for p in src.rglob("*") if p.is_file())
 
 
-def import_tree(state, version, tag, digest):
+# The import cache: the engine tree's git objects, shared by every checkout's .dev (import_cache()).
+CACHE = Path(os.path.abspath(os.environ.get("PANDA_DEV_CACHE") or
+                             Path.home() / ".cache/panda-dev")) / "qemu"
+# What import_cache() leaves out of the tarball: firmware sources that a QEMU build never reads
+# (only configure's s390x check looks at roms/SLOF, and s390x is not a dev target). Changing it
+# changes the base entry's name.
+BASE_EXCLUDE = ("roms",)
+IDENT = ["-c", "user.email=dev@local", "-c", "user.name=dev"]
+
+
+def git_at(repo, *args, capture=False):
+    cmd = ["git", "-C", repo, *IDENT, *args]
+    if capture:
+        return subprocess.run([str(c) for c in cmd], check=True, capture_output=True,
+                              text=True).stdout.strip()
+    run(cmd, quiet=True)
+
+
+def cache_entry(name, make):
+    """CACHE/<name>.git, made by make(work) if missing: a bare repository that is never changed
+    once it exists, so trees can borrow its objects (alternates). It is made in a temporary
+    directory under a lock and renamed into place, so concurrent builds in other checkouts wait
+    for it or see all of it, never part of it."""
+    entry = CACHE / f"{name}.git"
+    if entry.is_dir():
+        os.utime(entry)  # dev-gc's "last used"
+        return entry
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with open(CACHE / f"{name}.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"waiting for another dev.sh making the import cache's {name}")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if entry.is_dir():
+            return entry
+        tmp = CACHE / f"tmp-{name}-{os.getpid()}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir()
+        try:
+            make(tmp / "work")
+            # The work tree's repository becomes the bare entry.
+            (tmp / "work/.git").rename(tmp / "entry")
+            (tmp / "entry/index").unlink(missing_ok=True)
+            git_at(tmp / "entry", "config", "core.bare", "true")
+            git_at(tmp / "entry", "config", "gc.auto", "0")
+            (tmp / "entry").rename(entry)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return entry
+
+
+def import_cache(version, tag, patches, digest):
+    """The import cache's entry for this series: the base (the tarball without BASE_EXCLUDE, one
+    commit, tagged base-<tag>), shared by every series on that base, and the series (one commit
+    per patch, at refs/heads/series) borrowing the base's objects. Returns (entry, tip, base)."""
     tarball = os.environ["PANDA_DEV_QEMU_TARBALL"]
+    base_name = f"base-{tag}-{sha(tarball, 'all files', *BASE_EXCLUDE)[:16]}"
+
+    def make_base(work):
+        log(f"import cache: unpacking {Path(tarball).name} (without {', '.join(BASE_EXCLUDE)}/)")
+        run(["bash", "-c", '. "$1"; extract_tarball "$2" "$3"', "bash",
+             ENGINE / "scripts/lib-extract.sh", tarball, work], quiet=True)
+        for d in BASE_EXCLUDE:
+            shutil.rmtree(work / d, ignore_errors=True)
+        git_at(work.parent, "init", "-q", work.name)
+        git_at(work, "config", "core.ignorecase", "false")  # as import-series.sh
+        # Every file, even those QEMU's .gitignore names: the tarball's subprojects/ (softfloat,
+        # keycodemapdb, ...), which meson would otherwise download.
+        git_at(work, "add", "-A", "--force")
+        git_at(work, "commit", "-qm", f"pristine qemu-{version}")
+        git_at(work, "tag", f"base-{tag}")
+
+    base = cache_entry(base_name, make_base)
+
+    def make_series(work):
+        log(f"import cache: applying the series ({len(patches)} patches) in {CACHE}")
+        run(["python3", ENGINE / "scripts/check-series.py", ENGINE / "patches", version], quiet=True)
+        git_at(work.parent, "clone", "-q", "--shared", base, work.name)
+        r = subprocess.run(["git", "-C", work, *IDENT, "am", "-q", *patches])
+        if r.returncode:
+            die("the series does not apply (above); the tree is unchanged: fix it and run again")
+        git_at(work, "update-ref", "refs/heads/series", "HEAD")
+        git_at(work, "remote", "remove", "origin")
+
+    entry = cache_entry(f"series-{digest[:24]}", make_series)
+    return (entry, git_at(entry, "rev-parse", "refs/heads/series", capture=True),
+            git_at(entry, "rev-parse", f"base-{tag}^{{commit}}", capture=True))
+
+
+def borrow(entry):
+    """Let TREE's repository read entry's objects (and, through it, its base's)."""
+    alt = TREE / ".git/objects/info/alternates"
+    have = alt.read_text().split() if alt.exists() else []
+    objs = str(entry / "objects")
+    if objs not in have:
+        alt.parent.mkdir(parents=True, exist_ok=True)
+        alt.write_text("".join(f"{p}\n" for p in [*have, objs]))
+
+
+def tree_alternates_ok(objects=None, depth=0):
+    """Whether every object store the tree borrows from (and those borrow from) is still there."""
+    alt = Path(objects or TREE / ".git/objects") / "info/alternates"
+    if not alt.exists():
+        return depth > 0
+    return all(Path(p).is_dir() and tree_alternates_ok(p, depth + 1)
+               for p in alt.read_text().split())
+
+
+def commit_overlay(wt):
+    shutil.copytree(ENGINE / "src", wt, dirs_exist_ok=True)
+    run(["git", "-C", wt, "add", "-A"], quiet=True)
+    run(["git", "-C", wt, *IDENT, "commit", "-qm",
+         "VENDORED: src/ (NOT part of the series -- do not export)"], quiet=True)
+
+
+def import_tree(state, version, tag, patches, digest):
+    """A new tree: a checkout of the import cache's series commit, borrowing its objects, with
+    the overlay committed on top."""
+    entry, tip, _ = import_cache(version, tag, patches, digest)
     if TREE.exists():
-        log(f"the engine base changed (now {tag}): importing a new tree")
+        log(f"importing a new engine tree ({tag})")
         shutil.rmtree(TREE)
-    run(["bash", ENGINE / "scripts/import-series.sh", version, tarball, TREE])
-    state.set("engine", {"tag": tag, "series": digest, "overlay": overlay_files()})
+    TREE.mkdir(parents=True)
+    git("init", "-q")
+    git("config", "core.ignorecase", "false")
+    borrow(entry)
+    git("tag", f"base-{tag}", git_at(entry, "rev-parse", f"base-{tag}", capture=True))
+    git("checkout", "-q", "-b", "dev", tip)
+    commit_overlay(TREE)
+    state.set("engine", {"tag": tag, "series": digest, "overlay": overlay_files(), "cache": 1})
 
 
-def reimport_series(state, tag, patches, digest):
-    """Apply the current series and overlay to a fresh checkout of the base, then move the tree to
-    it: files whose content is unchanged keep their mtimes, so ninja rebuilds only what changed."""
-    log("the patch series changed: applying it again")
-    run(["python3", ENGINE / "scripts/check-series.py", ENGINE / "patches",
-         os.environ["PANDA_DEV_QEMU_VERSION"]], quiet=True)
+def reimport_series(state, version, tag, patches, digest):
+    """Move the tree to the current series and overlay (the import cache's series commit, with the
+    overlay committed on top in a separate worktree): files whose content is unchanged keep their
+    mtimes, so ninja rebuilds only what changed."""
+    log("the patch series changed: moving the tree to it")
+    entry, tip, base = import_cache(version, tag, patches, digest)
+    borrow(entry)
+    git("tag", "-f", f"base-{tag}", git_at(entry, "rev-parse", f"base-{tag}", capture=True))
     wt = DEV / "qemu-reimport"
     if wt.exists():
         shutil.rmtree(wt)
     git("worktree", "prune")
-    git("worktree", "add", "-q", "--detach", wt, f"base-{tag}")
+    git("worktree", "add", "-q", "--detach", wt, tip)
     try:
-        ident = ["-c", "user.email=dev@local", "-c", "user.name=dev"]
-        r = subprocess.run(["git", "-C", wt, *ident, "am", "-q", *patches])
-        if r.returncode:
-            die("the series does not apply (above); the tree is unchanged: fix it and run again")
-        shutil.copytree(ENGINE / "src", wt, dirs_exist_ok=True)
-        run(["git", "-C", wt, "add", "-A"], quiet=True)
-        run(["git", "-C", wt, *ident, "commit", "-qm",
-             "VENDORED: src/ (NOT part of the series -- do not export)"], quiet=True)
-        head = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], check=True,
-                              capture_output=True, text=True).stdout.strip()
+        commit_overlay(wt)
+        head = git_at(wt, "rev-parse", "HEAD", capture=True)
     finally:
         git("worktree", "remove", "--force", wt)
     git("reset", "-q", "--hard", head)
-    state.set("engine", {"tag": tag, "series": digest, "overlay": overlay_files()})
+    state.set("engine", {"tag": tag, "series": digest, "overlay": overlay_files(), "cache": 1})
 
 
 def sync_overlay():
@@ -228,6 +347,18 @@ def configure(state, targets, jobs):
     state.set("configured", want)
 
 
+# The EDK2 images each target boots (pc-bios/edk2-<family>-*.fd); a build decompresses only its
+# targets' (about 250 MB of them in all).
+EDK2_FAMILIES = {"x86_64": ("x86_64", "i386"), "i386": ("i386",), "arm": ("arm",),
+                 "aarch64": ("aarch64", "arm"), "riscv32": ("riscv",), "riscv64": ("riscv",),
+                 "loongarch64": ("loongarch64",)}
+
+
+def firmware_wanted(path, targets):
+    m = re.match(r"edk2-([^-]+)-(?:secure-)?(?:code|vars)\.fd$", Path(path).name)
+    return not m or any(m.group(1) in EDK2_FAMILIES.get(t, ()) for t in targets)
+
+
 def ninja_engine(targets, jobs):
     outs = []
     for t in targets:
@@ -246,7 +377,8 @@ def ninja_engine(targets, jobs):
             on = False
         elif on:
             inputs.append(l.split()[-1])
-    extra = [i for i in inputs if i.startswith(("pc-bios/", "qemu-bundle"))]
+    extra = [i for i in inputs if i.startswith(("pc-bios/", "qemu-bundle"))
+             and firmware_wanted(i, targets)]
     run(["ninja", "-C", BUILD, f"-j{jobs}", *outs, *extra])
 
 
@@ -283,11 +415,14 @@ def stage_prefix(targets):
 def step_engine(state, targets, jobs):
     version, tag, patches, digest = series()
     eng = state.get("engine") or {}
-    if not (TREE / ".git").exists() or eng.get("tag") != tag:
-        import_tree(state, version, tag, digest)
+    # A new tree for a new base, for a tree made before the import cache (its own copy of the
+    # objects, with roms/), and for one whose cache entry is gone (dev-gc).
+    if (not (TREE / ".git").exists() or eng.get("tag") != tag or not eng.get("cache")
+            or not tree_alternates_ok()):
+        import_tree(state, version, tag, patches, digest)
     elif eng.get("series") != digest or set(eng.get("overlay", [])) - set(overlay_files()):
         # A file removed from engine/src is removed from the tree by the same re-application.
-        reimport_series(state, tag, patches, digest)
+        reimport_series(state, version, tag, patches, digest)
     sync_overlay()
     configure(state, targets, jobs)
     ninja_engine(targets, jobs)
