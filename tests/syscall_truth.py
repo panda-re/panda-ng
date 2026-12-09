@@ -288,6 +288,7 @@ class Sc2Trace:
         # [gen // 2]: a time by which the engine had applied the toggle (sure_armed), and the
         # vCPU that toggled with the generation it waits for
         self.applied, self.applied_wait = {0: 0.0}, None
+        self.arm_calls = set()              # ids of the calls whose entry armed the returns
         self.on = False
         self.events = []
         self.children = 0
@@ -468,9 +469,9 @@ class Sc2Trace:
                                  args if kind == ENTER else [0] * 6, pc, ret if kind == RETURN else 0,
                                  arg6, t.flp[0], self.gen, now))
         if kind == ENTER and self.toggling and now - self.toggled[-1] > TOGGLE_MS / 1000:
-            self.toggle(cpu=cpu.cpu_index)
+            self.toggle(cpu=cpu.cpu_index, call=t.idp[0])
 
-    def toggle(self, armed=None, cpu=None):
+    def toggle(self, armed=None, cpu=None, call=None):
         """Remove the return callback, or add it again (TOGGLE), from a vCPU's callback; the
         generation is odd while it changes, and toggled[gen] the time it became gen"""
         # from a callback, never wait: another vCPU may hold the lock while syscalls2 waits for
@@ -492,6 +493,8 @@ class Sc2Trace:
             self.toggled.append(time.monotonic())
             if cpu is not None:
                 self.applied_wait = (cpu, self.gen // 2)
+                if want and call is not None:
+                    self.arm_calls.add(call)    # its entry callback armed the returns
         finally:
             self.lock.release()
 
@@ -507,9 +510,15 @@ class Sc2Trace:
         callback), and on a loaded host it took up to 6 ms (riscv64, 4 vCPUs), so a fixed margin
         is not enough. The toggling vCPU runs nothing until the work is done, so its next event
         comes after it (applied); a vCPU's entry callback ends before the work can start, so an
-        entry recorded after that event was made after the arm took effect."""
+        entry recorded after that event was made after the arm took effect.
+
+        The call whose entry callback armed the returns is armed too: its vCPU runs nothing
+        before that work, which keeps the call, so its return is delivered (the callback must
+        stay until the task's next entry, as for the others)."""
         if not self.toggled_run:
             return True
+        if t.id in self.arm_calls:
+            return tn is not None and tn.gen == t.gen + 2 and tn.gen % 4 == 0
         applied = self.applied.get(t.gen // 2)
         return (tn is not None and t.gen == tn.gen and t.gen % 4 == 0 and
                 applied is not None and t.t > applied)
@@ -517,6 +526,7 @@ class Sc2Trace:
     def start(self, toggling=False):
         self.gen, self.toggled = 0, [time.monotonic()]
         self.applied, self.applied_wait = {0: self.toggled[0]}, None
+        self.arm_calls = set()              # ids of the calls whose entry armed the returns
         self.toggling = self.toggled_run = toggling
         self.events = []
         self.typed = defaultdict(list)
