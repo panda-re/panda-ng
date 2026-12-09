@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Wed, 9 Dec 2026 17:18:43 -0500
+Subject: [PATCH] plugins: let the embedding emit its own ops at TB exits
+
+qemu_plugin_register_vcpu_tb_end_gen() is qemu_plugin_register_vcpu_tb_exec_gen()
+for the TB's outgoing edges: the function is called at translation where
+the TB's end callbacks are injected, once per edge, and emits TCG ops of
+its own there. With it the embedding can test its gate and call its own
+helper with the vCPU's env and the TB as arguments, at the end as at the
+entry, instead of a plugin callback that gets a cpu_index.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ include/plugins/qemu-plugin.h | 15 +++++++++++++++
+ plugins/api.c                 |  9 +++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/include/plugins/qemu-plugin.h b/include/plugins/qemu-plugin.h
+index d72711ce83666be74e752bb80314eea7c5ab9f24..e257b375860063ffac788cd72a69a198e7591fe4 100644
+--- a/include/plugins/qemu-plugin.h
++++ b/include/plugins/qemu-plugin.h
+@@ -562,6 +562,21 @@ void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,
+                                            void (*gen)(void *opaque),
+                                            void *opaque);
+ 
++/**
++ * qemu_plugin_register_vcpu_tb_end_gen() - emit ops at each block exit
++ * @tb: the opaque translation handle
++ * @gen: called at translation, once for each of the TB's outgoing edges
++ * @opaque: passed to @gen
++ *
++ * As qemu_plugin_register_vcpu_tb_exec_gen(), at the points where the TB's
++ * end callbacks go (qemu_plugin_register_vcpu_tb_end_gated_cb()), in order
++ * with them.
++ */
++QEMU_PLUGIN_API
++void qemu_plugin_register_vcpu_tb_end_gen(struct qemu_plugin_tb *tb,
++                                          void (*gen)(void *opaque),
++                                          void *opaque);
++
+ /**
+  * qemu_plugin_register_vcpu_tb_end_gated_cb() - register a gated normal
+  * block-exit callback
+diff --git a/plugins/api.c b/plugins/api.c
+index 9592d8fd0fd90cc69b54f9bc1c4e6f1c73541a08..61f8d5ff3681b61d7253fe87e62b6e92cbadc9bf 100644
+--- a/plugins/api.c
++++ b/plugins/api.c
+@@ -136,6 +136,15 @@ void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,
+     }
+ }
+ 
++void qemu_plugin_register_vcpu_tb_end_gen(struct qemu_plugin_tb *tb,
++                                          void (*gen)(void *opaque),
++                                          void *opaque)
++{
++    if (!tb_is_mem_only()) {
++        plugin_register_dyn_gen_cb(&tb->end_cbs, gen, opaque);
++    }
++}
++
+ void qemu_plugin_register_vcpu_tb_end_gated_cb(struct qemu_plugin_tb *tb,
+                                                qemu_plugin_vcpu_udata_cb_t cb,
+                                                enum qemu_plugin_cb_flags flags,

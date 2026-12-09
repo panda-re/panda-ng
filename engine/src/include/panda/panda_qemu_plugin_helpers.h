@@ -74,6 +74,9 @@ bool panda_bridge_io_rewinds(CPUState *cpu);
 void panda_block_start(CPUState *cpu, TranslationBlock *tb);
 void panda_block_end(CPUState *cpu, TranslationBlock *tb);
 void panda_block_leave_at_start(CPUState *cpu, TranslationBlock *tb); /* noreturn */
+/* The gated direct call to the above, emitted at translation: at the block's entry (@opaque NULL,
+ * qemu_plugin_register_vcpu_tb_exec_gen) or at each outgoing edge (non-NULL, _tb_end_gen). */
+void panda_block_gen(void *opaque);
 /* The bridge is about to instrument a new block on @cpu (panda_tb_pc's state). */
 void panda_block_translate_begin(CPUState *cpu);
 /* Edge coverage (panda/src/panda_cov.c). While on, the bridge registers a callback per translated

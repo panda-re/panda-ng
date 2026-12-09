@@ -118,3 +118,4 @@
 11.1.2/0118-plugins-load-cpu_index-at-run-time-when-vCPUs-share-.patch
 11.1.2/0119-hw-intc-mips_gic-re-evaluate-the-compare-pin-on-VP-m.patch
 11.1.2/0120-accel-tcg-x-tsc-vclock-keeps-the-TSC-s-value-and-rat.patch
+11.1.2/0121-plugins-let-the-embedding-emit-its-own-ops-at-TB-exi.patch

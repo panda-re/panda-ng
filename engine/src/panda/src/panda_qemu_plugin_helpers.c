@@ -12,6 +12,7 @@
 #include "accel/tcg/cpu-loop.h"
 #include "accel/tcg/cpu-ops.h"
 #include "tcg/tcg.h"
+#include "tcg/tcg-op.h"
 #include "panda/panda_qemu_plugin_helpers.h"
 #include "callbacks-int.h"
 #include "panda/hooks.h"
@@ -457,12 +458,14 @@ unsigned panda_block_gate_for(TranslationBlock *tb, bool end){
     return end ? PANDA_BLOCK_GATE_END : PANDA_BLOCK_GATE_ENTRY;
 }
 
-/* Called by TCG at the outgoing edge, after guest operations and PC updates. */
-void panda_block_end(CPUState *cpu, TranslationBlock *tb)
+/* At the outgoing edge, after guest operations and PC updates. @count: the TB may have an
+ * instruction count in its cflags (decided at translation for the direct calls below). */
+static inline __attribute__((always_inline))
+void block_end(CPUState *cpu, TranslationBlock *tb, const bool count)
 {
     unsigned index = cpu->cpu_index;
 
-    if (unlikely(tb_cflags(tb) & CF_COUNT_MASK) && index < PANDA_BLOCK_SLOTS) {
+    if (count && unlikely(tb_cflags(tb) & CF_COUNT_MASK) && index < PANDA_BLOCK_SLOTS) {
         int hide = panda_block_replay_split(cpu, tb);
         if (hide) {
             /* Not completed in the recording (see panda_block_replay_split). */
@@ -484,6 +487,11 @@ void panda_block_end(CPUState *cpu, TranslationBlock *tb)
     if (index < PANDA_BLOCK_SLOTS) {
         ending[index].tb = NULL;
     }
+}
+
+void panda_block_end(CPUState *cpu, TranslationBlock *tb)
+{
+    block_end(cpu, tb, true);
 }
 
 G_NORETURN void panda_block_leave_at_start(CPUState *cpu, TranslationBlock *tb);
@@ -537,19 +545,24 @@ static inline void panda_block_sync_pc(CPUState *cpu, TranslationBlock *tb){
     }
 }
 
-void panda_block_start(CPUState *cpu, TranslationBlock *tb)
+/* @sync: the TB may lack CF_PCREL; @count: it may have an instruction count in its cflags. Both
+ * are known at translation (panda_block_gen); panda_block_start assumes either. */
+static inline __attribute__((always_inline))
+void block_start(CPUState *cpu, TranslationBlock *tb, const bool sync, const bool count)
 {
     unsigned index = cpu->cpu_index;
 
-    panda_block_sync_pc(cpu, tb);
+    if (sync) {
+        panda_block_sync_pc(cpu, tb);
+    }
     if (unlikely(index < PANDA_BLOCK_SLOTS && ending[index].split)) {
         ending[index].split = false;
-        if (panda_block_is_replay_exception(tb)) {
+        if (count && panda_block_is_replay_exception(tb)) {
             /* The rest of a block that already started (see panda_block_replay_split). */
             return;
         }
     }
-    if (unlikely(tb_cflags(tb) & CF_COUNT_MASK)) {
+    if (count && unlikely(tb_cflags(tb) & CF_COUNT_MASK)) {
         cpu->mem_io_pc = 0;     /* for panda_block_replay_split at this TB's end */
     }
     if (unlikely(panda_cbs[PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT])) {
@@ -573,6 +586,77 @@ void panda_block_start(CPUState *cpu, TranslationBlock *tb)
     if (unlikely(panda_cbs[PANDA_CB_START_BLOCK_EXEC]) || unlikely(panda_please_break_exec)) {
         panda_callbacks_start_block_exec(cpu, tb);
     }
+}
+
+void panda_block_start(CPUState *cpu, TranslationBlock *tb)
+{
+    block_start(cpu, tb, true, true);
+}
+
+/*
+ * Direct calls. The block's instrumentation calls these as TCG helpers, with the vCPU's env and
+ * the TB as arguments: no plugin call-out (cpu_index, then a lookup of its CPUState), and what
+ * the TB's cflags decide (the PC sync, the replay split's checks) is decided once, at
+ * translation, by picking the helper. The gate test before the call is the one the plugin API's
+ * gated callbacks make (gen_udata_gated_cb), and so is the cb_flags store around it, so that a
+ * callback may use the plugin API's register access as before. Helper flags 0: TCG writes the
+ * globals back before the call and reloads them after it (QEMU_PLUGIN_CB_RW_REGS).
+ */
+#define BLOCK_CPU(env) ((CPUState *)((char *)(env) - sizeof(CPUState)))
+
+static void block_start_any(void *env, TranslationBlock *tb){
+    block_start(BLOCK_CPU(env), tb, true, true);
+}
+static void block_start_pcrel(void *env, TranslationBlock *tb){
+    block_start(BLOCK_CPU(env), tb, false, false);
+}
+static void block_start_nocount(void *env, TranslationBlock *tb){
+    block_start(BLOCK_CPU(env), tb, true, false);
+}
+static void block_end_any(void *env, TranslationBlock *tb){
+    block_end(BLOCK_CPU(env), tb, true);
+}
+static void block_end_nocount(void *env, TranslationBlock *tb){
+    block_end(BLOCK_CPU(env), tb, false);
+}
+
+#define BLOCK_HELPER(fn) { .func = fn, .name = #fn, .flags = 0, \
+    .typemask = dh_typemask(void, 0) | dh_typemask(ptr, 1) | dh_typemask(ptr, 2) }
+static TCGHelperInfo block_helpers[] = {
+    BLOCK_HELPER(block_start_any), BLOCK_HELPER(block_start_pcrel),
+    BLOCK_HELPER(block_start_nocount), BLOCK_HELPER(block_end_any),
+    BLOCK_HELPER(block_end_nocount),
+};
+
+/* At translation, from the bridge's tb_trans (qemu_plugin_register_vcpu_tb_exec_gen for the
+ * entry, _tb_end_gen for each outgoing edge; @opaque is nonzero for the end). */
+void panda_block_gen(void *opaque)
+{
+    bool end = opaque != NULL;
+    TranslationBlock *tb = tcg_ctx->plugin_db->tb;
+    uint32_t cflags = tb_cflags(tb);
+    unsigned gate = panda_block_gate_for(tb, end);
+    TCGHelperInfo *info;
+
+    if (cflags & CF_COUNT_MASK) {
+        info = &block_helpers[end ? 3 : 0];
+    } else if (end) {
+        info = &block_helpers[4];
+    } else {
+        info = &block_helpers[(cflags & CF_PCREL) ? 1 : 2];
+    }
+
+    TCGv_i32 gates = tcg_temp_new_i32();
+    TCGLabel *skip = gen_new_label();
+    tcg_gen_ld8u_i32(gates, tcg_env, offsetof(CPUState, plugin_tb_gates) - sizeof(CPUState));
+    tcg_gen_brcondi_i32(TCG_COND_TSTEQ, gates, gate, skip);
+    tcg_gen_st_i32(tcg_constant_i32(QEMU_PLUGIN_CB_RW_REGS), tcg_env,
+                   offsetof(CPUState, neg.plugin_cb_flags) - sizeof(CPUState));
+    tcg_gen_call2(info->func, info, NULL, tcgv_ptr_temp(tcg_env),
+                  tcgv_ptr_temp(tcg_constant_ptr(tb)));
+    tcg_gen_st_i32(tcg_constant_i32(QEMU_PLUGIN_CB_NO_REGS), tcg_env,
+                   offsetof(CPUState, neg.plugin_cb_flags) - sizeof(CPUState));
+    gen_set_label(skip);
 }
 
 

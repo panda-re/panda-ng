@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 120 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 121 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -126,3 +126,4 @@ QEMU 11.1.2 plus 120 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0118 | plugins: load cpu_index at run time when vCPUs share TBs | [qemu-fixes](../features.md#qemu-fixes) | new | GPL-2.0-or-later |
 | 0119 | hw/intc/mips_gic: re-evaluate the compare pin on VP mask and map writes | [qemu-fixes](../features.md#qemu-fixes) | new | GPL-2.0-or-later |
 | 0120 | accel/tcg: x-tsc-vclock keeps the TSC's value and rate across a snapshot load | [record-replay](../features.md#record-replay) | new | MIT |
+| 0121 | plugins: let the embedding emit its own ops at TB exits | [callbacks](../features.md#callbacks) | new | GPL-2.0-or-later |

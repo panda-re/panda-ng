@@ -1665,6 +1665,20 @@ current_gate = "Only under x-tsc-vclock (rr-ready / the record capability): the 
 required_action = "Explicit vanilla must reject x-tsc-vclock (as for 0026) so the TSC stays upstream's host-cycle ticks and the timer stream carries no timer/vclock-tsc subsection."
 vanilla_verified = false
 
+[[patch]]
+id = "0121"
+file = "engine/patches/11.1.2/0121-plugins-let-the-embedding-emit-its-own-ops-at-TB-exi.patch"
+sha256 = "428b70636796b005704eb530dd49efefd70bd5f174b0e5439e65fa520944bffa"
+class = "inert-in-vanilla"
+capability = "analysis-block-completion"
+paths = ["include/plugins/qemu-plugin.h", "plugins/api.c"]
+functions = ["qemu_plugin_register_vcpu_tb_end_gen"]
+hunk_contexts = ["void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,", "void qemu_plugin_register_vcpu_tb_exec_gen(struct qemu_plugin_tb *tb,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "A new registration API on top of 0114's generator callback type. Nothing is emitted unless code built into the engine registers an end generator for a TB (block entry/end callbacks while one is registered); without one, translation is upstream's."
+required_action = "None beyond keeping block callbacks unregistered in vanilla: no generator is registered then."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

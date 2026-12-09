@@ -4,6 +4,6 @@
     "url": "https://download.qemu.org/qemu-11.1.2.tar.xz",
     "hash": "sha256-cxtWgeS7GL4xMjFXm479ApbFsBX6NtxTOHS2ObqDgBY=",
     "sha256": "731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016",
-    "patchedTree": "e213f95649a89c9e7d01c84113ed8feea307750b"
+    "patchedTree": "e5a30a93a41209f6a90b74d315c197e4d655b66e"
   }
 }

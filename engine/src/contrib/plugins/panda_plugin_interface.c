@@ -19,16 +19,6 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 QEMU_PLUGIN_EXPORT int (*external_plugin_install)(qemu_plugin_id_t id, const qemu_info_t *info,int argc, char **argv);
 
 
-static void block_start_cb(unsigned int cpu_index, void *udata)
-{
-    panda_block_start(panda_cpu_by_index(cpu_index), (TranslationBlock *)udata);
-}
-
-static void block_end_cb(unsigned int cpu_index, void *udata)
-{
-    panda_block_end(panda_cpu_by_index(cpu_index), (TranslationBlock *)udata);
-}
-
 static void insn_exec(unsigned int cpu_index, void *udata)
 {
     CPUState *cpu = panda_cpu_by_index(cpu_index);
@@ -178,12 +168,10 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
                                              (void *) (uintptr_t) cov_cur);
     }
 
-    TranslationBlock *real_tb = panda_get_tb(tb);
     if (wants & PANDA_BRIDGE_BLOCK) {
-        qemu_plugin_register_vcpu_tb_exec_gated_cb(tb, block_start_cb, QEMU_PLUGIN_CB_RW_REGS,
-                                                   panda_block_gate_for(real_tb, false), real_tb);
+        qemu_plugin_register_vcpu_tb_exec_gen(tb, panda_block_gen, NULL);
     }
-    // After block_start_cb: a start_block_exec callback (e.g. proc_start_linux's program start,
+    // After the block's start: a start_block_exec callback (e.g. proc_start_linux's program start,
     // where a Python filter learns a new process's name) can change the filter for this block.
     uint32_t cov_size;
     if (panda_cov_blocks_block(&cov_size)) {
@@ -195,8 +183,7 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
         }
     }
     if (wants & PANDA_BRIDGE_END) {
-        qemu_plugin_register_vcpu_tb_end_gated_cb(tb, block_end_cb, QEMU_PLUGIN_CB_RW_REGS,
-                                                  panda_block_gate_for(real_tb, true), real_tb);
+        qemu_plugin_register_vcpu_tb_end_gen(tb, panda_block_gen, (void *) 1);
     }
 
     panda_callbacks_block_translate(cpu, tb);

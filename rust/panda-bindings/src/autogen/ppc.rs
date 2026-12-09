@@ -37596,6 +37596,13 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    pub fn qemu_plugin_register_vcpu_tb_end_gen(
+        tb: *mut qemu_plugin_tb,
+        gen_: ::std::option::Option<unsafe extern "C" fn(opaque: *mut ::std::os::raw::c_void)>,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
     pub fn qemu_plugin_register_vcpu_tb_end_gated_cb(
         tb: *mut qemu_plugin_tb,
         cb: qemu_plugin_vcpu_udata_cb_t,
@@ -47077,6 +47084,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn panda_block_leave_at_start(cpu: *mut CPUState, tb: *mut TranslationBlock);
+}
+unsafe extern "C" {
+    pub fn panda_block_gen(opaque: *mut ::std::os::raw::c_void);
 }
 unsafe extern "C" {
     pub fn panda_block_translate_begin(cpu: *mut CPUState);
