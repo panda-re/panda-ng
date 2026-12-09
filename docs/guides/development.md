@@ -18,7 +18,7 @@ Every run goes through the same steps, and each does its work only when its inpu
 
 | step | does | when |
 |---|---|---|
-| `engine` | `engine/scripts/import-series.sh` makes `.dev/qemu/` (the tarball, one commit per patch, the `engine/src` overlay), configured as the flake configures it; `ninja` builds `libpanda-<arch>-softmmu.so`, the plugin interfaces and the firmware | always (`ninja` is a no-op when nothing changed). A changed series is applied again to a fresh checkout of the base and the tree moved to the result, so only files whose content changed are rebuilt; `engine/src` files are copied when their content differs |
+| `engine` | makes `.dev/qemu/`, a git tree like `engine/scripts/import-series.sh`'s (the tarball, one commit per patch, the `engine/src` overlay) from the import cache (below), configured as the flake configures it; `ninja` builds `libpanda-<arch>-softmmu.so`, the plugin interfaces and the firmware of the chosen targets | always (`ninja` is a no-op when nothing changed). A changed series is taken from the import cache and the tree moved to it, so only files whose content changed are rebuilt; `engine/src` files are copied when their content differs |
 | `headers` | libpanda-ng (`tools/libpanda-ng`) generates `panda_{c,cpp,python}_<arch>.h` into `.dev/prefix/include/panda-ng` | when the content of a header in the engine's tree or build changed. Only headers whose output differs are rewritten, so the plugins rebuild only on a real change |
 | `h2b` | the taint shadow helpers (`engine/h2b`) | when their sources changed |
 | `plugins` | the plugins' meson build in `.dev/plugins`, against `.dev/prefix` | always (`ninja`) |
@@ -49,11 +49,33 @@ build, and `dev.sh` sets these for each build in the environment:
 | `compiler_check` | `content` | the compiler is nix's cc-wrapper, a script that names the real compiler; every file in the store has the same mtime |
 | `extra_files_to_hash` | `.dev/ccache-env` | the wrapper adds flags from `NIX_CFLAGS_COMPILE` and the like, which are not on the command line ccache hashes |
 
-`CCACHE_*` variables set by the caller pass through `dev.sh` and win over these. A fresh `.dev/`
-of sources another checkout has built compiles nothing: on 96 cores of a 2026 x86_64 server,
-for x86_64, 2 minutes 10 seconds, nearly all of it importing the series and configuring QEMU
-(the build itself is about 8 s), against 3 minutes cold. The packages (`nix build`) never use
-ccache.
+`CCACHE_*` variables set by the caller pass through `dev.sh` and win over these. The packages
+(`nix build`) never use ccache.
+
+## The import cache
+
+`.dev/qemu` is not imported from the tarball in every checkout. The import cache,
+`~/.cache/panda-dev/qemu` (`PANDA_DEV_CACHE=<dir>` puts it in `<dir>/qemu`), holds bare git
+repositories, each made once and never changed afterwards:
+
+- `base-<tag>-<hash>.git`: the tarball, one commit, tagged `base-<tag>` (about 65 MB for 11.1.2);
+- `series-<hash>.git`: one commit per patch of a series on that base, at `refs/heads/series`,
+  borrowing the base's objects (about 10 MB).
+
+A fresh `.dev/qemu` is a checkout of the series commit, with the `engine/src` overlay committed
+on top; it borrows the cache's objects (`.git/objects/info/alternates`) and so holds only the
+overlay's. An entry is made in a temporary directory under a lock file and renamed into place,
+so builds in other checkouts wait for it or use the whole of it. A tree whose entry is gone is
+imported again (from a new entry) on the next build.
+
+The tree leaves out the tarball's `roms/` (firmware sources, 720 MB; the build uses the prebuilt
+images in `pc-bios/`), and `ninja` decompresses only the chosen targets' EDK2 images (all of
+them come to about 300 MB). For x86_64 a `.dev/` is about 0.6 GB.
+
+A fresh `.dev/` of sources another checkout has built compiles nothing: on 96 cores of a 2026
+x86_64 server, for x86_64, about 80 s with the import cache warm and 100 s with it empty (the
+series applied once), most of it configuring QEMU (about 40 s) and the steps after the engine
+(30 s); the engine's build itself is about 8 s.
 
 ## Run
 
@@ -76,9 +98,9 @@ dev shell (QEMU's and the plugins' toolchains) with them set, for running
 and `tools/dev/dev.sh clean [engine|plugins]` removes it.
 
 On 8 cores of a 2026 x86_64 server, for x86_64: the first build takes about 4 minutes and
-1.8 GB; a run with nothing to do 3 s; a changed engine source file 4 s; a changed engine header
+0.6 GB; a run with nothing to do 3 s; a changed engine source file 4 s; a changed engine header
 about 40 s (every plugin includes the generated headers); a changed plugin source file 2 s; a
-changed patch about 20 s plus what it rebuilds.
+changed patch a few seconds plus what it rebuilds.
 
 ## How it relates to the nix build
 
