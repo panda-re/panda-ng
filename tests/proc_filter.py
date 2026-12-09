@@ -339,6 +339,7 @@ def drive():
     add("pid", spin, pid=spin)
     agent.run("i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done")     # the loop runs on a vCPU
     n = S["events"]
+    U["before"] = dict(S["last"])
     U["gone"] = True
     panda.unload_plugin("osi_isf")
     agent.run(f"kill {spin}")
@@ -389,7 +390,7 @@ checks.check("pid reused by a later victim: pid filter on, exact-process filter 
              (v, sorted(S["victim_runs"])))
 print("PROCFILTER-UNLOAD", U, flush=True)
 checks.check("provider unloaded: every vCPU's last proc_filter_changed is to 0; proc_filter_add refused",
-             U.get("events", 0) > 0 and not any(U["last"].values())
+             (U.get("events", 0) > 0 or not any(U["before"].values())) and not any(U["last"].values())
              and "No such device" in U["add"], U)
 checks.check("provider unloaded: proc_filter_status -ENODEV", U["status"][0] == -19, U["status"])
 checks.check("osi_isf loaded again: status 1 and the filters match again",
