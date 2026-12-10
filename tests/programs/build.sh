@@ -35,7 +35,7 @@ for name in $names; do
     sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
-    hookeng) archs="x86_64 aarch64 arm mips ppc64" src=${name}.c ;;
+    hookeng) archs="x86_64 i386 aarch64 arm riscv64 loongarch64 mipsel mips mips64el mips64 ppc ppc64" src=${name}.c ;;
     hooks) archs="x86_64 aarch64" src="${name}_<arch>.S" ;;
     zeroing) archs=aarch64 src="${name}_<arch>.S" ;;
     fastcov) archs="x86_64 aarch64 riscv64 arm mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64" src="${name}_<arch>.S" ;;

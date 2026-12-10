@@ -49,15 +49,15 @@ sys.path.insert(0, os.path.join(HERE, "programs"))
 from testlib import Checks, progress  # noqa: E402
 
 PANDA_TEST = dict(area="hooks", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "mips", "ppc64", "arm"], plugins=["hooks"],
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv64", "loongarch64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64"], plugins=["hooks"],
                   variants=dict(smp=[1, 4]), needs=["cc"], timeout=1800)
 
 R = 100
-CASES = {"x86_64": ["late", "storm", "churn", "inside", "asid", "kvm"],
-         "aarch64": ["late", "storm", "churn", "inside", "asid"],
-         "mips": ["late", "storm", "churn", "inside", "asid", "delay"],
-         "ppc64": ["late", "storm", "churn", "inside", "asid"],
-         "arm": ["late", "storm", "churn", "inside", "asid", "thumb"]}
+COMMON = ["late", "storm", "churn", "inside", "asid"]
+CASES = {"x86_64": COMMON + ["kvm"], "arm": COMMON + ["thumb"],
+         **{a: COMMON for a in ("i386", "aarch64", "riscv64", "loongarch64", "ppc", "ppc64")},
+         **{a: COMMON + ["delay"] for a in ("mipsel", "mips", "mips64el", "mips64")}}
 SMP_CASES = ["late", "storm"]
 # what the engine prints for a hook inside an instruction (accel/tcg/hooks.c)
 INSIDE_MSG = "is inside the instruction at"
@@ -112,8 +112,8 @@ C = Checks(arch)
 kw = {"accel": "kvm"} if case == "kvm" else {}
 panda = m.panda(**kw)
 agent = Agent(panda) if case != "kvm" else None
-WORD = 8 if arch in ("x86_64", "aarch64", "ppc64") else 4
-ENDIAN = "big" if arch in ("mips", "ppc64") else "little"
+WORD = 8 if arch in ("x86_64", "aarch64", "ppc64", "riscv64", "loongarch64", "mips64el", "mips64") else 4
+ENDIAN = "big" if arch in ("mips", "mips64", "ppc", "ppc64") else "little"
 ffi = cffi.FFI()
 ffi.cdef("""
 typedef struct { uint64_t sites, dead_sites, graveyard, reclaims; } TCGHooksStats;
