@@ -33,7 +33,8 @@ FIELDS = {"area", "tier", "arches", "fixture", "plugins", "variants", "xfail", "
 
 # Variant dimensions: how each value reaches the test (argv, environment, fixture name), the
 # value `--variants default` runs, and, with "arches", the only arches the dimension applies to.
-# A test's metadata may give a dimension as dict(values=[...], default=..., arches=[...]).
+# A test's metadata may give a dimension as dict(values=[...], default=..., arches=[...],
+# extra={arch: [...]}): extra, more values on those arches.
 VARIANTS = {
     # Not on MIPS or 32-bit PowerPC, whose machines boot one CPU (tests/README.md, "Test
     # machines"). QEMU's malta starts every CPU of a model without MT or CPS at the reset vector,
@@ -146,7 +147,7 @@ def _values(name, spec, arch, defaults):
     if defaults:
         d = spec.get("default", VARIANTS[name]["default"])
         return [d] if d in values else values[:1]
-    return values
+    return values + [v for v in spec.get("extra", {}).get(arch, []) if v not in values]
 
 
 def expand(meta, defaults=False):
