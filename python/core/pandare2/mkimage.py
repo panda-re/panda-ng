@@ -248,7 +248,9 @@ def build(name, out_dir, cache_dir, boot_timeout):
     qcow = path.join(out_dir, name + ".qcow2")
     shutil.copyfile(base, qcow)
 
-    build_args = recipe["extra_args"].split()
+    # TCG's translation buffer defaults to 1 GB and a cloud image's boot fills it: cap it for the
+    # build boot, so the build fits next to others on a CI node. The image's own arguments don't.
+    build_args = recipe["extra_args"].split() + ["-accel", "tcg,tb-size=256"]
     if recipe.get("seed"):
         # cloud-init's NoCloud data over HTTP from here (the guest reaches the host as 10.0.2.2).
         # Only the build boot gets it; the image's arguments don't (cloud-init is off after it).
