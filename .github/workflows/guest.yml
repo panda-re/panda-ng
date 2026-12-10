@@ -39,6 +39,9 @@ jobs:
        (github.event.action != 'labeled' || github.event.label.name == 'guest-suite'))
     strategy:
       fail-fast: false
+      # The panda-arc pods share nodes (memory and disk): five image builds at once, next to the
+      # busybox job, got two of them OOM-killed.
+      max-parallel: 3
       matrix:
         image:
           - debian-13-x86_64
@@ -80,6 +83,8 @@ jobs:
       # A stalled download otherwise holds the runner until the job's 6 h limit.
       - name: Build the image
         timeout-minutes: 45
+        env:
+          PYTHONUNBUFFERED: 1 # its progress reaches the log as it goes, so a kill shows the phase
         run: |
           ./result-python/bin/python3 -m pandare2.mkimage ${{ matrix.image }} -o images \
             --cache-dir "$XDG_CACHE_HOME/panda-images"
@@ -158,6 +163,9 @@ jobs:
         env:
           PANDA_PYTHON: ${{ github.workspace }}/result-python/bin/python3
           DL: ${{ env.XDG_CACHE_HOME }}/panda-busybox
+          # ci.yml's busybox-dist keeps it in pandare. Cross-building it here (eleven gccs at
+          # once) took the node's memory from the image builds next to it.
+          BUSYBOX_NO_BUILD: 1
           OUT: ${{ github.workspace }}/out
           TESTS: taint taint_mmio taint_errors syscall_truth hooks
         run: tests/busybox.sh
