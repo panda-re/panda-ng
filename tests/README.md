@@ -210,8 +210,8 @@ The variants are `smp` (`--smp N`, and the machine `testmachine-<arch>-smpN`), `
 only: `--intel`, `testmachine-<arch>-intel`), `form` (`SCOBSERVE_LEAN`: `call`, `lean`, `entry`)
 and `backend` (`PANDA_SYSCALLS_BACKEND`); `pandatest/meta.py` defines them, each with its default
 value (`smp` 1, `intel` False, `form` `call`, `backend` `trap`, the syscalls plugin's own default).
-A test can give a variant as `dict(values=[...], default=..., arches=[...])`: its own default, and
-the only arches it applies to.
+A test can give a variant as `dict(values=[...], default=..., arches=[...], extra={arch: [...]})`:
+its own default, the only arches it applies to, and more values on some arches.
 An item's id is its test, arch and variants: `testmachine[x86_64,intel=1,smp=4]`.
 
 `static/flake_checks.py` (the flake check `flake-checks`) checks that every flake check that runs

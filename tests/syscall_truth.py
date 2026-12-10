@@ -843,18 +843,30 @@ def check(name, ftrace, trap, lost, overrun):
                 # A signal taken as the call returns runs its handler first: the call's return is
                 # seen when the handler's rt_sigreturn returns to it, after the task's next entry
                 # (the handler's calls, then rt_sigreturn). Then the entry after that sigreturn.
-                jn, seen = j, 0
-                for m in range(j, len(evs)):
+                # A signal that became pending meanwhile (blocked while its handler ran) is
+                # delivered as that rt_sigreturn returns to user mode: the handler runs again
+                # first, and the call's return comes after the last run's rt_sigreturn. A run
+                # again of the handler starts at its first entry's PC.
+                jn, seen, first, m = j, 0, None, j
+                while m < len(evs):
                     if evs[m]["kind"] != "enter":
+                        m += 1
                         continue
                     tm = trap_of.get((evs[m]["cpu"], evs[m]["i"]))
+                    if first is None and tm is not None:
+                        first = tm.pc
                     if tm is not None and (tm.num & mask_of(tm.abi)) in SIGRETURN[tm.abi]:
                         jn = next((q for q in range(m + 1, len(evs)) if evs[q]["kind"] == "enter"),
                                   len(evs))
-                        break
+                        tj = trap_of.get((evs[jn]["cpu"], evs[jn]["i"])) if jn < len(evs) else None
+                        if tj is None or tj.pc != first:
+                            break
+                        seen, m = 0, jn         # the handler again
+                        continue
                     seen += 1
                     if seen == 4:               # a handler makes a few calls at most
                         break
+                    m += 1
                 tn = trap_of.get((evs[jn]["cpu"], evs[jn]["i"])) if jn < len(evs) else None
                 if not trace.sure_armed(t, tn):
                     continue                    # the return callback may have been off

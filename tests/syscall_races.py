@@ -17,7 +17,8 @@ on these workloads (tests/programs/scrace.c, run in this order):
 - toggled return wants (last): the return callback removed and added again every 20 ms
   (SC2_TOGGLE_MS) during a storm of calls, interrupted sleeps and 300 ms sleeps. Each return
   delivered is the kernel's, and a call made while the callback was there throughout gets its
-  return. Each toggle that arms or disarms the engine's returns flushes the translated code, so a
+  return: until the call is back in user mode, after the signal handlers that run first (a timer
+  signal that came while a handler ran runs it again). Each toggle that arms or disarms the engine's returns flushes the translated code, so a
   slow single-vCPU guest can spend all its time translating and stop answering.
 Workloads in syscall_truth.py's RACES_NOT_RUN are left out until the engine handles them.
 Expected to fail (PANDA_TEST's xfail): aarch64 with one vCPU, whose guest stalls in toggled return wants.
@@ -31,7 +32,11 @@ import sys
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
                           "mips64", "ppc", "ppc64"],
-                  plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=2400,
+                  plugins=["syscalls2"], timeout=2400,
+                  # aarch64 at 2 vCPUs too: there, timer signals that arrive while a handler runs
+                  # chain its runs before a call's return (toggled return wants)
+                  variants=dict(smp=dict(values=[1, 4], extra=dict(aarch64=[2])),
+                                intel=[False, True]),
                   # Toggled return wants on one aarch64 vCPU: each arm or disarm flushes the
                   # translated code, and the guest spends its time retranslating until the agent
                   # stops answering. A performance limit, not a wrong or missing return.
