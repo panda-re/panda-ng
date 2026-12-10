@@ -31,7 +31,7 @@ A hit's process is osi's current process (pid, name). Every program at that addr
 the unfiltered hooks (busybox may run code there too): only hka's and hkb's hits are compared.
 Hits are compared per process with the unfiltered hook's, not with R: an instruction that faults
 (a TLB refill on mips) runs again, and its hooks with it.
---smp 1 for the machines that boot one CPU (mips).
+--smp 1 for the machines that boot one CPU (MIPS, 32-bit PowerPC).
 """
 import argparse
 import base64
