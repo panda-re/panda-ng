@@ -24,6 +24,12 @@ __asm__(".text\n.globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
         "b0: add $5, %rax\nb1: add $6, %rax\n jmp e0\n .balign 4096, 0xcc\ne0: add $7, %rax\n ret\n"
         "hot:\nc0: add $1, %rax\nc1: add $2, %rax\n ret\n"
         "ins:\nins0: movabs $0x1122334455667788, %rax\n ret\n");
+#elif defined(__i386__)
+__asm__(".text\n.globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
+        "blk:\na0: add $1, %eax\na1: add $2, %eax\na2: add $3, %eax\n jmp b0\n .skip 32, 0xcc\n"
+        "b0: add $5, %eax\nb1: add $6, %eax\n jmp e0\n .balign 4096, 0xcc\ne0: add $7, %eax\n ret\n"
+        "hot:\nc0: add $1, %eax\nc1: add $2, %eax\n ret\n"
+        "ins:\nins0: mov $0x11223344, %eax\n ret\n");
 #elif defined(__aarch64__)
 __asm__(".text\n.globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
         "blk:\na0: add x9, x9, #1\na1: add x9, x9, #2\na2: add x9, x9, #3\n b b0\n .skip 32\n"
@@ -38,7 +44,21 @@ __asm__(".text\n.set push\n.set noreorder\n.globl blk, a0, a1, a2, ds0, b0, b1, 
         "b0: addiu $8, $8, 5\nb1: j e0\n addiu $8, $8, 6\n .balign 4096\ne0: jr $31\n addiu $8, $8, 7\n"
         "hot:\nc0: addiu $8, $8, 1\nc1: jr $31\n addiu $8, $8, 2\n"
         "ins:\nins0: lui $8, 0x1234\n jr $31\n nop\n.set pop\n");
-#elif defined(__powerpc64__)
+#elif defined(__riscv)
+/* no compressed instructions here: ins0 is 4 bytes, and so a0 a1 a2 are adjacent words */
+__asm__(".text\n.option push\n.option norvc\n"
+        ".globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
+        "blk:\na0: addi t0, t0, 1\na1: addi t0, t0, 2\na2: addi t0, t0, 3\n j b0\n .skip 32\n"
+        "b0: addi t0, t0, 5\nb1: addi t0, t0, 6\n j e0\n .balign 4096\ne0: addi t0, t0, 7\n ret\n"
+        "hot:\nc0: addi t0, t0, 1\nc1: addi t0, t0, 2\n ret\n"
+        "ins:\nins0: lui t0, 0x12345\n ret\n.option pop\n");
+#elif defined(__loongarch__)
+__asm__(".text\n.globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
+        "blk:\na0: addi.d $t0, $t0, 1\na1: addi.d $t0, $t0, 2\na2: addi.d $t0, $t0, 3\n b b0\n .skip 32\n"
+        "b0: addi.d $t0, $t0, 5\nb1: addi.d $t0, $t0, 6\n b e0\n .balign 4096\ne0: addi.d $t0, $t0, 7\n jr $ra\n"
+        "hot:\nc0: addi.d $t0, $t0, 1\nc1: addi.d $t0, $t0, 2\n jr $ra\n"
+        "ins:\nins0: lu12i.w $t0, 0x12345\n jr $ra\n");
+#elif defined(__powerpc__)
 __asm__(".text\n.globl blk, a0, a1, a2, b0, b1, e0, hot, c0, c1, ins, ins0\n"
         "blk:\na0: addi 9, 9, 1\na1: addi 9, 9, 2\na2: addi 9, 9, 3\n b b0\n .skip 32\n"
         "b0: addi 9, 9, 5\nb1: addi 9, 9, 6\n b e0\n .balign 4096\ne0: addi 9, 9, 7\n blr\n"
