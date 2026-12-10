@@ -265,8 +265,8 @@ static void fa(CPUState *cpu, TranslationBlock *tb, struct hook *h)
     note(h->context ? (const char *)h->context : "a", h->addr);
 }
 static void fb(CPUState *cpu, TranslationBlock *tb, struct hook *h) { note("b", h->addr); }
-/* Two more like fa: a duplicate is the same function at the same address, asid and type, whatever
- * its mode (as the old plugin's std::set compared them). */
+/* Two more like fa, for hooks of another mode. A duplicate is the same function, asid, mode,
+ * process mask and context at the same address. */
 static void fk(CPUState *cpu, TranslationBlock *tb, struct hook *h) { fa(cpu, tb, h); }
 static void fu(CPUState *cpu, TranslationBlock *tb, struct hook *h) { fa(cpu, tb, h); }
 static void fonce(CPUState *cpu, TranslationBlock *tb, struct hook *h)
@@ -445,7 +445,7 @@ int main(void)
     struct hook s2 = mk(0x500000, fa, 0x1000, MODE_ANY, "asid1000");
     struct hook s3 = mk(0x500000, fk, 0, MODE_KERNEL_ONLY, "kernel");
     struct hook s4 = mk(0x500000, fu, 0, MODE_USER_ONLY, "user");
-    struct hook s6 = mk(0x500000, fa, 0, MODE_KERNEL_ONLY, "dup");     /* s1's duplicate */
+    struct hook s6 = mk(0x500000, fa, 0, MODE_ANY, "any");             /* s1's duplicate */
     struct hook s5 = mk(0x500000, fa, 0x2000, MODE_USER_ONLY, "asid2000user");
     add_hook(&s1); add_hook(&s2); add_hook(&s3); add_hook(&s4); add_hook(&s5); add_hook(&s6);
     CHECK(panda_sub_enable(sub, false), "quiet");
