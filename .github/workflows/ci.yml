@@ -14,7 +14,7 @@ name: CI
 #   build-arm64  nix build .#python on an aarch64 host (ubuntu-24.04-arm), as release.yaml does
 #             after the merge: the engine's layout depends on the host (pthread sizes, which
 #             accelerators it builds), and release.yaml runs only on main.
-#   busybox-dist  tests/busybox.sh's busybox, built on panda-arc into the cache (below).
+#   busybox-dist  tests/busybox.sh's busybox, fetched and pinned in the cache, built on a miss (below).
 #   rust      the checked-in bindings compile for every target feature.
 #   reuse     every file has its copyright and license (REUSE 3.3: LICENSES/, REUSE.toml, SPDX tags).
 #
@@ -146,13 +146,17 @@ jobs:
         run: df -h /
 
   # tests/busybox.sh's busybox (rehosting/busybox #dist, 11 arches cross-built) is in no public
-  # cache, and cross-building it on a hosted runner takes hours. This builds it on panda-arc and,
-  # like the other jobs, pushes it to pandare, so the build job's busybox step pulls it in seconds;
-  # once cached, the job only pulls it. A new BUSYBOX_REV in tests/busybox.sh fills the cache here.
+  # cache, and cross-building it takes hours, ~22 gcc builds and tens of GB of disk. The panda-arc
+  # pods share their node's disk, so several runs building it at once fill it. This job fetches it
+  # from pandare, so the build job's busybox step and the nightly busybox job pull it in seconds,
+  # and pins it there: an unpinned path is garbage-collected once newer pushes fill the cache.
+  # On a miss, only a push to main, a manual run, or a PR that changes BUSYBOX_REV builds it (one
+  # derivation at a time; pushes each path as it's built, so a re-run resumes). Other PRs pass
+  # with a warning: their change can't affect it.
   busybox-dist:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: panda-arc
-    timeout-minutes: 300
+    timeout-minutes: 600
     env:
       USER: runner
       LOGNAME: runner
@@ -162,6 +166,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare runner directories
         run: mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
+      - name: Does this run build it on a cache miss?
+        id: mode
+        run: |
+          rev=$(sed -n 's/^BUSYBOX_REV=//p' tests/busybox.sh)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != pull_request ]; then echo build=1 >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch -q --depth=1 origin ${{ github.event.pull_request.base.sha }}
+          base=$(git show ${{ github.event.pull_request.base.sha }}:tests/busybox.sh | sed -n 's/^BUSYBOX_REV=//p')
+          if [ "$rev" != "$base" ]; then echo build=1 >> "$GITHUB_OUTPUT"; fi
       - name: Set up Nix
         uses: rehosting/ci/actions/nix-setup@v1
         with:
@@ -171,12 +184,42 @@ jobs:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
           skip-push: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           enable-kvm: false
-      - name: Build the busybox guests' busybox
+      - name: Fetch (or build) the busybox guests' busybox
+        id: dist
+        env:
+          REV: ${{ steps.mode.outputs.rev }}
+          BUILD: ${{ steps.mode.outputs.build }}
         run: |
-          rev=$(sed -n 's/^BUSYBOX_REV=//p' tests/busybox.sh)
-          # Eleven cross gccs at once get the pod OOM-killed; cachix pushes each path as it's built,
-          # so a re-run resumes.
-          nix build -L --no-link --print-out-paths --max-jobs 2 --cores 4 "github:rehosting/busybox/$rev#dist"
+          flake="github:rehosting/busybox/$REV#dist"
+          out=$(nix eval --raw "$flake.outPath")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          if nix path-info --store https://pandare.cachix.org "$out" > /dev/null 2>&1; then
+            echo "$flake: $out is in pandare"
+          elif [ -z "$BUILD" ]; then
+            echo "::warning::$flake is not in pandare. This PR doesn't change BUSYBOX_REV, so it" \
+              "doesn't build it; the next push to main (or a manual run of CI on main) does."
+          else
+            df -h / "$TMPDIR"
+            nix build -L --no-link --max-jobs 1 --cores 6 "$flake"
+            df -h / "$TMPDIR"
+            echo built=1 >> "$GITHUB_OUTPUT"
+          fi
+      - name: Pin it in pandare
+        # Fork PRs have no token.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          REV: ${{ steps.mode.outputs.rev }}
+          OUT: ${{ steps.dist.outputs.out }}
+          BUILT: ${{ steps.dist.outputs.built }}
+        run: |
+          # A build's last paths may still be on their way through the push daemon.
+          if [ -n "$BUILT" ]; then cachix push pandare "$OUT"; fi
+          if ! nix path-info --store https://pandare.cachix.org "$OUT" > /dev/null 2>&1; then
+            echo "not in pandare: nothing to pin"; exit 0
+          fi
+          cachix pin pandare "busybox-dist-$REV" "$OUT" ||
+            echo "::warning::cachix pin failed: pandare may garbage-collect $OUT"
 
   rust:
     if: ${{ !github.event.pull_request.draft }}
