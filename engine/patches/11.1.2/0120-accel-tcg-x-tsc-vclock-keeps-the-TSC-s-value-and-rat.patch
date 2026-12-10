@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 1 Dec 2026 08:18:26 -0500
+Subject: [PATCH] accel/tcg: x-tsc-vclock keeps the TSC's value and rate across
+ a snapshot load
+
+x-tsc-vclock (rr-ready, the record capability) made the x86 TSC the
+virtual clock in ns, 1 GHz, while a snapshot taken without it counts host
+cycles since its VM started. Loading such a snapshot moved the guest TSC
+back and slowed it down: debian-13-x86_64's root snapshot has TSC 5.50e11
+(2226 MHz, calibrated on the host counter) at virtual time 2.47e11 ns.
+Linux treats a clocksource going backwards as no time passing, so the
+guest clock stood still for ~300 s of host time (`sleep 1` took 296 s),
+then ran 2.2x slow. A guest that went idle across the jump could sleep
+far past a caller's timeouts and never read its serial input.
+
+Run the vclock ticks (and, on the same machine, the icount ticks after
+x-rr-begin-record) at the host cycle counter's rate, measured once at
+startup, and migrate that rate in a timer/vclock-tsc subsection so that a
+replay loading its recording's start snapshot uses the recorder's rate.
+A snapshot without the subsection ran at 1 tick/ns if it has icount state
+(no x-tsc-vclock, or a recording made before this patch) and at about the
+host's rate otherwise. On a load under x-tsc-vclock, keep the TSC's value
+from env->tsc (written by the saver since 0025); a load from the same
+domain leaves tsc_offset as it was. Without x-tsc-vclock nothing changes.
+
+SPDX-License-Identifier: MIT
+Origin: new
+---
+ accel/tcg/tcg-accel-ops.c            |  8 ++-
+ include/system/cpu-timers-internal.h |  2 +
+ include/system/cpu-timers.h          | 10 ++++
+ system/cpu-timers.c                  | 89 ++++++++++++++++++++++++++++
+ target/i386/machine.c                |  8 +++
+ 5 files changed, 115 insertions(+), 2 deletions(-)
+
+diff --git a/accel/tcg/tcg-accel-ops.c b/accel/tcg/tcg-accel-ops.c
+index 8b1e898853a4821367d95c4dd493743cd3282d0b..af7e73b5bb71777b082f4b7a55d8548baf14ca8c 100644
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -213,11 +213,12 @@ static void rr_ops_set_icount(AccelOpsClass *ops, bool on)
+     if (on) {
+         ops->handle_interrupt = icount_handle_interrupt;
+         ops->get_virtual_clock = icount_get;
+-        ops->get_elapsed_ticks = icount_get;
++        ops->get_elapsed_ticks = tcg_tsc_vclock ? cpu_timers_icount_ticks
++                                                : icount_get;
+     } else {
+         ops->handle_interrupt = tcg_handle_interrupt;
+         ops->get_virtual_clock = NULL;
+-        ops->get_elapsed_ticks = tcg_tsc_vclock ? cpu_get_clock : NULL;
++        ops->get_elapsed_ticks = tcg_tsc_vclock ? cpu_timers_vclock_ticks : NULL;
+     }
+ }
+ 
+@@ -239,6 +240,9 @@ static void tcg_accel_ops_init(AccelClass *ac)
+         ops->create_vcpu_thread = rr_start_vcpu_thread;
+         ops->kick_vcpu_thread = rr_kick_vcpu_thread;
+ 
++        if (tcg_tsc_vclock) {
++            cpu_timers_vclock_tsc_init();
++        }
+         rr_ops_set_icount(ops, icount_enabled());
+     }
+ 
+diff --git a/include/system/cpu-timers-internal.h b/include/system/cpu-timers-internal.h
+index 8c262ce139c754764f4a9b8116569d3957ef34c9..0fef9fbde254caeee85260efd00878bd4e87278d 100644
+--- a/include/system/cpu-timers-internal.h
++++ b/include/system/cpu-timers-internal.h
+@@ -30,6 +30,8 @@
+ typedef struct TimersState {
+     /* Protected by BQL.  */
+     int64_t cpu_ticks_prev;
++    /* x-tsc-vclock: elapsed ticks per ms of virtual time (0: not on) */
++    int64_t vclock_tsc_khz;
+     int64_t cpu_ticks_offset;
+ 
+     /*
+diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
+index c00abafa99bfc5b9e3aaea1cfba7fd15124089cc..c65f61cfd3b1a3f646ded94f3992bf94d326f5b9 100644
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -37,6 +37,16 @@ int64_t cpu_get_ticks(void);
+ int64_t cpu_get_clock(void);
+ /* rrux: true after loading a snapshot taken without icount into an icount process */
+ bool cpu_timers_clock_domain_changed(void);
++/*
++ * x-tsc-vclock: elapsed ticks (the x86 TSC) follow the virtual clock at
++ * vclock_tsc_khz, the host cycle counter's rate measured at startup or the
++ * rate a loaded snapshot ran at, so a guest that calibrated its TSC on
++ * either keeps its time rate.  0 when x-tsc-vclock is off.
++ */
++void cpu_timers_vclock_tsc_init(void);
++int64_t cpu_timers_vclock_tsc_khz(void);
++int64_t cpu_timers_vclock_ticks(void);
++int64_t cpu_timers_icount_ticks(void);
+ 
+ void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
+ 
+diff --git a/system/cpu-timers.c b/system/cpu-timers.c
+index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf146014c7 100644
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -37,6 +37,8 @@
+ #include "system/cpu-timers.h"
+ #include "system/cpu-timers-internal.h"
+ #include "exec/icount.h"
++#include "qemu/host-utils.h"
++#include "qemu/timer.h"
+ 
+ /* clock and ticks */
+ 
+@@ -148,6 +150,9 @@ static bool icount_state_needed(void *opaque)
+  */
+ static bool icount_state_loaded;
+ static bool clock_domain_changed;
++/* x-tsc-vclock: the host counter's rate measured at startup (0: off) */
++static int64_t vclock_tsc_khz_host;
++static bool vclock_tsc_loaded;
+ 
+ bool cpu_timers_clock_domain_changed(void)
+ {
+@@ -158,6 +163,7 @@ static int timers_pre_load(void *opaque)
+ {
+     icount_state_loaded = false;
+     clock_domain_changed = false;
++    vclock_tsc_loaded = false;
+     return 0;
+ }
+ 
+@@ -285,9 +291,91 @@ static int timers_post_load(void *opaque, int version_id)
+      * the snapshot, and the guest catches all of it up on each restore.
+      */
+     s->cpu_ticks_prev = s->cpu_ticks_enabled ? 0 : s->cpu_ticks_offset;
++
++    /*
++     * x-tsc-vclock: the rate the saver's ticks ran at.  timer/vclock-tsc
++     * names it.  Without it, a snapshot with icount state counted icount ns
++     * (1 tick/ns: no x-tsc-vclock, or a build before timer/vclock-tsc), and
++     * one without counted host cycles, about this host's measured rate.
++     * Without x-tsc-vclock here the ticks do not use the rate: keep it 0.
++     */
++    if (!vclock_tsc_khz_host) {
++        s->vclock_tsc_khz = 0;
++    } else if (!vclock_tsc_loaded) {
++        s->vclock_tsc_khz = icount_state_loaded ? 1000000 : vclock_tsc_khz_host;
++    }
++    return 0;
++}
++
++void cpu_timers_vclock_tsc_init(void)
++{
++    int64_t t0, t1, c0, c1;
++
++    if (vclock_tsc_khz_host) {
++        return;
++    }
++    /* the rate a guest calibrates its TSC to without x-tsc-vclock */
++    t0 = get_clock();
++    c0 = cpu_get_host_ticks();
++    do {
++        t1 = get_clock();
++    } while (t1 - t0 < 20 * SCALE_MS);
++    c1 = cpu_get_host_ticks();
++    vclock_tsc_khz_host = muldiv64(c1 - c0, SCALE_MS, t1 - t0);
++    if (vclock_tsc_khz_host <= 0) {
++        vclock_tsc_khz_host = 1000000;   /* 1 GHz, 1 tick/ns */
++    }
++    timers_state.vclock_tsc_khz = vclock_tsc_khz_host;
++}
++
++int64_t cpu_timers_vclock_tsc_khz(void)
++{
++    return timers_state.vclock_tsc_khz;
++}
++
++int64_t cpu_timers_vclock_ticks(void)
++{
++    return muldiv64(cpu_get_clock(), timers_state.vclock_tsc_khz, SCALE_MS);
++}
++
++int64_t cpu_timers_icount_ticks(void)
++{
++    return muldiv64(icount_get(), timers_state.vclock_tsc_khz, SCALE_MS);
++}
++
++static bool vclock_tsc_needed(void *opaque)
++{
++    return ((TimersState *)opaque)->vclock_tsc_khz != 0;
++}
++
++static int vclock_tsc_post_load(void *opaque, int version_id)
++{
++    TimersState *s = opaque;
++
++    if (s->vclock_tsc_khz <= 0) {
++        return -EINVAL;
++    }
++    vclock_tsc_loaded = true;
+     return 0;
+ }
+ 
++/*
++ * The TSC rate a snapshot (a recording's start snapshot among them) ran at
++ * under x-tsc-vclock, so that a replay's rdtsc matches its recording's.
++ * Absent: see timers_post_load.
++ */
++static const VMStateDescription vclock_tsc_vmstate = {
++    .name = "timer/vclock-tsc",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = vclock_tsc_needed,
++    .post_load = vclock_tsc_post_load,
++    .fields = (const VMStateField[]) {
++        VMSTATE_INT64(vclock_tsc_khz, TimersState),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ static bool warp_timer_state_needed(void *opaque)
+ {
+     TimersState *s = opaque;
+@@ -384,6 +472,7 @@ static const VMStateDescription vmstate_timers = {
+     },
+     .subsections = (const VMStateDescription * const []) {
+         &icount_vmstate_timers,
++        &vclock_tsc_vmstate,
+         NULL
+     }
+ };
+diff --git a/target/i386/machine.c b/target/i386/machine.c
+index 33231a7a7c3d6c46c7d3e98c259f5d838f53ee6f..57b8453917d7f63f0ef7a885a39a9b0eb76ec176 100644
+--- a/target/i386/machine.c
++++ b/target/i386/machine.c
+@@ -330,6 +330,14 @@ static int cpu_post_load(void *opaque, int version_id)
+      */
+     if (tcg_enabled() && cpu_timers_clock_domain_changed()) {
+         env->tsc_offset = env->tsc - cpu_get_tsc(env);
++    } else if (tcg_enabled() && cpu_timers_vclock_tsc_khz() && env->tsc) {
++        /*
++         * x-tsc-vclock: the ticks are the virtual clock's, not the saver's
++         * counter (a snapshot taken without x-tsc-vclock counts host cycles
++         * since its VM started).  Keep the TSC's value; a load from a
++         * snapshot of the same domain leaves tsc_offset as it was.
++         */
++        env->tsc_offset = env->tsc - cpu_get_tsc(env);
+     }
+ 
+     if (env->tsc_khz && env->user_tsc_khz &&
