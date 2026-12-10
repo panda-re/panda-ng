@@ -222,7 +222,7 @@ the engine already keeps, so they cost nothing on any dispatch path.
 h = panda.cb_before_block_exec(fn, procname="md5sum")
 print(h.status)
 # callback before_block_exec 'fn': pending [no_provider, engine]: no process provider is registered ...
-for st in panda.proc_status():     # the provider, every filter, every filtered callback
+for st in panda.proc_status():     # the provider, every filter, every filtered callback and hook
     print(st)                       # st.state, st.code, st.source, st.reason; bool(st): active
 # process provider: unavailable [isf_mismatch, osi_isf]: osi_isf cannot follow tasks: the ISF is not this kernel's: ...
 ```
@@ -241,8 +241,9 @@ for st in panda.proc_status():     # the provider, every filter, every filtered 
 
 A callback or hook is active when any of its filters is. An active record may still carry a
 note: on a kernel without a rename hook, that names are read again at every task switch.
-`ProcFilter.status` gives one filter's record, and `panda.proc_mask_status(mask)` the record of
-anything that runs under a mask of filter ids (a hook's `proc_mask`). In C:
+`ProcFilter.status` gives one filter's record, `Hook.status` a hook's (its `proc_mask`'s record, or
+disabled), and `panda.proc_mask_status(mask)` the record of anything that runs under a mask of
+filter ids (a hook's `proc_mask`). In C:
 `panda_proc_watch_status`, `panda_proc_filter_status_of`, `panda_proc_mask_status`,
 `panda_callback_status` and `panda_callback_type_status` fill a `PandaWatchStatus`
 (panda_api.h), and `panda_why_name` names a code.

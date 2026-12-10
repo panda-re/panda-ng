@@ -1,19 +1,19 @@
 """The status records of process-aware callbacks and filters (Callback.status, ProcFilter.status,
-Panda.proc_status), on a guest.
+Hook.status, Panda.proc_status), on a guest.
 
 Run: panda-python tests/proc_status.py <dir>/busybox-<arch>.json [--smp N] [--broken mismatch]
 
 On a busybox test machine with osi_isf (the kernel's ISF next to it):
-- before any provider loads, a procname= callback and its filter are pending with no_provider,
-  and so is the provider record;
+- before any provider loads, a procname= callback, its filter and a hook under a filter are
+  pending with no_provider, and so is the provider record;
 - a type the engine can't filter is refused with type_unfilterable, and an unfiltered callback
   is active;
 - once osi and osi_isf load (before the kernel runs), they are pending with provider_pairing,
   from osi_isf;
-- once the guest runs, they are active, and the callback has run in its process;
-- a disabled callback is disabled, and active again once enabled;
+- once the guest runs, they are active (the hook too), and the callback has run in its process;
+- a disabled callback or hook is disabled, and active again once enabled;
 - a mask whose filter was removed is unavailable with filter_removed;
-- Panda.proc_status lists the provider, each filter and each filtered callback.
+- Panda.proc_status lists the provider, each filter and each filtered callback and hook.
 --broken mismatch: osi_isf gets an ISF from another build of the kernel (its banner differs):
 once the guest runs, the callback and its filter are unavailable with isf_mismatch, from
 osi_isf, and the reason says the ISF is not this kernel's.
@@ -74,7 +74,9 @@ def unfiltered(cpu, old, new):
 
 
 pf = panda.proc_filter_add(name="sh")
+hk = panda.hook(0x1000, kernel=False, proc_filter=pf)(lambda cpu, tb, h: None)   # never reached
 S["noprov"] = (rec(cb.status), rec(pf.status), rec(panda.proc_status()[0]))
+S["hook_noprov"] = rec(hk.status)
 S["noprov_reason"] = cb.status.reason
 try:
     panda.cb_asid_changed(lambda cpu, o, n: False, name="bad", proc_filter=pf)
@@ -96,11 +98,16 @@ def drive():
             agent.run("/bin/true; sh -c true")
         S["run"] = (rec(cb.status), rec(pf.status), rec(panda.proc_status()[0]))
         S["run_reason"] = cb.status.reason
+        S["hook_run"] = rec(hk.status)
         S["list"] = [str(s) for s in panda.proc_status()]
         cb.disable()
         S["disabled"] = rec(cb.status)
         cb.enable()
         S["enabled"] = rec(cb.status)
+        hk.disable()
+        S["hook_disabled"] = rec(hk.status)
+        hk.enable()
+        S["hook_enabled"] = rec(hk.status)
         if opt.broken:          # no filter can be added now: 63 was never registered
             mask = 1 << 63
         else:
@@ -120,6 +127,8 @@ for line in S.get("list", []):
 pend = ("pending", "no_provider", "engine")
 checks.check("no provider: callback, filter and provider pending (no_provider)",
              S["noprov"] == (pend, pend, pend) and "osi_isf" in S["noprov_reason"], S["noprov"])
+checks.check("no provider: a hook under a filter is pending (no_provider)",
+             S["hook_noprov"] == pend, S["hook_noprov"])
 checks.check("a type that can't carry a filter: ValueError with type_unfilterable",
              "type_unfilterable" in S["unfilterable"], S["unfilterable"])
 checks.check("an unfiltered callback is active", S["unfiltered"] == ("active", "none", "engine"), S["unfiltered"])
@@ -139,10 +148,15 @@ else:
     checks.check("the procname= callback ran", S["hits"] > 0, S["hits"])
 checks.check("disabled, then enabled", (S.get("disabled"), S.get("enabled")) ==
              (("disabled", "disabled", "engine"), S.get("run", (None,))[0]), (S.get("disabled"), S.get("enabled")))
+checks.check("hook: as its filter while running; disabled, then enabled",
+             (S.get("hook_run"), S.get("hook_disabled"), S.get("hook_enabled")) ==
+             (S.get("run", (None, None))[1], ("disabled", "disabled", "pandare2"), S.get("run", (None, None))[1]),
+             (S.get("hook_run"), S.get("hook_disabled"), S.get("hook_enabled")))
 checks.check("a mask whose filter was removed: unavailable (filter_removed)",
              S.get("removed") == ("unavailable", "filter_removed", "engine"), S.get("removed"))
 lst = S.get("list", [])
-checks.check("proc_status lists the provider, both filters and the filtered callback",
-             len(lst) == 4 and lst[0].startswith("process provider:")
-             and sum(s.startswith("filter ") for s in lst) == 2 and "callback before_block_exec" in lst[3], lst)
+checks.check("proc_status lists the provider, both filters, the filtered callback and the hook",
+             len(lst) == 5 and lst[0].startswith("process provider:")
+             and sum(s.startswith("filter ") for s in lst) == 2 and "callback before_block_exec" in lst[3]
+             and lst[4].startswith("hook 0x1000:"), lst)
 sys.exit(checks.report())
