@@ -306,6 +306,8 @@ class Hook:
       costs nothing; enable() adds it again. A hook that sets `hook.enabled = False` on the
       `struct hook` its function receives is disabled the same way.
     - `enabled`, `deleted`, `addr`.
+    - `status`: whether it runs, and if not, why: a `ProcStatus` (C: panda_proc_mask_status on its
+      proc_mask), or disabled.
 
     Once the hook is deleted (delete(), unload_plugin("hooks"), or run() has returned), enable(),
     disable() and setting proc_filter raise RuntimeError and delete() does nothing. A deleted
@@ -349,6 +351,19 @@ class Hook:
     @property
     def deleted(self):
         return self._deleted
+
+    @property
+    def status(self):
+        '''
+        Whether the hook runs, and if not, why: a `ProcStatus`. Enabled, it is its process mask's
+        record (C: panda_proc_mask_status): active if any of its filters is; without, active.
+        '''
+        what = f"hook {self._h.addr:#x}"
+        if self._deleted:
+            return ProcStatus(what, "unavailable", "other", "pandare2", "the hook was deleted")
+        if not self.enabled:
+            return ProcStatus(what, "disabled", "disabled", "pandare2", "the hook is disabled")
+        return self._panda.proc_mask_status(sum(1 << i for i in self._ids), what)
 
     def _add(self):
         ''' Add the hook to the plugin, with its current process mask. '''
@@ -1549,7 +1564,8 @@ class Panda(TaintMixin):
         '''
         Every process-aware thing's `ProcStatus`, as a list: the process provider's task-switch
         watch (what process filters and per-process coverage follow), each registered process
-        filter, and each callback with a process filter. Computed now, from the engine's state.
+        filter, and each callback and hook with a process filter. Computed now, from the engine's
+        state.
         '''
         out = [self._proc_status_call("process provider", "panda_proc_watch_status")]
         for fid in range(64):
@@ -1560,6 +1576,7 @@ class Panda(TaintMixin):
             h = rec.get('cb_handle')
             if h is not None and h._ids:
                 out.append(h.status)
+        out += [h.status for h in list(self.hook_list) if h._ids]
         return out
 
     def proc_filter_remove(self, fid):
