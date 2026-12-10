@@ -194,21 +194,27 @@ def drive():
     if not opt.keep_pid:
         panda.delete_callback("by_pid")
         S["pf_pid_gone"] = ("pid", S["agent"]) not in panda._pf
-    loop = "(while :; do /tmp/pfcbother; /bin/true; done) & "
+    # the loop stops at a file and is waited for: kill $! would end its shell but leave the
+    # pfcbother it runs, still exiting when by_union is enabled below
+    loop = "rm -f /tmp/pfcbstop; (while [ ! -e /tmp/pfcbstop ]; do /tmp/pfcbother; /bin/true; done) & "
     for i in range(opt.runs):
         if i == 0:      # by_name2 disabled by the user for the first run
             panda.disable_callback("by_name2")
             S["off"] = [S["both"], panda.is_callback_enabled("by_name2")]
         print("run", i, S["name"]["user"], S["pid"]["user"], flush=True)
-        agent.run(loop + "/tmp/pfcbname; sh -c 'exec /tmp/pfcbname'; /tmp/pfcbname; kill $!")
+        agent.run(loop + "/tmp/pfcbname; sh -c 'exec /tmp/pfcbname'; /tmp/pfcbname; touch /tmp/pfcbstop; wait $!")
         if i == 0:
             S["off"].append(S["both"])
             panda.enable_callback("by_name2")
             S["user_at_on"] = S["name"]["user"]
     # by_union runs for one run of each name, one after the other: with the shell loop of
-    # pfcbother on the other vCPU, both vCPUs would be in its processes at once.
+    # pfcbother on the other vCPU, both vCPUs would be in its processes at once. The sleep keeps
+    # the two apart too: sh execs its last command itself, so without it the shell becomes
+    # pfcbother while pfcbname is still exiting on the other vCPU. With both vCPUs calling
+    # by_union for every kernel block they contend for the GIL, and on x86_64 they can get slower
+    # than the guest's timer tick and never leave the timer interrupt.
     by_union.enable()
-    agent.run("/tmp/pfcbname; /tmp/pfcbother")
+    agent.run("/tmp/pfcbname; sleep 1; /tmp/pfcbother")
     by_union.disable()
     if opt.keep_pid:
         panda.delete_callback("by_pid")
