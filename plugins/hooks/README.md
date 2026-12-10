@@ -36,7 +36,9 @@ APIs and Callbacks
 int add_hook(struct hook*)
 ```
 
-Adds a hook. The plugin copies the struct, so the caller's copy can go away. Returns 0, or a
+Adds a hook. The plugin copies the struct, so the caller's copy can go away, and changes to it
+after `add_hook` returns do nothing: to disable a hook, set `enabled = false` on the `struct hook`
+its callback gets (the plugin's copy), from the callback or from a pointer kept from it. Returns 0, or a
 negative errno when the hook's process filter spec is refused (`-EOPNOTSUPP`: the provider
 cannot follow tasks; `-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec); the hook is then not added.
 
@@ -50,7 +52,9 @@ void enable_hooking()
 void disable_hooking()
 ```
 
-Turn every hook on and off at once, from the next hit. Hooking is on when the plugin loads.
+Turn every hook on and off at once, from the next hit. Hooking is on when the plugin loads. With
+several vCPUs, a hook whose callback was already running on another vCPU when
+`disable_hooking()` returned may still finish; none starts after.
 
 Unloading the plugin removes its engine hooks while the vCPUs are paused, before the library is
 closed: no hook runs once the unload has happened. An unload asked for from a vCPU's callback
