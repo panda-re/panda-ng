@@ -1651,6 +1651,20 @@ current_gate = "Always on (MIPS GIC only): VP_SMASK, VP_RMASK and VP_COMPARE_MAP
 required_action = "Explicit vanilla must keep upstream's behavior of updating only the mask and map words on these writes."
 vanilla_verified = false
 
+[[patch]]
+id = "0120"
+file = "engine/patches/11.1.2/0120-accel-tcg-x-tsc-vclock-keeps-the-TSC-s-value-and-rat.patch"
+sha256 = "3bb64153f263b1dbbfc37afdc9dae654f0b228eb711f59be4df724f663c74ae2"
+class = "inert-in-vanilla"
+capability = "virtual-tsc"
+paths = ["accel/tcg/tcg-accel-ops.c", "include/system/cpu-timers-internal.h", "include/system/cpu-timers.h", "system/cpu-timers.c", "target/i386/machine.c"]
+functions = ["rr_ops_set_icount", "tcg_accel_ops_init", "timers_pre_load", "timers_post_load", "cpu_timers_vclock_tsc_init", "cpu_timers_vclock_ticks", "cpu_timers_icount_ticks", "vclock_tsc_vmstate", "cpu_post_load"]
+hunk_contexts = ["static void rr_ops_set_icount(AccelOpsClass *ops, bool on)", "static void tcg_accel_ops_init(AccelClass *ac)", "typedef struct TimersState {", "static int timers_post_load(void *opaque, int version_id)", "static const VMStateDescription vmstate_timers = {", "static int cpu_post_load(void *opaque, int version_id)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only under x-tsc-vclock (rr-ready / the record capability): the TSC ticks are scaled to the measured host counter rate, timer/vclock-tsc is saved, and a load keeps the TSC value. Without x-tsc-vclock the rate stays 0, the subsection is not saved and a loaded one is ignored."
+required_action = "Explicit vanilla must reject x-tsc-vclock (as for 0026) so the TSC stays upstream's host-cycle ticks and the timer stream carries no timer/vclock-tsc subsection."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

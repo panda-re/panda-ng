@@ -20,7 +20,7 @@ The trailers are part of each commit message in an `import-series.sh` tree, so
 `export-series.sh` keeps them. Add both to a new patch, and update this table when the series
 changes (the export does not rewrite this file). "Uncertain" in a note marks a judgement call.
 
-Counts: new 88, penguin 25, panda-re/qemu 6.
+Counts: new 89, penguin 25, panda-re/qemu 6.
 
 | # | subject | origin | license | note |
 |---|---|---|---|---|
@@ -143,3 +143,4 @@ Counts: new 88, penguin 25, panda-re/qemu 6.
 | 0117 | replay: x-rr-begin-record refuses a writable disk not behind blkreplay | new | GPL-2.0-or-later | such a disk's I/O is not in the log, so the recording could not be replayed; x-rr-begin-record refuses to start (before it changes anything) and names each disk; pflash (synchronous I/O) and read-only disks are allowed; x-rr-begin-replay still only reports them |
 | 0118 | plugins: load cpu_index at run time when vCPUs share TBs | new | GPL-2.0-or-later | gen_cpu_index() keeps the translating vCPU's cpu_index as a constant only when the TB cannot run on another vCPU (user mode, or a system machine with smp.max_cpus == 1); round-robin TCG with several vCPUs (thread=single, icount, targets without MTTCG) loads cpu_index from CPUState, so plugin callbacks get the running vCPU. Single-vCPU and MTTCG code is unchanged |
 | 0119 | hw/intc/mips_gic: re-evaluate the compare pin on VP mask and map writes | new | GPL-2.0-or-later | the local compare reaches its CPU pin as VP_PEND & VP_MASK, but the pin was recomputed only when the compare fired or was written: a compare that expired while masked was delivered one 32-bit counter wrap after VP_SMASK (about 43 s at 100 MHz; soft lockups as an SMP Linux guest brings up its CPUs), VP_RMASK left it driving the pin and VP_COMPARE_MAP left it on the old pin. Not upstream as of 11.1.2 or master (2026-11) |
+| 0120 | accel/tcg: x-tsc-vclock keeps the TSC's value and rate across a snapshot load | new | MIT | Fixes 0026/0036: a snapshot taken without x-tsc-vclock (host-cycle TSC) loaded into an rr-ready VM moved the TSC back and slowed it to 1 GHz; the guest clock stood still for minutes. Vclock and icount ticks run at the host counter's rate measured at startup and migrated in timer/vclock-tsc (a snapshot without it: 1 tick/ns with icount state, else the host rate); the TSC value is kept from env->tsc on load. Without x-tsc-vclock nothing changes |
