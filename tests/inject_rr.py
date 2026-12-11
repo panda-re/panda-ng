@@ -17,7 +17,6 @@ Checks:
 """
 import argparse
 import os
-import struct
 import sys
 import threading
 import time
@@ -25,7 +24,9 @@ import time
 from testlib import Checks, progress
 from testmachine import Agent, Machine
 
-PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine", arches=["x86_64", "aarch64"],
+PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
+                  arches=["x86_64", "aarch64", "i386", "arm", "riscv64", "mipsel", "mips", "mips64el",
+                          "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2"], timeout=600)
 
 os.environ["PANDA_INJECT_ORPHAN_MS"] = "3000"      # read at the first session
@@ -36,6 +37,7 @@ opt = ap.parse_args()
 m = Machine(opt.image)
 panda = m.panda(capabilities=["record"])
 arch = m.arch
+BIG = arch in ("mips", "mips64", "ppc", "ppc64") and "64le" not in str(m.image.get("extra_args"))
 C = Checks(arch)
 agent = Agent(panda)
 panda.load_plugin("syscalls2", {"load-info": False})
@@ -50,7 +52,8 @@ st = dict(arm=False, session=None, inside=threading.Event(), done=threading.Even
 
 def long_call(ctx, secs=2, inside=None):
     ts = yield from ctx.alloc(4096)
-    yield from ctx.write(ts, struct.pack("<qq", secs, 0))
+    w = ctx.bits // 8
+    yield from ctx.write(ts, secs.to_bytes(w, "big" if BIG else "little") + bytes(w))
     (inside or st["inside"]).set()
     r = yield syscall("nanosleep", ts, 0)
     return r
@@ -61,15 +64,18 @@ def enter(cpu, pc, callno):
         return
     abi = panda.inject.abi(cpu)
     t = NUMBERS.get(abi or "", {})
-    nums = [t[n][0] for n in ("nanosleep", "clock_nanosleep") if n in t]
-    if callno not in nums:
+    i = next((k for n, k in (("nanosleep", 1), ("clock_nanosleep", 3),
+                             ("clock_nanosleep_time64", 3), ("clock_nanosleep_time32", 3))
+              if n in t and t[n][0] == callno), None)
+    if i is None:
         return
-    i = 1 if callno == t.get("nanosleep", (None,))[0] else 3
     try:
-        sec = bytes(panda.virtual_memory_read(cpu, panda.arch.get_arg(cpu, i, convention="syscall"), 4))
+        b = bytes(panda.virtual_memory_read(cpu, panda.arch.get_arg(cpu, i, convention="syscall"), 8))
     except ValueError:
         return
-    sec = int.from_bytes(sec, "little")
+    # tv_sec: 32- or 64-bit, in the guest's byte order
+    sec = int.from_bytes(b[4:], "big") if BIG and b[:4] == bytes(4) else \
+        int.from_bytes(b[:4], "big" if BIG else "little")
     if sec in st["arms"]:
         st["arms"].pop(sec)(cpu)
         return
