@@ -4,6 +4,7 @@
     "unwatched_max": "A declared ABI with nothing wanted, or a number not watched, over idle: measured at most +0.5%; the limit is that plus the A/A spread.",
     "watch_entry_max_ir": "Watched entry over idle, scwatch's callback included: measured 50 (aarch64) and 68 (x86_64).",
     "watch_pair_max_ir": "Watched entry and paired return over idle, callback included: measured 240-278.",
+    "watch_disarmed_max_ir": "Translated return sites with no return wanted (watch1x) over entries only (watch1e): the armed byte's test at each return to user mode, about 3 host instructions per return.",
     "noise_max": "A spread above this in any configuration marks the run NOISY: measured at most 0.46% with -icount."
   },
   "idle_vs_stock_max": {
@@ -13,5 +14,6 @@
   "unwatched_max": 0.01,
   "watch_entry_max_ir": 100,
   "watch_pair_max_ir": 350,
+  "watch_disarmed_max_ir": 20,
   "noise_max": 0.01
 }
