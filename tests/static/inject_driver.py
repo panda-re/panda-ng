@@ -33,13 +33,15 @@ CALL, DONE, AGAIN = inject._CALL, inject._DONE, inject._AGAIN
 
 
 class FakePanda:
-    """virtual_memory_read and the user write, over a dict of pages; misses until 'paged'"""
+    """The user read and write, over a dict of pages; misses until 'paged'"""
 
     def __init__(self):
         self.mem = {}
         self.missing = set()        # page addresses that fault until the task touches them
-        self.libpanda = SimpleNamespace(panda_guest_write_virt_user=self._write)
-        self.ffi = SimpleNamespace(from_buffer=lambda t, d: bytes(d))
+        self.libpanda = SimpleNamespace(panda_guest_write_virt_user=self._write,
+                                        panda_guest_read_virt_user=self._read)
+        self.ffi = SimpleNamespace(from_buffer=lambda t, d: bytes(d), new=lambda t, n: bytearray(n),
+                                   buffer=lambda b, n: b[:n])
 
     def _page(self, a):
         return a & ~0xfff
@@ -48,6 +50,13 @@ class FakePanda:
         if any(self._page(a) in self.missing for a in range(addr, addr + n)):
             raise ValueError("unmapped")
         return bytes(self.mem.get(a, 0) for a in range(addr, addr + n))
+
+    def _read(self, cpu, addr, buf, n):
+        try:
+            buf[:n] = self.virtual_memory_read(cpu, addr, n)
+        except ValueError:
+            return 3
+        return 0
 
     def _write(self, cpu, addr, buf, n):
         if any(self._page(a) in self.missing for a in range(addr, addr + n)):
