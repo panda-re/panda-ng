@@ -3915,7 +3915,7 @@ class Panda(TaintMixin):
 
     ############# HOOKING MIXINS ###############
 
-    def hook(self, addr, enabled=True, kernel=None, asid=None, observe_only=False,
+    def hook(self, addr, enabled=True, kernel=None, asid=None, *, observe_only=False,
              proc_filter=None, procname=None, pid=None):
         '''
         Decorate a function to run right before the guest executes the instruction at addr
@@ -3931,6 +3931,8 @@ class Panda(TaintMixin):
         matches. A filter made for procname or pid is shared by the hooks and callbacks that give
         the same one, and removed with the last of them. They need a process provider: without one,
         the hook waits for one, and pandare2 loads osi_isf when it can, as for proc_filter_add.
+
+        observe_only and the arguments after it are keyword-only.
 
         Returns a `Hook` handle, which calls the function when called: `enable()`, `disable()`,
         `delete()`, and `proc_filter` to read or replace its filters later. With enabled=False the

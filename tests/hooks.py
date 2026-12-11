@@ -11,7 +11,8 @@ page into the next (x0 on the first page, xs straddling the boundary on x86_64, 
 instruction of the page on aarch64, x1 on the second page); getpid. So a hook fires R times per
 phase, or not at all. Each case runs in a child process:
 - args: a Python hook at h0: R per phase, called as (cpu, the block holding h0, the hook at h0);
-  pandare2's hook() takes no callback type any more (passing cb_type raises TypeError);
+  pandare2's hook() takes no callback type any more (passing cb_type, by name or as the old 5th
+  positional argument, raises TypeError);
 - c: C hooks (tests/hooks_c.c): one counting at h0, one that disables
   itself at h1 (fires once); at h2 the same function with two contexts (two hooks, R per phase
   each), the second added twice (still one);
@@ -157,6 +158,11 @@ def make_hook(name, addr, **kw):
         st["cb_type"] = "accepted"
     except TypeError:
         st["cb_type"] = "TypeError"
+    try:
+        panda.hook(addr, True, None, None, "start_block_exec")    # the old 5th argument: cb_type
+        st["cb_type_pos"] = "accepted"
+    except TypeError:
+        st["cb_type_pos"] = "TypeError"
 
 
 def counter_hook(name, addr, then=None, **kw):
@@ -380,6 +386,8 @@ if case == "args":
     expect("h0", RRR)
     C.check("called as (cpu, tb, hook)", not st["bad"], st["bad"])
     C.check("hook() refuses cb_type", st.get("cb_type") == "TypeError", st.get("cb_type"))
+    C.check("hook() refuses a 5th positional argument", st.get("cb_type_pos") == "TypeError",
+            st.get("cb_type_pos"))
 elif case == "c":
     C.check("C counting hook at h0: R per phase, 3R in all", hookc.hookc_get(0) == 3 * R,
             hookc.hookc_get(0))
