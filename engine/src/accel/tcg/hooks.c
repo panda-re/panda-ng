@@ -38,8 +38,8 @@
  * So a page that gains its first site needs no flush, though CF_PCREL
  * blocks for it stay cached: goto_tb only chains within the page a block
  * starts on, so the way into one is a lookup on that page, and the commit
- * (exclusive: every vCPU leaves cpu_exec) empties every vCPU's jump cache,
- * so each looks up again.  A lookup asks for the page's cflags only after
+ * (exclusive: every vCPU leaves cpu_exec) that follows a page's first
+ * site empties every vCPU's jump cache, so each looks up again.  A lookup asks for the page's cflags only after
  * a jump-cache miss (tb_lookup), which keeps the check off the hit path.
  * That depends on same-page goto_tb, the page stop, the exclusive commit
  * and the emptied jump caches; keep all four.  hktest `late` tests it.
@@ -56,7 +56,9 @@
  * that was clear, blocks already linked on pages with that bit are not in
  * the index: if any vCPU translates without CF_PCREL (mips, ppc,
  * loongarch, ...), the commit walks all blocks once and indexes those.
- * That happens once per page and flush, not after each reclaim.  With
+ * That happens once per page and flush, not after each reclaim, and
+ * after WALKS_INDEX_ALL walks every such block is indexed instead (see
+ * index_walk()).  With
  * CF_PCREL everywhere there are none: a block on a page is translated
  * without CF_PCREL only once its bit is set.
  *
@@ -149,6 +151,8 @@ static QemuMutex hooks_lock;            /* writers: sites, lists, pending */
 static struct qht chunks;
 static GArray *pending;                 /* new site pcs to invalidate */
 static GArray *newbits;                 /* index_pages bits set since the last commit */
+static bool newpages;                   /* a tcg_hooks_pages bit set since the last commit */
+static unsigned walks;                  /* commit walks since the last TB flush */
 static bool commit_queued;
 static bool reclaim_wanted;             /* the next commit reclaims */
 static bool flushed;                    /* the first commit flushed */
@@ -161,6 +165,7 @@ static GPtrArray *graveyard;            /* removed guarded hooks */
 /* see the header comment */
 #define RECLAIM_DEAD      1024
 #define RECLAIM_GRAVEYARD 256
+#define WALKS_INDEX_ALL   8
 
 /*
  * The block of the hook being called on this thread (tcg_hook_tb), and the
@@ -366,6 +371,7 @@ static void page_ref(vaddr pc)
     if (page_refs[b]++) {
         return;
     }
+    newpages = true;
     if (!(qatomic_fetch_or(&index_pages[BIT_WORD(b)], BIT_MASK(b)) & BIT_MASK(b))) {
         g_array_append_val(newbits, b);
     }
@@ -469,6 +475,7 @@ void tcg_hooks_tb_flush(void)
         qatomic_set(&index_pages[i], qatomic_read(&tcg_hooks_pages[i]));
     }
     g_array_set_size(newbits, 0);
+    walks = 0;
     qemu_mutex_unlock(&hooks_lock);
 }
 
@@ -614,7 +621,8 @@ static bool bit_in(GArray *bits, vaddr pc)
 
 /*
  * tcg_tb_foreach() callback: index the live blocks without CF_PCREL that
- * touch a page whose bit was just set.  With index_lock held.
+ * touch a page whose bit was just set (all of them, without @data).  With
+ * index_lock held.
  */
 static gboolean index_newly_marked(gpointer key, gpointer value, gpointer data)
 {
@@ -622,10 +630,35 @@ static gboolean index_newly_marked(gpointer key, gpointer value, gpointer data)
     GArray *bits = data;
 
     if (!(tb_cflags(tb) & (CF_PCREL | CF_INVALID)) &&
-        (bit_in(bits, tb->pc) || bit_in(bits, tb_last_byte(tb)))) {
+        (!bits || bit_in(bits, tb->pc) || bit_in(bits, tb_last_byte(tb)))) {
         index_add(tb);
     }
     return false;
+}
+
+/*
+ * Blocks without CF_PCREL on pages that just got their first index bit
+ * since the flush are not indexed yet: walk all blocks for them.  Hooks
+ * spreading over ever more pages would walk on every commit, so after
+ * WALKS_INDEX_ALL walks, index every page until the next flush (as if
+ * every page were hooked): the last walk indexes all such blocks, and
+ * every block linked after it without CF_PCREL is indexed.  In exclusive
+ * context, with index_lock held.
+ */
+static unsigned index_walk(GArray *bits)
+{
+    if (++walks < WALKS_INDEX_ALL) {
+        g_array_sort(bits, bit_cmp);
+        tcg_tb_foreach(index_newly_marked, bits);
+    } else if (walks == WALKS_INDEX_ALL) {
+        for (size_t i = 0; i < ARRAY_SIZE(index_pages); i++) {
+            qatomic_set(&index_pages[i], ~0ul);
+        }
+        tcg_tb_foreach(index_newly_marked, NULL);
+    } else {
+        return 0;                       /* not reached: no bit is clear */
+    }
+    return tcg_nb_tbs();
 }
 
 static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
@@ -635,7 +668,7 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
     g_autoptr(GArray) bits = NULL;
     g_autoptr(GPtrArray) dead = NULL;
     g_autoptr(GPtrArray) graves = NULL;
-    bool flush, any_abs = false;
+    bool flush, newp, any_pcrel = false, any_abs = false;
     int64_t t0 = get_clock();
     unsigned scanned = 0, invalidated = 0;
 
@@ -644,6 +677,8 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
     pending = g_array_new(false, false, sizeof(vaddr));
     bits = newbits;
     newbits = g_array_new(false, false, sizeof(unsigned long));
+    newp = newpages;
+    newpages = false;
     commit_queued = false;
     if (!tcg_enabled()) {
         /*
@@ -694,6 +729,7 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
             c->cflags_next_tb |= CF_HOOKS;
         }
         any_abs |= !tcg_cflags_has(c, CF_PCREL);
+        any_pcrel |= tcg_cflags_has(c, CF_PCREL);
     }
 
     if (flush) {
@@ -703,19 +739,21 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
         g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
 
         /*
-         * A jump-cache hit is not checked against the hooked pages, and a
-         * block not linked into the hash table is found only there.
+         * A jump-cache hit is not checked against the hooked pages: a
+         * CF_PCREL block on a page that just got its bit may be cached.  A
+         * block not linked into the hash table is found only there (reclaim).
+         * Invalidating a block takes it out of the jump caches by itself.
          */
-        CPU_FOREACH(c) {
-            tcg_flush_jmp_cache(c);
+        if ((newp && any_pcrel) || dead) {
+            CPU_FOREACH(c) {
+                tcg_flush_jmp_cache(c);
+            }
         }
 
         g_array_sort(pcs, vaddr_cmp);
         qemu_mutex_lock(&index_lock);
         if (bits->len && any_abs) {
-            g_array_sort(bits, bit_cmp);
-            tcg_tb_foreach(index_newly_marked, bits);
-            scanned += tcg_nb_tbs();
+            scanned += index_walk(bits);
         }
         scanned += collect(pcs, tbs);
         qemu_mutex_unlock(&index_lock);
