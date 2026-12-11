@@ -19,7 +19,8 @@
  *   0x7e00a0000000 GUARDR anonymous, with MADV_GUARD_INSTALL guard pages (Linux 6.13+)
  *   0x7e00b0000000 GROW   a MAP_GROWSDOWN region; the test asks for the page below it
  * Then hypercall READY(TAG) and, for <seconds>: spin (a user-mode loop that keeps two copies of
- * a recurrence in registers and counts mismatches) or sleep (in nanosleep), touching nothing
+ * a recurrence in registers and counts mismatches; on MIPS also a loop whose branch delay slots
+ * start translation blocks) or sleep (in nanosleep), touching nothing
  * above. Then it checks FILE (pattern), ANON (zero), WR (the test's pattern, if the test wrote it),
  * and reports DONE(mismatches, bad bytes) by hypercall, prints it, exits 0.
  * Faults: SIGSEGV/SIGBUS handlers print and exit 99/98 (the test fails on either).
@@ -77,6 +78,28 @@ static long hc(long op, long a, long b)
 }
 #include <sys/io.h>
 static void hc_setup(void) { ioperm(0x88, 4, 1); }
+#elif defined(__i386__)
+/* penguin's x86 hypercall: out to port 0x88 (the number in eax, arguments from ebx) */
+static long hc(long op, long a, long b)
+{
+    long ret = MAGIC;
+    __asm__ volatile("out %%eax, $0x88" : "+a"(ret) : "b"(MAGIC), "c"(op), "d"(a), "S"(b)
+                     : "memory");
+    return ret;
+}
+#include <sys/io.h>
+static void hc_setup(void) { ioperm(0x88, 4, 1); }
+#elif defined(__loongarch64)
+/* penguin's loongarch hypercall: cpucfg $r0, $r0 (the number in $a7) */
+static long hc(long op, long a, long b)
+{
+    register long a7 __asm__("$a7") = MAGIC, a0 __asm__("$a0") = MAGIC;
+    register long a1 __asm__("$a1") = op, a2 __asm__("$a2") = a, a3 __asm__("$a3") = b;
+    __asm__ volatile(".4byte 0x00006c00" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3)
+                     : "memory");
+    return a0;
+}
+static void hc_setup(void) {}
 #elif defined(__aarch64__)
 static long hc(long op, long a, long b)
 {
@@ -130,6 +153,27 @@ static long hc(long op, long a, long b)
     return r3;
 }
 static void hc_setup(void) {}
+#endif
+
+#if defined(__mips__)
+/*
+ * A loop whose branch is the last word of a page and whose delay slot is the first word of the
+ * next: the translator ends a block between them, so blocks start inside a delay slot, where no
+ * session may be served (returning there would lose the branch). Counts the iterations twice,
+ * before the branch and in its delay slot; returns the difference (0).
+ */
+long ds_spin(long n);
+__asm__(".text\n .balign 4096\n .fill 1019, 4, 0\n .set push\n .set noreorder\n"
+        " .globl ds_spin\n ds_spin:\n"
+        " move $2, $0\n"                  /* page offset 4076 */
+        " move $3, $0\n"                  /* 4080 */
+        "1: addiu $4, $4, -1\n"           /* 4084 */
+        " addiu $2, $2, 1\n"              /* 4088 */
+        " bnez $4, 1b\n"                  /* 4092: the page's last word */
+        " addiu $3, $3, 1\n"              /* the delay slot: the next page's first word */
+        " jr $31\n"
+        " subu $2, $2, $3\n"
+        " .set pop\n");
 #endif
 
 /* On its own stack, so that it reports even a broken stack pointer: where, and from what */
@@ -265,6 +309,11 @@ int main(int argc, char **argv)
                     k = mk;
                 }
             }
+#if defined(__mips__)
+            if (ds_spin(20000) != 0) {
+                mism++;
+            }
+#endif
             iters++;
         }
     } else {

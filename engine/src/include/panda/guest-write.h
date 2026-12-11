@@ -57,6 +57,14 @@ GuestWriteResult panda_guest_write_phys(uint64_t addr, const void *buf, size_t l
  */
 GuestWriteResult panda_guest_write_virt_user(struct CPUState *cpu, uint64_t addr,
                                              const void *buf, size_t len);
+/*
+ * Guest memory as the task's own user-mode load would read it: only pages the guest lets user
+ * mode read now (never a kernel page), all of it or nothing, never a fault. From @cpu's own
+ * thread, in the address space current on it, TCG only; allowed under record/replay (it changes
+ * nothing). EFAULT if any page is not readable from user mode without a fault.
+ */
+GuestWriteResult panda_guest_read_virt_user(struct CPUState *cpu, uint64_t addr, void *buf,
+                                            size_t len);
 /* A register by gdbstub number (panda_guest_reg_lookup), through the target's
  * setter; len must be the register's size. */
 GuestWriteResult panda_guest_write_reg(struct CPUState *cpu, int regnum,

@@ -48,9 +48,10 @@ from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64"],
+                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
-                  variants=dict(smp=[1, 4], intel=dict(values=[False, True], arches=["x86_64"])),
+                  variants=dict(smp=[1, 4], intel=dict(values=[False, True], arches=["x86_64"]),
+                                thumb=dict(values=[False, True], arches=["arm"])),
                   timeout=900)
 
 MAGIC = 0x46525431
@@ -58,6 +59,8 @@ BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|s
                  r"Internal error|Call Trace|PT SIGNAL)", re.I)
 DEBUG = bool(__import__("os").environ.get("INJECT_TEST_DEBUG"))
 MARK = b"injected-read-%d\n" % random.Random().randrange(10**9)
+MARK2 = b"at-64k-%d\n" % random.Random().randrange(10**9)
+OFF = 65536     # where MARK2 is in /tmp/inj2.bin: page-aligned for 4, 16 and 64 KiB pages
 
 ORPHAN_MS = 3000
 os.environ["PANDA_INJECT_ORPHAN_MS"] = str(ORPHAN_MS)     # read at the first session
@@ -67,6 +70,7 @@ ap.add_argument("--smp", type=int, default=1)
 ap.add_argument("--stress", type=int, default=200)
 ap.add_argument("--intel", action="store_true")
 ap.add_argument("--no-signals", action="store_true")
+ap.add_argument("--thumb", action="store_true", help="arm: the Thumb-2 build of the program")
 ap.add_argument("--json")
 opt = ap.parse_args()
 
@@ -74,10 +78,15 @@ m = Machine(opt.image, smp=opt.smp, intel=opt.intel)
 panda = m.panda()
 arch = m.arch
 prog = "ppc64le" if arch == "ppc64" and "64le" in str(m.image.get("extra_args")) else arch
+if opt.thumb:
+    prog = "thumb"
 nosig = opt.no_signals or arch in ("mips", "mipsel")
 C = Checks(arch)
 agent = Agent(panda)
-panda.load_plugin("syscalls2", {"load-info": False})
+# syscalls2 has no loongarch64 profile: there, only the boundary sessions (no syscall entries)
+SC2 = arch != "loongarch64"
+if SC2:
+    panda.load_plugin("syscalls2", {"load-info": False})
 
 from programs.inject_programs import PROGRAMS  # noqa: E402
 from pandare2.inject import (syscall, InjectFailed, InjectRefused, InjectTimeout,  # noqa: E402
@@ -87,10 +96,63 @@ from pandare2.inject_numbers import NUMBERS  # noqa: E402
 st = dict(lock=threading.Lock(), sleeper=None,
           pt_asid=None, ready=threading.Event(), done=threading.Event(), done_args=None,
           counts={}, outstanding=0, alldone=threading.Event(), k_budget=0, kb_budget=0, pids=set(),
-          fork_refused=None, arms={})
+          fork_refused=None, arms={}, kaddr=None)
 
 
-def hyde(path, want_fork_refusal=False):
+@panda.cb_start_block_exec(name="kaddr")
+def kaddr(cpu, tb):
+    """A kernel address the host can read: a kernel block's PC"""
+    if not panda.in_kernel_mode(cpu):
+        return
+    pc = panda.arch.get_pc(cpu)
+    try:
+        panda.virtual_memory_read(cpu, pc, 4)
+        st["kaddr"] = pc
+        panda.disable_callback("kaddr")
+    except ValueError:
+        pass
+
+
+def off64(ctx, off):
+    """A 64-bit file offset as a 32-bit ABI passes it: a register pair in memory order, starting
+    at an even register (a pad word before it) on arm, o32 and ppc"""
+    lo, hi = off & 0xffffffff, off >> 32
+    if ctx.bits == 64:
+        return [off]
+    if ctx.abi == "i386":
+        return [lo, hi]
+    big = prog in ("mips", "ppc")
+    return [0] + ([hi, lo] if big else [lo, hi])
+
+
+def six_args(ctx, buf):
+    """Calls with five or six arguments (on o32 the fifth and sixth go on the stack; on i386 the
+    sixth is ebp): pread64 at a 64-bit offset, and an mmap of a file at an offset, written out"""
+    out = {}
+    yield from ctx.write(buf, b"/tmp/inj2.bin\0")
+    fd = yield syscall("openat", -100, buf, 0, check=True)
+    name = next(n for n in ("pread64", "ia32_pread64", "ppc_pread64") if ctx.number(n))
+    n = yield syscall(name, fd, buf + 1024, 64, *off64(ctx, OFF))
+    out["pread"] = (yield from ctx.read(buf + 1024, n)) if n > 0 else n
+    mm = "mmap" if ctx.bits == 64 or not ctx.number("mmap2") else "mmap2"
+    off = OFF if mm == "mmap" else OFF // 4096
+    a = yield syscall(mm, 0, OFF, 1, 2, fd, off)        # PROT_READ, MAP_PRIVATE
+    if -4096 < (a if a < 1 << (ctx.bits - 1) else a - (1 << ctx.bits)) < 0:
+        out["mmap"] = a - (1 << ctx.bits) if a >= 1 << (ctx.bits - 1) else a
+    else:
+        out["mmap"] = yield syscall("write", 1, a, len(MARK2))  # the kernel reads the mapping
+        yield syscall("munmap", a, OFF)
+    yield syscall("close", fd)
+    if st["kaddr"] is not None:
+        try:
+            yield from ctx.read(st["kaddr"], 4)
+            out["kread"] = "read"
+        except InjectFailed as e:
+            out["kread"] = e.errno
+    return out
+
+
+def hyde(path, want_fork_refusal=False, args6=False):
     """HyDE's demo: getpid, a buffer, open/read a file, write it to the task's stdout"""
     def gen(ctx):
         out = {}
@@ -104,6 +166,8 @@ def hyde(path, want_fork_refusal=False):
         out["data"] = (yield from ctx.read(buf + 256, n)) if n > 0 else b""
         out["wrote"] = yield syscall("write", 1, buf + 256, max(n, 0))
         yield syscall("close", fd)
+        if args6:
+            out.update((yield from six_args(ctx, buf)))
         yield from ctx.write(buf, b"/nonexistent/inject\0")
         try:
             yield syscall("openat", -100, buf, 0, check=True)
@@ -149,7 +213,6 @@ def is_our_sleep(cpu, callno, secs=SLEEP):
                     int.from_bytes(b[4:], "big"))
 
 
-@panda.ppp("syscalls2", "on_all_sys_enter")
 def enter(cpu, pc, callno):
     for secs, fn in list(st["arms"].items()):
         if is_our_sleep(cpu, callno, secs):
@@ -160,7 +223,8 @@ def enter(cpu, pc, callno):
         return
     try:
         # the task's address space: served when it is back in user mode from this call
-        s = panda.inject(hyde("/tmp/inj.txt", want_fork_refusal=True), cpu=cpu, timeout=30)
+        s = panda.inject(hyde("/tmp/inj.txt", want_fork_refusal=True, args6=True), cpu=cpu,
+                         timeout=30)
     except Exception as e:
         h["error"] = e
         h["event"].set()
@@ -168,6 +232,10 @@ def enter(cpu, pc, callno):
         return
     h["session"] = s
     s.done(lambda r, e: (h.update(result=r, error=e), h["event"].set()))
+
+
+if SC2:
+    panda.ppp("syscalls2", "on_all_sys_enter")(enter)
 
 
 @panda.hypercall(MAGIC, mutates=True)
@@ -251,6 +319,8 @@ def other_thread(n):
 def sleeper():
     """A session in a busybox sleep's address space, queued from its nanosleep's entry"""
     agent.run(f"printf '{MARK.decode().strip()}\\n' > /tmp/inj.txt")
+    agent.run(f"dd if=/dev/zero of=/tmp/inj2.bin bs={OFF} count=1 2>/dev/null; "
+              f"printf '{MARK2.decode().strip()}\\n' >> /tmp/inj2.bin")
     h = dict(event=threading.Event())
     st["sleeper"] = h
     agent.run(f"(sh -c 'echo $$ > /tmp/sleep.pid; exec sleep {SLEEP}' > /tmp/sleep.out 2>&1 "
@@ -278,6 +348,12 @@ def sleeper():
                 r["enoent"] == -2, str(r["enoent"]))
         C.check("sleeper: fork is refused in the generator", r.get("fork") == "refused",
                 str(r.get("fork")))
+        C.check("sleeper: pread64 at a 64-bit offset (the ABI's register pair)",
+                r.get("pread") == MARK2, repr(r.get("pread")))
+        C.check("sleeper: mmap of a file at an offset (arguments 5 and 6), written to stdout",
+                r.get("mmap") == len(MARK2) and MARK2 in sout, f"{r.get('mmap')} {sout!r}")
+        C.check("sleeper: ctx.read of a kernel address is refused (user permissions)",
+                r.get("kread") == 14, f"{r.get('kread')} at {st['kaddr']}")
     C.check("sleeper: the sleep exits 0", b"exit=0" in sout, repr(sout))
 
 
@@ -446,6 +522,8 @@ def boundary():
         pid0 = panda.inject(ids, asid=asid).result(120)[0]
     except Exception as e:
         C.check("boundary: the HyDE sequence", False, repr(e))
+        _, out = agent.run("cat /tmp/pt.out; ps | grep -v ']$'")
+        progress("inject: program output and processes: " + repr(out[-1500:]))
         pid0 = None
     forks(asid)
     try:
@@ -496,8 +574,11 @@ def boundary():
 def drive():
     try:
         m.revert(panda, agent)
-        sleeper()
-        long_calls()
+        if SC2:
+            sleeper()
+            long_calls()
+        else:
+            progress("inject: no syscalls2 on this arch: sleeper and long-call checks skipped")
         if prog in PROGRAMS:
             boundary()
         else:

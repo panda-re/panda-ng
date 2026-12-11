@@ -81,6 +81,16 @@ class Guest:
         self._check(self._panda.libpanda.panda_guest_write_virt_user(cpu, addr, data, len(data)),
                     f"guest.write_virt_user({addr:#x})")
 
+    def read_virt_user(self, cpu, addr, n):
+        '''Read n bytes at a guest virtual address only as the task's own user-mode load could:
+        never a kernel page; all of it or nothing (GuestWriteFault), never a fault. From cpu's
+        own thread, in the address space current on it.'''
+        self._panda._needs_engine("guest.read_virt_user")
+        buf = self._panda.ffi.new("uint8_t[]", n)
+        self._check(self._panda.libpanda.panda_guest_read_virt_user(cpu, addr, buf, n),
+                    f"guest.read_virt_user({addr:#x})")
+        return bytes(self._panda.ffi.buffer(buf, n))
+
     def write_phys(self, addr, data):
         '''Write bytes at a guest physical address (RAM only).'''
         self._admit("guest.write_phys")
