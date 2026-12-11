@@ -17,14 +17,17 @@ times through the guest agent:
   (a Python call for every block or store of the whole guest is slow), sees the program;
 - block, insn, mem: the same callback registered at the program's hypercall 1 in its second run,
   when its code is already translated without instrumentation: every vCPU translates through the
-  plugin path after that run (the block callback: none ever does), and the callback sees the whole run. It is disabled at hypercall 2
+  plugin path after that run (the block callback: none ever does), and the callback sees the whole run. It is disabled at hypercall 2  hypercall 2
   (third run: nothing), enabled at hypercall 1 of the fourth run (the whole run), deleted at its
   hypercall 2 (fifth run: nothing, the plugin path stays on) and registered again at hypercall 1
-  of the sixth run (the whole run);
+  of the sixth run (the whole run). Deleting it flushes nothing: the TB flush count (info jit) is
+  the same after the fifth run as after the third (only the blocks that carry instruction or
+  memory instrumentation are dropped), and the deleted callback is never called again;
 - hook: a hook on the loop (panda.hook, the hooks plugin, on the engine's address hooks) added
   from the host thread between two runs: it fires N times in the next run, and no vCPU ever
   translates through the plugin path;
 - cov: edge coverage turned on at hypercall 1 of the second run: the map gets the program's edges.
+  Turning it off at hypercall 2 flushes nothing: the run flushes once, for turning it on.
 With --smp N > 1 the program runs on whichever vCPU the guest picks, and every vCPU must switch.
 There only the cases whose Python callbacks run for the program's code alone run (none,
 insn-init, insn, hook, cov): a Python callback for every block or store of several vCPUs at once
@@ -33,6 +36,7 @@ leaves the guest too slow to finish.
 import argparse
 import base64
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -150,6 +154,11 @@ def change(what):
              "delete": panda.delete_callback}[what](name)
 
 
+def flush_count():
+    m = re.search(r"TB flush count\s+(\d+)", panda.run_monitor_cmd("info jit"))
+    return int(m.group(1)) if m else None
+
+
 def plan(run, op):
     """The change at hypercall op of a run, and whether the callback is on after it."""
     if kind in ("block", "insn", "mem") and not init:
@@ -202,6 +211,7 @@ def drive():
         out["runs"] = {}
         for run in range(1, RUNS + 1):
             st["run"] = run
+            out.setdefault("flushes", {})[run - 1] = flush_count()
             if kind == "hook" and run == 2:
                 panda.hook(st["labels"]["loop"], kernel=False)(on_hook)
             out["runs"][run] = agent.run("/tmp/blocks; echo rc=$?", timeout=300)
@@ -209,6 +219,7 @@ def drive():
             out["bits"][run] = tb_trans_on()
             progress(f"run {run}: {out['runs'][run][1].strip()!r}, calls {st['calls'][run]}, "
                      f"plugin path {out['bits'][run]}")
+        out["flushes"][RUNS] = flush_count()
         if kind == "cov":
             st["cov"][3] = sum(1 for b in panda.fast_coverage_map() if b)
     except Exception as e:
@@ -250,6 +261,9 @@ elif kind in ("block", "insn", "mem"):
             "exactly the runs it is on for", {r: st["calls"][r] for r in want} == want,
             (dict(st["calls"]), want))
     C.check("no call while it is disabled or deleted", not st["stray"], dict(st["stray"]))
+    fl = out.get("flushes", {})
+    C.check("deleting it flushes nothing (TB flush count after run 5 as after run 3)",
+            fl.get(3) is not None and fl.get(3) == fl.get(5), fl)
 elif kind == "hook":
     C.check("no vCPU translates through the plugin path, before the hook or after it",
             all(b == off for b in bits.values()), bits)
@@ -260,4 +274,7 @@ elif kind == "cov":
     C.check("every vCPU translates through the plugin path after it", bits.get(2) == on, bits)
     C.check("coverage turned on mid-run records the program's edges", st["cov"].get(2, 0) >= 3, st["cov"])
     C.check("nothing more once it is off", st["cov"].get(3) == st["cov"].get(2), st["cov"])
+    fl = out.get("flushes", {})
+    C.check("turning it on flushes once, turning it off not at all",
+            fl.get(1) is not None and fl.get(2) == fl.get(1) + 1 and fl.get(3) == fl.get(2), fl)
 sys.exit(C.report(f"TBTRANS {opt.case} arch={arch} smp{opt.smp} calls={dict(st['calls'])} bits={bits}"))

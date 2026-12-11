@@ -46596,6 +46596,12 @@ unsafe extern "C" {
     pub fn panda_bridge_tb_trans_on(cpu_index: ::std::os::raw::c_int) -> bool;
 }
 unsafe extern "C" {
+    pub fn panda_bridge_note_instrumented(tb: *mut qemu_plugin_tb, kinds: ::std::os::raw::c_uint);
+}
+unsafe extern "C" {
+    pub fn panda_bridge_drop_instrumented(kinds: ::std::os::raw::c_uint);
+}
+unsafe extern "C" {
     pub fn panda_block_gate_for(tb: *mut TranslationBlock, end: bool) -> ::std::os::raw::c_uint;
 }
 unsafe extern "C" {

@@ -91,7 +91,9 @@ gate each block tests (in a run that never registers one, no helper or gate). QE
 emits the block instrumentation itself, as a gate test and a direct helper call. A run that registers
 no instruction or memory callback, `block_translate` (syscalls2's Windows and FreeBSD
 profiles) or coverage translates without QEMU's plugin translation path (block callbacks never
-need it); the first one turns it on for the rest of the run. Block callbacks preserve
+need it); the first one turns it on for the rest of the run. The first instruction callback, or a new kind of
+memory callback, flushes the translated code; unregistering the last one, or turning coverage off,
+drops only the blocks that carry that instrumentation, not the whole cache. Block callbacks preserve
 PC-relative sharing: a block stores the address it runs at when it starts, which `tb_pc` gives its
 end callbacks after the PC has moved on. A registered memory callback (`mmio_after_read` and `mmio_before_write`
 included) instruments every load or store even while disabled. While enabled, a physical one or

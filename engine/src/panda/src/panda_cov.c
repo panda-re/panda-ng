@@ -110,11 +110,13 @@ int panda_cov_enable(uint32_t map_size, uint64_t lo, uint64_t hi)
     return 0;
 }
 
+/* Blocks translated with the callback stay until panda_bridge_drop_instrumented's work
+ * invalidates their pages; until then they record as before, as they did until a flush ran. */
 void panda_cov_disable(void)
 {
     if (panda_cov.on) {
         panda_cov.on = false;
-        cov_flush();
+        panda_bridge_drop_instrumented(PANDA_INSTR_COV);
     }
 }
 
@@ -1288,7 +1290,7 @@ void panda_cov_blocks_disable(void)
             warn_report("block coverage: %" PRIu64 " buffers ran in an address space they did "
                         "not see change to", cov_rings_stale());
         }
-        cov_flush();
+        panda_bridge_drop_instrumented(PANDA_INSTR_COVBLK);
     }
 }
 

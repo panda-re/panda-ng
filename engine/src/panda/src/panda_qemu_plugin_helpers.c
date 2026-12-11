@@ -25,6 +25,8 @@
 #include "system/memory.h"
 #include "system/replay.h"
 #include "translate-int.h"
+#include "accel/tcg/tb-context.h"
+#include "system/tcg.h"
 
 
 /* qemu_get_cpu walks the vCPU list; the bridge asks on every callback. Cache the pointer by
@@ -153,6 +155,101 @@ bool panda_bridge_tb_trans_on(int cpu_index){
     CPUState *cpu = qemu_get_cpu(cpu_index);
     return cpu && cpu->plugin_state
            && test_bit(QEMU_PLUGIN_EV_VCPU_TB_TRANS, cpu->plugin_state->event_mask);
+}
+
+/* The pages of translated blocks that carry instrumentation of a kind that can be turned off
+ * (PANDA_INSTR_*): instruction or memory callbacks, edge or block coverage. Once the last callback
+ * of a kind is unregistered, or coverage is off, those blocks still make their calls; the calls
+ * find nothing to do, but each costs a call per instruction, access or block for as long as the
+ * block stays translated. panda_bridge_drop_instrumented invalidates only these pages: the other
+ * translations stay, and the next translation of a dropped block carries only what is still
+ * wanted. Pages are ram addresses, so invalidating a recorded page is safe whatever happened to
+ * its blocks since; a full flush empties the record (tb_flush_count). */
+static QemuMutex instr_lock;
+static GHashTable *instr_pages;         /* page -> PANDA_INSTR_* kinds */
+static unsigned instr_flush_count;
+
+static void __attribute__((constructor)) instr_lock_init(void){
+    qemu_mutex_init(&instr_lock);
+}
+
+/* With instr_lock held: forget the pages recorded before the last full flush. */
+static void instr_flushed(void){
+    unsigned n = qatomic_read(&tb_ctx.tb_flush_count);
+    if (n != instr_flush_count) {
+        instr_flush_count = n;
+        g_hash_table_remove_all(instr_pages);
+    }
+}
+
+static void instr_note_page(tb_page_addr_t addr, unsigned kinds){
+    if (addr == (tb_page_addr_t) -1) {
+        return;
+    }
+    gpointer page = (gpointer) (uintptr_t) (addr & TARGET_PAGE_MASK);
+    unsigned have = GPOINTER_TO_UINT(g_hash_table_lookup(instr_pages, page));
+    if ((have | kinds) != have) {
+        g_hash_table_insert(instr_pages, page, GUINT_TO_POINTER(have | kinds));
+    }
+}
+
+void panda_bridge_note_instrumented(struct qemu_plugin_tb *ptb, unsigned kinds){
+    TranslationBlock *tb = panda_get_tb(ptb);
+
+    QEMU_LOCK_GUARD(&instr_lock);
+    if (!instr_pages) {
+        instr_pages = g_hash_table_new(g_direct_hash, g_direct_equal);
+    }
+    instr_flushed();
+    instr_note_page(tb_page_addr0(tb), kinds);
+    instr_note_page(tb_page_addr1(tb), kinds);
+}
+
+/* Exclusive work: no vCPU runs or translates a block meanwhile. */
+static void instr_drop_work(CPUState *cpu, run_on_cpu_data data){
+    unsigned kinds = data.host_int;
+    g_autoptr(GArray) pages = g_array_new(false, false, sizeof(tb_page_addr_t));
+    GHashTableIter it;
+    gpointer page, have;
+
+    qemu_mutex_lock(&instr_lock);
+    if (instr_pages) {
+        instr_flushed();
+        g_hash_table_iter_init(&it, instr_pages);
+        while (g_hash_table_iter_next(&it, &page, &have)) {
+            unsigned left = GPOINTER_TO_UINT(have) & ~kinds;
+            if (left == GPOINTER_TO_UINT(have)) {
+                continue;
+            }
+            tb_page_addr_t addr = (uintptr_t) page;
+            g_array_append_val(pages, addr);
+            if (left) {
+                g_hash_table_iter_replace(&it, GUINT_TO_POINTER(left));
+            } else {
+                g_hash_table_iter_remove(&it);
+            }
+        }
+    }
+    qemu_mutex_unlock(&instr_lock);
+    for (guint i = 0; i < pages->len; i++) {
+        tb_page_addr_t addr = g_array_index(pages, tb_page_addr_t, i);
+        tb_invalidate_phys_range(NULL, addr, addr | ~(tb_page_addr_t) TARGET_PAGE_MASK);
+    }
+}
+
+/* A leftover call costs time, not correctness (it finds its callbacks or coverage off), so the
+ * work is queued on one vCPU (the caller's, from a vCPU), and the caller doesn't wait for it. */
+void panda_bridge_drop_instrumented(unsigned kinds){
+    CPUState *cpu = current_cpu;
+
+    if (!first_cpu || !tcg_enabled() || !kinds) {
+        return;
+    }
+    if (!cpu || !qemu_cpu_is_self(cpu)) {
+        cpu = first_cpu;
+    }
+    async_safe_run_on_cpu(cpu, instr_drop_work, RUN_ON_CPU_HOST_INT(kinds));
+    cpu_exit(cpu);
 }
 
 /* Per-vCPU engine state is kept in arrays of this many slots, by cpu_index. */
