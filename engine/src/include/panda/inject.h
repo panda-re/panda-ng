@@ -20,6 +20,11 @@
  *   PANDA_INJECT_TARGET_TASK  the thread whose task key (panda_task_key(), declared by the
  *                             syscall consumer: REG or WORD keys) is @target
  *
+ * On MIPS and LoongArch an address space's ASID is not fixed: Linux gives the running address
+ * space a new one when it flushes a large range of it (an munmap can) and at rollover, and the
+ * ASIDs are per CPU. An ASID target can then go stale and time out: use a task target on MIPS;
+ * LoongArch has no task key (no syscall consumer), so submit again on the current ASID.
+ *
  * A thread that comes back from an injected call is recognized by a token the engine leaves in
  * a register system calls preserve (the marker: x86_64 r12, i386 ebp, AArch64 x28, AArch32 r8,
  * riscv s11, mips s7, ppc r30, loongarch s8), at the call's stack pointer and return address.
