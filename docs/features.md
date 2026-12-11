@@ -35,6 +35,7 @@ ubuntu-24.04 images (see
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
+| [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | x86_64, aarch64 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | x86_64, aarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | x86_64, aarch64 |
 | [The embedding API](#embedding) | engine API | TCG, KVM | **untested** |
@@ -454,6 +455,21 @@ when it isn't mapped yet, singly or batched, on TCG and x86_64 KVM.
 **Tests:** `engine/tests/guest/run.sh`, `engine/tests/guest/kvm.sh`
 
 **Engine patches:** 0013-0017, 0031, 0033 ([series](reference/patches.md))
+
+<a id="guest-write-user"></a>
+## Guest writes with the task's own permissions
+
+Write guest virtual memory only where the running task's own user-mode store could, without a
+fault: never a read-only page, a read-only file's page cache, the shared zero page or a
+copy-on-write page another process shares. All of it or nothing.
+
+**Limits.** TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Refused during record/replay.
+
+**Use it:** `panda_guest_write_virt_user`, `Guest.write_virt_user`
+
+**Tests:** `tests/guest_write_user.py`
+
+**Engine patches:** 0013-0017 ([series](reference/patches.md))
 
 <a id="engine-hooks"></a>
 ## Translation-time hooks and register pointers

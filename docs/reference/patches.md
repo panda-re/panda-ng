@@ -18,11 +18,11 @@ QEMU 11.1.2 plus 121 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0010 | system: snapshot ABI and a migratable vhost-user-vsock | [embedding](../features.md#embedding) | penguin | GPL-2.0-or-later AND MIT |
 | 0011 | system: reset-request and QMP-command callbacks | [embedding](../features.md#embedding) | penguin | LGPL-2.1-or-later AND MIT |
 | 0012 | hw/mips/malta: enlarge the prom env slot so the cmdline is not truncated | [qemu-fixes](../features.md#qemu-fixes) | penguin | MIT |
-| 0013 | plugins: qemu_plugin_read_memory_vaddr_fault, page-in reads at a hook | [faulting-access](../features.md#faulting-access) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| 0014 | plugins, target/arm: a user-access window (DACR) for faulting reads | [faulting-access](../features.md#faulting-access) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| 0015 | plugins: faulting writes; uaccess fault index; ppc, riscv, loongarch, x86 windows | [faulting-access](../features.md#faulting-access) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| 0016 | plugins, kvm/x86: faulting accesses and breakpoint callbacks under KVM | [kvm](../features.md#kvm), [faulting-access](../features.md#faulting-access) | penguin | GPL-2.0-or-later |
-| 0017 | plugins: batched faulting accesses (qemu_plugin_access_memory_vaddr_fault) | [faulting-access](../features.md#faulting-access) | penguin | GPL-2.0-or-later |
+| 0013 | plugins: qemu_plugin_read_memory_vaddr_fault, page-in reads at a hook | [faulting-access](../features.md#faulting-access), [guest-write-user](../features.md#guest-write-user) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
+| 0014 | plugins, target/arm: a user-access window (DACR) for faulting reads | [faulting-access](../features.md#faulting-access), [guest-write-user](../features.md#guest-write-user) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
+| 0015 | plugins: faulting writes; uaccess fault index; ppc, riscv, loongarch, x86 windows | [faulting-access](../features.md#faulting-access), [guest-write-user](../features.md#guest-write-user) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
+| 0016 | plugins, kvm/x86: faulting accesses and breakpoint callbacks under KVM | [kvm](../features.md#kvm), [faulting-access](../features.md#faulting-access), [guest-write-user](../features.md#guest-write-user) | penguin | GPL-2.0-or-later |
+| 0017 | plugins: batched faulting accesses (qemu_plugin_access_memory_vaddr_fault) | [faulting-access](../features.md#faulting-access), [guest-write-user](../features.md#guest-write-user) | penguin | GPL-2.0-or-later |
 | 0018 | accel/tcg: translation-time address hooks and register pointers | [engine-hooks](../features.md#engine-hooks) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT |
 | 0019 | system, target/i386, target/arm: the syscall trap | [syscall-trap](../features.md#syscall-trap) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0020 | plugins: address hooks, register pointers, TLB-first reads, syscall events | [engine-hooks](../features.md#engine-hooks) | penguin | GPL-2.0-or-later |

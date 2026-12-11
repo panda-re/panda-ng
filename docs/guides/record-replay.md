@@ -177,6 +177,10 @@ record/replay the same calls simply write. The design is in
 | `panda_guest_write_env`, `panda_guest_write_env_path` | bytes in the vCPU's `CPUArchState` at an offset, or through pointer fields of it, given as a path |
 | `panda_guest_env_sync` | rebuilds what the target derives from env (arm hflags) and flushes the TLB |
 
+`panda_guest_write_virt_user` (pandare2's `panda.guest.write_virt_user`) is not one of them: it
+writes only what the task's own user-mode store could (no read-only, zero or shared copy-on-write
+page, all or nothing) and is refused during record/replay.
+
 The older entry points are wrappers over these: `panda_virtual_memory_write`,
 `panda_physical_memory_write`, `panda_set_retval`, `panda_set_syscall_arg` and
 `panda_write_guest_reg`, and pandare2's
