@@ -371,8 +371,12 @@ class Hook:
         self._h.proc_mask = sum(1 << i for i in self._ids)
         rc = self._plugin().add_hook_id(self._h)
         if rc < 0:
+            import errno
             import os
-            raise RuntimeError(f"hook at {self._h.addr:#x}: {os.strerror(-rc)}")
+            reason = ("the engine hooks addresses only under TCG" if -rc == errno.ENOTSUP
+                      else os.strerror(-rc))
+            raise RuntimeError(f"hook at {self._h.addr:#x} not added: {reason} "
+                               f"[{errno.errorcode.get(-rc, -rc)}]")
         self._id = rc
 
     def _remove(self):
@@ -3911,11 +3915,14 @@ class Panda(TaintMixin):
 
     ############# HOOKING MIXINS ###############
 
-    def hook(self, addr, enabled=True, kernel=None, asid=None, cb_type="start_block_exec", observe_only=False,
+    def hook(self, addr, enabled=True, kernel=None, asid=None, *, observe_only=False,
              proc_filter=None, procname=None, pid=None):
         '''
-        Decorate a function to setup a hook: when a guest goes to execute a basic block beginning with addr,
-        the function will be called with args (CPUState, TranslationBlock)
+        Decorate a function to run right before the guest executes the instruction at addr
+        (anywhere in a block): fun(cpu, tb, hook), tb the translated block that holds the
+        instruction, hook the hooks plugin's struct hook (set hook.enabled = False to remove it).
+        kernel=True or False runs it only in kernel or user mode; asid only where
+        current_asid(cpu) equals it.
 
         Process filters (the hooks plugin's README, "Process filters"): proc_filter is a filter id from
         proc_filter_add (or a list of them: any one matches); procname (a name or a list of names) or pid
@@ -3925,46 +3932,33 @@ class Panda(TaintMixin):
         the same one, and removed with the last of them. They need a process provider: without one,
         the hook waits for one, and pandare2 loads osi_isf when it can, as for proc_filter_add.
 
+        observe_only and the arguments after it are keyword-only.
+
         Returns a `Hook` handle, which calls the function when called: `enable()`, `disable()`,
         `delete()`, and `proc_filter` to read or replace its filters later. With enabled=False the
-        hook is added at its first enable().
+        hook is added at its first enable(). A hook the hooks plugin does not add (its process
+        filter is refused, or the engine refuses the address) raises RuntimeError with the reason.
         '''
 
-        self._needs_tcg(f"hook (a {cb_type} callback)")
+        self._needs_tcg("hook")
 
         def decorator(fun):
             if isinstance(fun, (Callback, Hook)):   # stacked decorators: hook the function too
                 fun = fun._fn
-            result = None
-            if cb_type in ("after_block_translate", "before_block_exec", "start_block_exec", "end_block_exec"):
-                hook_cb_type = self.ffi.callback("void(CPUState*, TranslationBlock* , struct hook *)")
-            elif cb_type == "after_block_exec":
-                hook_cb_type = self.ffi.callback("void(CPUState*, TranslationBlock* , uint8_t, struct hook *)")
-            elif cb_type == "before_block_translate":
-                hook_cb_type = self.ffi.callback("void(CPUState* env, target_ptr_t pc, struct hook*)")
-            elif cb_type == "before_block_exec_invalidate_opt":
-                hook_cb_type = self.ffi.callback("bool(CPUState* env, TranslationBlock*, struct hook*)")
-                result = self.ffi.typeof("bool")
-            elif unavailable(cb_type):
-                raise NotImplementedError(f"hook cb_type={cb_type}: {unavailable(cb_type)}")
-            else:
-                raise ValueError(f"hook: cb_type {cb_type!r} is not supported")
-            type_num = getattr(self.libpanda, "PANDA_CB_"+cb_type.upper())
-
             if debug:
                 print("Registering breakpoint at 0x{:x} -> {} == {}".format(addr, fun, 'cdata_cb'))
 
             # Inform the plugin that it has a new breakpoint at addr
-            hook_cb_passed = hook_cb_type(self._catching(fun, 4 if cb_type == "after_block_exec" else 3, result, observe_only=observe_only))
+            hook_cb_passed = self.ffi.callback("void(CPUState*, TranslationBlock*, struct hook*)")(
+                self._catching(fun, 3, None, observe_only=observe_only))
             new_hook = self.ffi.new("struct hook*")
-            new_hook.type = type_num
             new_hook.addr = addr
             if kernel or asid is None:
                 new_hook.asid = 0
             else:
                 new_hook.asid = asid
 
-            setattr(new_hook.cb,cb_type, hook_cb_passed)
+            new_hook.cb = hook_cb_passed
             if kernel:
                 new_hook.km = self.libpanda.MODE_KERNEL_ONLY
             elif kernel == False:

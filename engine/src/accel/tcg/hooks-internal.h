@@ -16,8 +16,9 @@ extern bool tcg_hooks_enabled;
 
 /*
  * Guest virtual pages holding a hook site, as a bitmap indexed by a hash
- * of the page number.  Bits are only ever set.  A false hit costs only
- * PC-relative code on that page.
+ * of the page number.  Adding a site sets its bit; reclaiming the last
+ * site (or mark) under a bit clears it, while no vCPU translates.  A false
+ * hit costs only PC-relative code on that page.
  */
 #define TCG_HOOKS_PAGE_BITS 20
 extern unsigned long tcg_hooks_pages[];
@@ -52,10 +53,57 @@ static inline uint32_t tcg_hooks_cflags(vaddr pc, uint32_t cflags)
 /* Mark the pages of sites inserted before the page size was decided. */
 void tcg_hooks_vcpu_init(CPUState *cpu);
 
-/* Emit the hook call, if @db->pc_next has a site.  After insn_start. */
-void tcg_hooks_gen(DisasContextBase *db);
+/*
+ * Sites are kept per 64-byte chunk of guest virtual addresses, in lists
+ * sorted by pc (hooks.c).  The translator looks a chunk up once per block
+ * and chunk, not per instruction, and then follows a cursor: tcg_hooks_xl
+ * holds the current chunk (c: NULL if it has no site) and its first site
+ * after the block's previous instruction there.  It is read and written
+ * only by the translating thread, inside the RCU read-side critical
+ * section that translation runs in, and refreshed at each block's first
+ * instruction.
+ */
+#define TCG_HOOKS_CHUNK_BITS 6
 
-/* Index a newly linked block (hooks in use), forget all on a flush. */
+typedef struct TCGHookChunk TCGHookChunk;
+typedef struct TCGHookSite TCGHookSite;
+typedef struct TCGHooksXlate {
+    vaddr chunk;
+    const TCGHookChunk *c;
+    const TCGHookSite *next;    /* the cursor */
+    vaddr prev;                 /* the block's previous instruction in this chunk, or -1 */
+    bool prev_exact;            /* false: prev is only below the previous instruction's end */
+} TCGHooksXlate;
+extern __thread TCGHooksXlate tcg_hooks_xl;
+
+void tcg_hooks_gen_chunk(DisasContextBase *db);
+void tcg_hooks_gen_insn(DisasContextBase *db);
+
+/*
+ * Emit the hook calls for @db->pc_next, if it has a site.  After
+ * insn_start, while hooks are in use.  A CF_PCREL block has none: it is
+ * not on a hooked page (tcg_hooks_cflags()).  Elsewhere (every block on
+ * targets without CF_PCREL) the cost is a compare per instruction and a
+ * bitmap test per chunk, plus a lookup per chunk on a hooked page.
+ */
+static inline void tcg_hooks_gen(DisasContextBase *db)
+{
+    if (tb_cflags(db->tb) & CF_PCREL) {
+        return;
+    }
+    if (db->num_insns == 1 ||
+        (db->pc_next >> TCG_HOOKS_CHUNK_BITS) != tcg_hooks_xl.chunk) {
+        tcg_hooks_gen_chunk(db);
+    }
+    if (tcg_hooks_xl.c) {
+        tcg_hooks_gen_insn(db);
+    }
+}
+
+/*
+ * Index a newly linked block that touches a hooked page (hooks in use),
+ * forget all on a flush.
+ */
 void tcg_hooks_tb_linked(TranslationBlock *tb);
 void tcg_hooks_tb_flush(void);
 

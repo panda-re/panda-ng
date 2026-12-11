@@ -22,8 +22,10 @@ PANDAENDCOMMENT */
  * read-side critical section, so a replaced array and a removed hook are freed by the engine after
  * a grace period (panda_free_rcu). Nothing is allocated on a hit.
  *
- * A site stays for the plugin's lifetime once its address is hooked; its engine hook is removed
- * while it has no hooks, and inserted again (with no invalidation) when it gets one.
+ * A site lives while its address has hooks: when the last one goes, its engine hook is removed
+ * and the site is freed after a grace period (on_hit may still be running on it). Hooking the
+ * address again makes a new site; the engine reuses its own site there, if it has not reclaimed
+ * it yet, with no invalidation.
  */
 
 // This needs to be defined before anything is included in order to get
@@ -56,6 +58,8 @@ struct hook_list {
     uint32_t n;
     bool any_asid;          // a hook filters by asid: on_hit reads the asid
     bool any_mode;          // a hook filters by kernel/user mode
+    bool direct;            // one hook, no asid or mode: on_hit's short path while it has no
+                            // process mask (set_hook_proc_mask can set one at any time)
     struct hook *h[];       // the plugin's copies: hooks with an asid first, then asid 0 ones
 };
 
@@ -112,6 +116,7 @@ static void list_finish(hook_list *l)
         l->any_asid |= l->h[i]->asid != 0;
         l->any_mode |= l->h[i]->km != MODE_ANY;
     }
+    l->direct = l->n == 1 && !l->any_asid && !l->any_mode;
 }
 
 // Free the plugin's copy @h after a grace period (a vCPU may still be in its function), and
@@ -130,26 +135,28 @@ static void hook_free(struct hook *h)
 }
 
 // Publish @l (NULL if empty) as @s's hooks, with writers held. The old array is freed after the
-// vCPUs that may be reading it are done. The engine hook follows: removed while there are none.
+// vCPUs that may be reading it are done. A site has hooks only while it has an engine hook
+// (hook_add inserts it first); the engine hook is removed when the last hook goes, and then
+// the site itself is dropped from sites and freed after a grace period (@s is not used again
+// by the caller, but may still be read by an on_hit that is under way).
 static void site_publish(hook_site *s, hook_list *l)
 {
     hook_list *old = s->list;
 
+    assert(!l || s->engine);
     __atomic_store_n(&s->list, l, __ATOMIC_RELEASE);
     panda_free_rcu(old);
-    if (l && !s->engine) {
-        s->engine = panda_address_hook_insert(s->addr, on_hit, s);
-        if (!s->engine) {
-            fprintf(stderr, "hooks: cannot hook 0x%" PRIx64 "\n", s->addr);
-        }
-    } else if (!l && s->engine) {
+    if (!l && s->engine) {
         panda_address_hook_remove(s->engine);
         s->engine = NULL;
+        sites.erase(s->addr);
+        panda_free_rcu(s);
     }
 }
 
-// Drop @s's disabled hooks. From on_hit, which saw one: another vCPU may have dropped it already,
-// so this works on the current array, not on the one the caller read.
+// Drop @s's disabled hooks. From on_hit, which saw one: another vCPU may have dropped it already
+// (and freed @s after a grace period: its list is then NULL), so this works on the current array,
+// not on the one the caller read.
 static void site_drop_disabled(hook_site *s)
 {
     std::lock_guard<std::mutex> g(writers);
@@ -184,33 +191,11 @@ static void site_drop_disabled(hook_site *s)
     site_publish(s, l);
 }
 
-// Call @h's function through the cb member its type names (README.md, "Hook callbacks"). Every
-// hook runs before the instruction at @pc; none is called at a block's translation or exit.
+// Call @h's function: every hook runs right before the instruction at @pc.
 static inline void call_hook(CPUState *cpu, TranslationBlock *tb, uint64_t pc, struct hook *h)
 {
-    switch (h->type) {
-    case PANDA_CB_AFTER_BLOCK_EXEC:
-        if (h->cb.after_block_exec) {
-            h->cb.after_block_exec(cpu, tb, 0 /* TB_EXIT_IDX0 */, h);
-        }
-        break;
-    case PANDA_CB_BEFORE_BLOCK_TRANSLATE:
-        if (h->cb.before_block_translate) {
-            h->cb.before_block_translate(cpu, (target_ptr_t)pc, h);
-        }
-        break;
-    case PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT:
-        if (h->cb.before_block_exec_invalidate_opt) {
-            (void)h->cb.before_block_exec_invalidate_opt(cpu, tb, h);   // nothing to invalidate
-        }
-        break;
-    default:
-        // before_tcg_codegen, start/before/end_block_exec, after_block_translate: (cpu, tb, h);
-        // block_translate, which has no plugin block here, too, as before.
-        if (h->cb.before_tcg_codegen) {
-            h->cb.before_tcg_codegen(cpu, tb, h);
-        }
-        break;
+    if (h->cb) {
+        h->cb(cpu, tb, h);
     }
 }
 
@@ -223,6 +208,23 @@ static void on_hit(CPUState *cpu, uint64_t pc, void *opaque)
     bool drop = false;
 
     if (!l || !__atomic_load_n(&hooking, __ATOMIC_RELAXED)) {
+        return;
+    }
+    if (l->direct && hook_proc_mask(l->h[0]) == 0) {
+        // One hook without a filter, the common case: no loop, no filter, no flags.
+        struct hook *h = l->h[0];
+        if (hook_enabled(h)) {
+            tb = (TranslationBlock *)panda_address_hook_tb(cpu);
+            call_hook(cpu, tb, pc, h);
+            if (panda_event_wanted(hit_event)) {
+                struct panda_hooks_hit_args a = {sizeof(a), cpu, tb, pc, h};
+                panda_event_emit(hit_event, &a);
+            }
+            if (hook_enabled(h)) {
+                return;
+            }
+        }
+        site_drop_disabled(s);
         return;
     }
     target_ulong asid = l->any_asid ? panda_current_asid(cpu) : 0;
@@ -276,10 +278,12 @@ void disable_hooking() {
     __atomic_store_n(&hooking, false, __ATOMIC_RELAXED);
 }
 
+// The same hook: every field the caller sets but addr and enabled. km and context count: the same
+// function with another mode or context is another hook.
 static bool same_hook(const struct hook *a, const struct hook *b)
 {
-    return a->asid == b->asid && a->type == b->type && a->proc_mask == b->proc_mask &&
-           a->cb.before_tcg_codegen == b->cb.before_tcg_codegen;
+    return a->asid == b->asid && a->km == b->km && a->proc_mask == b->proc_mask &&
+           a->context == b->context && a->cb == b->cb;
 }
 
 // Add a copy of @h; with @with_id, give it an id and skip the de-duplication. 0 (added, or the
@@ -299,7 +303,8 @@ static int64_t hook_add(struct hook *h, bool with_id)
     }
     std::lock_guard<std::mutex> g(writers);
     hook_site *&s = sites[h->addr];
-    if (s == NULL) {
+    bool fresh = s == NULL;
+    if (fresh) {
         s = (hook_site *)calloc(1, sizeof(*s));
         assert(s != NULL);
         s->addr = h->addr;
@@ -307,12 +312,29 @@ static int64_t hook_add(struct hook *h, bool with_id)
     hook_list *cur = s->list;
     uint32_t n = cur ? cur->n : 0, at = n;
 
-    // The same function at the same address, asid, process mask and type is added once
-    // (syscalls2 adds its return hook on every system call). A hook with a spec gets a filter of
-    // its own: it is always added.
+    // The same hook at the same address is added once (syscalls2 adds its return hook on every
+    // system call). A hook with a spec gets a filter of its own: it is always added.
     for (uint32_t i = 0; !with_id && h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
             return 0;
+        }
+    }
+    if (!s->engine) {
+        // The site's first hook: the engine must take the address before the hook is added.
+        // The engine names the reason (once); the caller gets it as an errno.
+        errno = 0;
+        s->engine = panda_address_hook_insert(s->addr, on_hit, s);
+        if (!s->engine) {
+            int err = errno > 0 ? errno : EINVAL;
+            if (fresh) {
+                // never had an engine hook: no vCPU can hold it
+                free(s);
+                sites.erase(h->addr);
+            }
+            if (owned >= 0) {
+                panda_proc_filter_remove(owned);
+            }
+            return -err;
         }
     }
     struct hook_copy *c = (struct hook_copy *)malloc(sizeof(*c));
@@ -428,15 +450,17 @@ void uninit_plugin(void *self) {
     // translated code no longer calls into this plugin, and leave the frees to the engine.
     disable_hooking();
     std::lock_guard<std::mutex> g(writers);
+    std::vector<hook_site *> all;
     for (auto &it : sites) {
-        hook_site *s = it.second;
+        all.push_back(it.second);
+    }
+    for (hook_site *s : all) {
         if (s->list) {
             for (uint32_t i = 0; i < s->list->n; i++) {
                 hook_free(s->list->h[i]);
             }
         }
-        site_publish(s, NULL);
-        panda_free_rcu(s);
+        site_publish(s, NULL);          // frees every site: each has hooks
     }
     sites.clear();
     hit_event = NULL;

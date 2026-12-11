@@ -16,8 +16,7 @@ It checks:
 - a subscriber gets the struct (size, cpu, block, pc, hook) after the hook's function, once per
   hook that ran, and nothing when disabled; without subscribers nothing is emitted;
 - the filters (asid, kernel/user mode) and the order (hooks with an asid first);
-- each hook type is called through the cb member its type names (after_block_exec with an exit
-  code, before_block_translate with the address);
+- a hook is called as (cpu, the block holding the instruction, the hook);
 - the bookkeeping: one engine hook per address, removed when its last hook goes and inserted
   again by the next add; a duplicate add_hook is ignored and a disabled one is not added; a hook
   disabled in its function, or from outside, is removed; add_hook from inside a hook at the same
@@ -135,6 +134,7 @@ struct PandaAddressHook { uint64_t pc; panda_address_hook_fn fn; void *opaque; b
 static std::map<uint64_t, std::vector<PandaAddressHook *>> engine;
 static std::vector<PandaAddressHook *> engine_all;
 static int inserts, removes;
+static int refuse;                      /* nonzero: panda_address_hook_insert fails with this errno */
 static TranslationBlock *running_tb;
 static std::vector<void *> deferred;
 static int frees;
@@ -142,6 +142,10 @@ static int frees;
 extern "C" PandaAddressHook *panda_address_hook_insert(uint64_t pc, panda_address_hook_fn fn,
                                                        void *opaque)
 {
+    if (refuse) {
+        errno = refuse;
+        return NULL;
+    }
     PandaAddressHook *h = new PandaAddressHook{pc, fn, opaque, true};
     engine[pc].push_back(h);
     engine_all.push_back(h);
@@ -266,8 +270,8 @@ static void fa(CPUState *cpu, TranslationBlock *tb, struct hook *h)
     note(h->context ? (const char *)h->context : "a", h->addr);
 }
 static void fb(CPUState *cpu, TranslationBlock *tb, struct hook *h) { note("b", h->addr); }
-/* Two more like fa: a duplicate is the same function at the same address, asid and type, whatever
- * its mode (as the old plugin's std::set compared them). */
+/* Two more like fa, for hooks of another mode. A duplicate is the same function, asid, mode,
+ * process mask and context at the same address. */
 static void fk(CPUState *cpu, TranslationBlock *tb, struct hook *h) { fa(cpu, tb, h); }
 static void fu(CPUState *cpu, TranslationBlock *tb, struct hook *h) { fa(cpu, tb, h); }
 static void fonce(CPUState *cpu, TranslationBlock *tb, struct hook *h)
@@ -299,8 +303,7 @@ static struct hook mk(uint64_t addr, void (*fn)(CPUState *, TranslationBlock *, 
     memset(&h, 0xa5, sizeof(h));            /* as syscalls2 leaves context: unset */
     h.addr = addr;
     h.asid = asid;
-    h.type = PANDA_CB_START_BLOCK_EXEC;
-    h.cb.before_tcg_codegen = fn;
+    h.cb = fn;
     h.km = km;
     h.enabled = true;
     h.context = (void *)ctx;
@@ -447,7 +450,7 @@ int main(void)
     struct hook s2 = mk(0x500000, fa, 0x1000, MODE_ANY, "asid1000");
     struct hook s3 = mk(0x500000, fk, 0, MODE_KERNEL_ONLY, "kernel");
     struct hook s4 = mk(0x500000, fu, 0, MODE_USER_ONLY, "user");
-    struct hook s6 = mk(0x500000, fa, 0, MODE_KERNEL_ONLY, "dup");     /* s1's duplicate */
+    struct hook s6 = mk(0x500000, fa, 0, MODE_ANY, "any");             /* s1's duplicate */
     struct hook s5 = mk(0x500000, fa, 0x2000, MODE_USER_ONLY, "asid2000user");
     add_hook(&s1); add_hook(&s2); add_hook(&s3); add_hook(&s4); add_hook(&s5); add_hook(&s6);
     CHECK(panda_sub_enable(sub, false), "quiet");
@@ -524,7 +527,7 @@ int main(void)
     CHECK(joined() == "once@7340032 event@7340032", "once");
     CHECK(seen_.n == 1 && !seen_.hook_enabled, "the event after the hook disabled itself");
     CHECK(live_engine_hooks(0x700000) == 0 && removes == 1, "engine hook removed");
-    CHECK(sites[0x700000]->list == NULL, "no hooks left");
+    CHECK(sites.count(0x700000) == 0, "no hooks left: the site goes");
     hit(&user, 0x700000);
     CHECK(joined() == "", "gone");
     grace();
@@ -577,27 +580,48 @@ int main(void)
     hit(&user, 0x400100);
     CHECK(joined() == "a@4194560 b@4194560", "enabled");
 
-    /* Each type is called through the cb member it names: after_block_exec with an exit code
-     * (0), before_block_translate with the hooked address, invalidate_opt's result ignored. */
-    struct hook ta = mk(0xb00000, NULL), tt = mk(0xb00000, NULL), ti = mk(0xb00000, NULL);
-    ta.type = PANDA_CB_AFTER_BLOCK_EXEC;
-    ta.cb.after_block_exec = [](CPUState *, TranslationBlock *tb, uint8_t code, struct hook *h) {
-        CHECK(code == 0 && tb == &tbs[2], "after_block_exec arguments");
-        note("abe", h->addr);
-    };
-    tt.type = PANDA_CB_BEFORE_BLOCK_TRANSLATE;
-    tt.cb.before_block_translate = [](CPUState *, target_ptr_t pc, struct hook *h) {
-        CHECK(pc == h->addr, "before_block_translate pc");
-        note("bbt", pc);
-    };
-    ti.type = PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT;
-    ti.cb.before_block_exec_invalidate_opt = [](CPUState *, TranslationBlock *, struct hook *h) {
-        note("inv", h->addr);
-        return true;
-    };
-    add_hook(&ta); add_hook(&tt); add_hook(&ti);
+    /* One signature: (cpu, the block holding the instruction, the plugin's copy of the hook). */
+    struct hook ta = mk(0xb00000, [](CPUState *cpu, TranslationBlock *tb, struct hook *h) {
+        CHECK(cpu == expect_cpu && tb == &tbs[2] && h->addr == 0xb00000, "hook arguments");
+        note("arg", h->addr);
+    });
+    add_hook(&ta);
     hit(&user, 0xb00000, 2);
-    CHECK(joined() == "abe@11534336 bbt@11534336 inv@11534336", "types");
+    CHECK(joined() == "arg@11534336", "arguments");
+
+    /* The engine refuses the address (KVM): add_hook and add_hook_id return its errno, and
+     * nothing is left: no site, no copy, no id, no filter, and no message of the plugin's. */
+    refuse = ENOTSUP;
+    ins = inserts;
+    struct hook rf = mk(0xc00000, fa);
+    CHECK(add_hook(&rf) == -ENOTSUP, "add_hook refused");
+    CHECK(add_hook(&rf) == -ENOTSUP, "refused again");
+    CHECK(add_hook_id(&rf) == -ENOTSUP, "add_hook_id refused");
+    size_t ids = by_id.size();
+    CHECK(sites.count(0xc00000) == 0, "no site left");
+    PandaProcFilterSpec rspec = {2 /* NAME */, 0, 0, "busybox"};
+    struct hook rp = mk(0xc00000, fa);
+    rp.proc = &rspec;
+    provider = true;
+    CHECK(add_hook(&rp) == -ENOTSUP && filters == 0, "the spec's filter is removed again");
+    provider = false;
+    CHECK(by_id.size() == ids && sites.count(0xc00000) == 0, "no id, no site");
+    /* An address that had hooks and lost them: its site stays, still without hooks. */
+    struct hook ro = mk(0xd00000, fonce);
+    refuse = 0;
+    add_hook(&ro);
+    hit(&user, 0xd00000);
+    joined();
+    CHECK(sites.count(0xd00000) == 0, "emptied: the site goes");
+    refuse = EINVAL;
+    CHECK(add_hook(&ro) == -EINVAL, "an emptied address refused");
+    CHECK(sites.count(0xd00000) == 0, "no site is left");
+    refuse = 0;
+    CHECK(add_hook(&ro) == 0 && live_engine_hooks(0xd00000) == 1, "and takes a hook later");
+    hit(&user, 0xd00000);
+    CHECK(joined() == "once@13631488", "which runs");
+    CHECK(inserts == ins + 2, "inserts: %d", inserts - ins);
+    grace();
 
     /* Unload: no engine hook is left, the frees are the engine's, nothing leaks. */
     CHECK(panda_unsubscribe(sub), "unsubscribe");
