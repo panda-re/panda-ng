@@ -337,7 +337,7 @@ with tempfile.TemporaryDirectory(prefix='lifecycle-static-') as temp:
 #include <stdio.h>
 #include <string.h>
 #define TARGET_ARM 1
-#define RUN_STATE_RESTORE_VM 1
+#define RUN_STATE_PAUSED 1
 #define SHUTDOWN_CAUSE_SNAPSHOT_LOAD 2
 #define DIV_ROUND_UP(a,b) (((a)+(b)-1)/(b))
 #define ARM_CPU(c) (c)
@@ -368,7 +368,7 @@ static bool fast_tracking_ok(void) { return tracking; }
 static int fast_arm(void) { return arm_rc; }
 static unsigned page_size(void) { return 4096; }
 static void *qemu_ram_get_host_addr(void *rb) { return rb; }
-static void tb_flush__exclusive_or_serial(void) {}
+static void fast_copy_block(FastBlock *b) { memcpy(b->rb, b->copy, b->len); }
 static void fast_rearm(void) {}
 static uint64_t fast_compare_restore(FastBlock *b) { memcpy(b->rb, b->copy, b->len); return 1; }
 static uint64_t fast_walk(FastBlock *b, bool restore) { return fast_compare_restore(b); }
