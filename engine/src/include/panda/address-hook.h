@@ -13,9 +13,10 @@
  * up), and the pages that held only those go back to CF_PCREL sharing.
  *
  * @pc must be where an instruction starts (on arm, a Thumb instruction's address without the Thumb
- * bit). A hook inside an instruction is never called: the engine warns once when it translates
- * that instruction and the one after it in the same block. A MIPS branch delay slot works: its
- * hook runs before the delay-slot instruction, after the branch was decided.
+ * bit). A hook inside an instruction is not called when that instruction runs (code that jumps to
+ * the address itself, as x86 code that skips a lock prefix does, still calls it): the engine warns
+ * once when it translates that instruction and the one after it in the same block. A MIPS branch
+ * delay slot works: its hook runs before the delay-slot instruction, after the branch was decided.
  *
  * TCG only: once the accelerator is known and is not TCG (KVM), panda_address_hook_insert()
  * returns NULL. Hooks inserted before the accelerator was chosen are kept but never called under

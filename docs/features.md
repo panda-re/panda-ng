@@ -21,7 +21,7 @@ ubuntu-24.04 images (see
 | [Rust plugins](#rust) | experimental | TCG | **untested** |
 | [Operating system introspection](#osi) | supported | TCG | x86_64, aarch64, riscv64, arm, mips64 |
 | [System calls](#syscalls) | supported | TCG | x86_64, aarch64, riscv64, arm, i386, mips, mipsel, mips64, mips64el, ppc, ppc64 |
-| [Address hooks](#hooks) | supported | TCG | x86_64, aarch64, arm, riscv64, mips, ppc64 |
+| [Address hooks](#hooks) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, loongarch64, mips, mipsel, mips64, mips64el, ppc, ppc64 |
 | [Guest hypercalls](#hypercalls) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
 | [Record and replay](#record-replay) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | **untested** |
