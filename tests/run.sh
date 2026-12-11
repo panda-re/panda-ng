@@ -8,7 +8,7 @@
 # Images are built by pandare2.mkimage (tests/README.md). Arguments are image jsons or directories
 # of them. Environment:
 #   PANDA_PYTHON  Python with pandare2 (default: panda-python from PATH)
-#   TESTS         space-separated test names (default: the 28 in DEFAULT_TESTS)
+#   TESTS         space-separated test names (default: the 29 in DEFAULT_TESTS)
 #   OUT           results and logs (default: $TMPDIR/panda-tests-<time>)
 #   TIMEOUT       seconds per test (default 1800)
 #   JOBS          images run at once (default: all)
@@ -22,7 +22,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DEFAULT_TESTS="guest api osi_isf blocks block_activation block_toggle callbacks calls mem mmio late reset teardown asidstory tbpc
-  hookalias hooks_rr rr rrcb rrstop rrload fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors"
+  hookalias hooks_rr rr rrcb rrstop rrload rr_tsc fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors"
 TESTS=${TESTS:-$DEFAULT_TESTS}
 TIMEOUT=${TIMEOUT:-1800}
 OUT=${OUT:-${TMPDIR:-/tmp}/panda-tests-$(date +%Y%m%d-%H%M%S)}
@@ -100,7 +100,7 @@ run_one() {
 
   local args=("$work/img/$name.json")
   # The rr tests take a work dir for their recordings.
-  case $test in rr | rrcb | rrstop | rrload | rr_blocks) mkdir -p "$work/rr" && args+=("$work/rr") ;; esac
+  case $test in rr | rrcb | rrstop | rrload | rr_tsc | rr_blocks) mkdir -p "$work/rr" && args+=("$work/rr") ;; esac
   # rrcb compares icounts across record/replay; on aarch64/riscv64 the guest's reads of it are
   # not yet exact ("Bad icount read"), so those images check callbacks without it.
   local env=(TMPDIR="$tmp")

@@ -25,6 +25,11 @@ each disk; make it read-only or put it behind a blkreplay node. On targets witho
 blkreplay disk, pandare2 warns at startup. Runs that never record don't need the capability, and
 pay nothing for it; without it, starting a recording is refused.
 
+A replay needs the same `rr-ready=on`, which `Panda.run_replay` adds. On x86 it also runs the
+TSC at the rate the recording ran it at, which the start snapshot carries; a replaying process
+started without `rr-ready` can't, and `x-rr-begin-replay` refuses such a recording
+(`replay it with -accel tcg,rr-ready=on`).
+
 The engine refuses the capability at startup, saying why, when the command line can't be
 recorded: an accelerator other than TCG, `thread=multi`, more than one vCPU, `-snapshot`,
 `-rtc base=localtime`, or a vhost backend (`vhost=on`, vhost-user, vhost-vdpa), which handles
@@ -270,5 +275,6 @@ recording, on x86_64 and aarch64.
   reliable yet: the test suite skips that check there (`RRCB_NO_ICOUNT=1`).
 
 The tests are `tests/rr.py`, `rrcb.py`, `rrstop.py` (several recordings in one process),
-`rrload.py` (the refused loads) and `rr_blocks.py`. The [features page](../features.md#record-replay)
+`rrload.py` (the refused loads), `rr_tsc.py` (the TSC rate a load picks, and the refused
+replay without `rr-ready`) and `rr_blocks.py`. The [features page](../features.md#record-replay)
 lists the engine patches record and replay rest on.
