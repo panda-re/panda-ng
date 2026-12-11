@@ -309,7 +309,7 @@ static G_NORETURN void inj_enter(CPUState *cs, int abi, uint64_t ret_pc, const P
     inj_set_call(cs, abi, c);
     env->exception.syndrome = is_a64(env) ? syn_aa64_svc(0) : syn_aa32_svc(0, env->thumb);
     inj_set_pc(cs, ret_pc);
-    env->exception.target_el = 1;
+    env->exception.target_el = exception_target_el(env);    /* EL2 under a VHE kernel */
     panda_inject_raising = true;        /* not the program's call: no entry reported */
     cs->exception_index = EXCP_SWI;
     cpu_loop_exit(cs);
@@ -403,7 +403,7 @@ static int inj_user(CPUState *cs, uint64_t *sp, int *abi)
         return 0;
     }
     if (env->hflags & MIPS_HFLAG_M16) {
-        return -1;
+        return 0;                       /* MIPS16 or microMIPS code: wait for a boundary in MIPS32 */
     }
     if (env->hflags & MIPS_HFLAG_BMASK) {
         return 0;
