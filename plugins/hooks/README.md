@@ -10,7 +10,9 @@ address can be anywhere in a block, not just its start. pandare2's `panda.hook` 
 It is built on the engine's address hooks (`panda/address-hook.h`, over `accel/tcg/hooks.c`): one
 engine hook per hooked address, whose callback filters the hooks added there by asid,
 kernel/user mode and process, in C, and calls them. Code on pages without hooks is not instrumented and keeps
-its shared (CF_PCREL) translations. TCG only: under KVM hooks are accepted and never run.
+its shared (CF_PCREL) translations. TCG only: once the machine runs under KVM, the engine refuses
+a new hooked address and `add_hook` returns `-ENOTSUP` (below). Hooks added before the
+accelerator is known are kept but never run under KVM.
 
 Arguments
 ---------
@@ -39,8 +41,14 @@ int add_hook(struct hook*)
 Adds a hook. The plugin copies the struct, so the caller's copy can go away, and changes to it
 after `add_hook` returns do nothing: to disable a hook, set `enabled = false` on the `struct hook`
 its callback gets (the plugin's copy), from the callback or from a pointer kept from it. Returns 0, or a
-negative errno when the hook's process filter spec is refused (`-EOPNOTSUPP`: the provider
-cannot follow tasks; `-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec); the hook is then not added.
+negative errno when the hook is not added:
+
+- its process filter spec is refused (`-EOPNOTSUPP`: the provider cannot follow tasks;
+  `-ENOSPC`: 64 filters registered; `-EINVAL`: a bad spec);
+- the engine refuses the address (`panda_address_hook_insert` returns NULL): `-ENOTSUP` once the
+  machine runs under an accelerator other than TCG (KVM). The engine prints the reason once.
+
+Nothing of a refused hook is left behind: no copy, no filter, and the address stays unhooked.
 
 Adding the same hook at the same address again is ignored while the first is enabled: the same
 function, `asid`, `km`, `proc_mask` and `context`. The same function with another `context` or
@@ -202,8 +210,12 @@ disabling it from its own function. `add_hook_id` adds the hook the same way and
 | `int set_hook_proc_mask(int64_t id, uint64_t proc_mask)` | replace its `proc_mask` (0: every process); a filter made for its `proc` spec is kept, but its bit is not set again |
 | `bool hook_live(int64_t id)` | whether it is still there: false once removed, disabled in its function, or the plugin unloaded |
 
-`remove_hook` and `set_hook_proc_mask` return 0, or `-ENOENT` once the hook is gone. All of them
-can be called from any thread, including from a hook's function. An id is never reused.
+`remove_hook` and `set_hook_proc_mask` return 0, or `-ENOENT` once the plugin has dropped the
+hook: after `remove_hook`, or after a hit at its address found it disabled (a hook disabled in its
+function is dropped as that function returns). A hook disabled from outside its function is
+dropped at its address's next hit; until then `remove_hook` removes it and returns 0, and
+`hook_live` already returns false. All of them can be called from any thread, including from a
+hook's function. An id is never reused.
 
 pandare2's `panda.hook` uses them: it returns a `Hook` handle, with `enable()`, `disable()`,
 `delete()` and a `proc_filter` to read or replace:
@@ -229,7 +241,9 @@ def h(cpu, tb, hook):
 `panda.hook(addr, enabled=True, kernel=None, asid=None, observe_only=False, proc_filter=None,
 procname=None, pid=None)`: `kernel=True` or `False` sets `km`, `asid` filters as above, and the
 last three set a process filter ("Process filters"). It returns a `Hook` handle ("Hooks by id"),
-which calls the function when called. It no longer takes `cb_type`.
+which calls the function when called. It no longer takes `cb_type`. A hook the plugin does not
+add raises RuntimeError with the reason; under KVM `panda.hook` raises NotImplementedError before
+it gets there.
 `python/examples/proc_start.py` hooks each program's entry point.
 
 From C, as `osi_linux` does:

@@ -32,8 +32,9 @@ child process:
 - thumb (arm): a hook at a Thumb instruction's address (th0) fires once per round; one at the
   address with the Thumb bit set (th1 | 1) is inside an instruction: it never fires, and the
   engine says so.
-- kvm (x86_64, smp 1): under KVM, panda_address_hook_insert() refuses a hook (NULL) instead of
-  accepting one that would never be called (pandare2's panda.hook raises already).
+- kvm (x86_64, smp 1): under KVM, panda_address_hook_insert() refuses a hook (NULL, errno
+  ENOTSUP) instead of accepting one that would never be called; the hooks plugin's add_hook and
+  add_hook_id return -ENOTSUP (each time), and pandare2's panda.hook raises.
 """
 import argparse
 import json
@@ -311,10 +312,26 @@ def case_thumb(L):
 
 
 def case_kvm():
+    import errno
     h = engine.panda_address_hook_insert(0x1000, ffi.cast("void *", 1), ffi.NULL)
+    err = ffi.errno
     C.check("panda_address_hook_insert refuses under KVM", h == ffi.NULL, h)
+    C.check("with errno ENOTSUP", err == errno.ENOTSUP, err)
     if h != ffi.NULL:
         engine.panda_address_hook_remove(h)
+    # The hooks plugin passes the refusal on: nothing is added, and the caller gets -ENOTSUP.
+    panda.load_plugin("hooks")
+    hooks = panda.plugins["hooks"]
+    fn = panda.ffi.callback("void(CPUState*, TranslationBlock*, struct hook*)")(lambda *a: None)
+    sh = panda.ffi.new("struct hook *")
+    sh.addr, sh.cb, sh.km, sh.enabled = 0x1000, fn, panda.libpanda.MODE_ANY, True
+    rcs = [hooks.add_hook(sh), hooks.add_hook(sh), hooks.add_hook_id(sh)]
+    C.check("add_hook, again, and add_hook_id return -ENOTSUP", rcs == [-errno.ENOTSUP] * 3, rcs)
+    try:
+        panda.hook(0x1000)(lambda cpu, tb, h: None)
+        C.check("panda.hook raises under KVM", False, "accepted")
+    except NotImplementedError as e:
+        C.check("panda.hook raises under KVM, naming TCG", "TCG" in str(e), str(e))
 
 
 @panda.queue_blocking

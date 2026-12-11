@@ -371,8 +371,12 @@ class Hook:
         self._h.proc_mask = sum(1 << i for i in self._ids)
         rc = self._plugin().add_hook_id(self._h)
         if rc < 0:
+            import errno
             import os
-            raise RuntimeError(f"hook at {self._h.addr:#x}: {os.strerror(-rc)}")
+            reason = ("the engine hooks addresses only under TCG" if -rc == errno.ENOTSUP
+                      else os.strerror(-rc))
+            raise RuntimeError(f"hook at {self._h.addr:#x} not added: {reason} "
+                               f"[{errno.errorcode.get(-rc, -rc)}]")
         self._id = rc
 
     def _remove(self):
@@ -3930,7 +3934,8 @@ class Panda(TaintMixin):
 
         Returns a `Hook` handle, which calls the function when called: `enable()`, `disable()`,
         `delete()`, and `proc_filter` to read or replace its filters later. With enabled=False the
-        hook is added at its first enable().
+        hook is added at its first enable(). A hook the hooks plugin does not add (its process
+        filter is refused, or the engine refuses the address) raises RuntimeError with the reason.
         '''
 
         self._needs_tcg("hook")
