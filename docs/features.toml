@@ -489,10 +489,11 @@ tested_on = ["x86_64", "aarch64"]
 summary = """
 Write guest virtual memory only where the running task's own user-mode store could, without a
 fault: never a read-only page, a read-only file's page cache, the shared zero page or a
-copy-on-write page another process shares. All of it or nothing.
+copy-on-write page another process shares. All of it or nothing. A read the same way
+(panda_guest_read_virt_user) never returns a kernel page.
 """
-limits = "TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Refused during record/replay."
-api = ["c:panda_guest_write_virt_user", "py:Guest.write_virt_user"]
+limits = "TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Writes are refused during record/replay; reads are not."
+api = ["c:panda_guest_write_virt_user", "c:panda_guest_read_virt_user", "py:Guest.write_virt_user", "py:Guest.read_virt_user"]
 tests = ["tests/guest_write_user.py"]
 patches = ["0013-0017"]
 

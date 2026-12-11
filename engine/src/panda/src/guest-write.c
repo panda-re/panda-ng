@@ -121,6 +121,25 @@ GuestWriteResult panda_guest_write_virt_user(CPUState *cpu, uint64_t addr,
     return r == QEMU_PLUGIN_VADDR_OK ? GUEST_WRITE_OK : GUEST_WRITE_EFAULT;
 }
 
+GuestWriteResult panda_guest_read_virt_user(CPUState *cpu, uint64_t addr, void *buf,
+                                            size_t len)
+{
+    GByteArray *b;
+    bool ok;
+
+    if (!cpu || !buf || !len || len > INT_MAX || cpu != current_cpu) {
+        return GUEST_WRITE_EINVAL;
+    }
+    b = g_byte_array_new();
+    ok = qemu_plugin_read_memory_vaddr_fault(addr, b, len, QEMU_PLUGIN_VADDR_USER, false) ==
+         QEMU_PLUGIN_VADDR_OK && b->len == len;
+    if (ok) {
+        memcpy(buf, b->data, len);
+    }
+    g_byte_array_unref(b);
+    return ok ? GUEST_WRITE_OK : GUEST_WRITE_EFAULT;
+}
+
 GuestWriteResult panda_guest_write_phys(uint64_t addr, const void *buf, size_t len)
 {
     int admitted = guest_admit(NULL, len);
