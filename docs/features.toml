@@ -481,6 +481,22 @@ tests = ["engine/tests/guest/run.sh", "engine/tests/guest/kvm.sh"]
 patches = ["0013-0017", "0031", "0033"]
 
 [[feature]]
+id = "guest-write-user"
+name = "Guest writes with the task's own permissions"
+status = "engine"
+accel = ["TCG"]
+tested_on = ["x86_64", "aarch64"]
+summary = """
+Write guest virtual memory only where the running task's own user-mode store could, without a
+fault: never a read-only page, a read-only file's page cache, the shared zero page or a
+copy-on-write page another process shares. All of it or nothing.
+"""
+limits = "TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Refused during record/replay."
+api = ["c:panda_guest_write_virt_user", "py:Guest.write_virt_user"]
+tests = ["tests/guest_write_user.py"]
+patches = ["0013-0017"]
+
+[[feature]]
 id = "engine-hooks"
 name = "Translation-time hooks and register pointers"
 status = "engine"

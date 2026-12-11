@@ -71,6 +71,16 @@ class Guest:
         self._check(self._panda.libpanda.panda_guest_write_virt(cpu, addr, data, len(data)),
                     f"guest.write_virt({addr:#x})")
 
+    def write_virt_user(self, cpu, addr, data):
+        '''Write bytes at a guest virtual address only as the task's own user-mode store could:
+        never a read-only page, the shared zero page or a copy-on-write page another process
+        shares; all of it or nothing (GuestWriteFault), never a fault. From cpu's own thread,
+        in the address space current on it; refused under record/replay.'''
+        self._admit("guest.write_virt_user")
+        data = bytes(data)
+        self._check(self._panda.libpanda.panda_guest_write_virt_user(cpu, addr, data, len(data)),
+                    f"guest.write_virt_user({addr:#x})")
+
     def write_phys(self, addr, data):
         '''Write bytes at a guest physical address (RAM only).'''
         self._admit("guest.write_phys")
