@@ -23,7 +23,8 @@ Threads inside a long injected call (a nanosleep injected into other sleeps the 
 
 Sessions at a user-mode boundary (the arches with a tests/programs/inject_target.c build): the
 program spins in user mode with two copies of a value in registers (and, unless --no-signals, a
-timer signal whose handler longjmps). Sessions by address space, from this thread, another Python
+timer signal whose handler longjmps). Sessions by address space (by task key on MIPS, whose
+kernel changes an address space's ASID), from this thread, another Python
 thread and a kernel-mode callback (asid_changed), each getpid + getppid + gettid; and the HyDE
 sequence again. The engine refuses fork-like calls by number, for C callers too: clone by number
 through panda.inject, and through panda_inject_submit() directly, end with EFORK and the program
@@ -90,11 +91,25 @@ if SC2:
 
 from programs.inject_programs import PROGRAMS  # noqa: E402
 from pandare2.inject import (syscall, InjectFailed, InjectRefused, InjectTimeout,  # noqa: E402
-                             InjectAbandoned, InjectCancelled, EFORK)
+                             InjectAbandoned, InjectCancelled, EFORK, ETIMEDOUT)
 from pandare2.inject_numbers import NUMBERS  # noqa: E402
 
+# MIPS and LoongArch Linux give a running address space a new ASID when they flush a large range
+# of it (drop_mmu_context: the HyDE munmap does) and at rollover, and LoongArch's ASIDs are per
+# vCPU: an ASID target goes stale. On MIPS the program is targeted by its task key (syscalls2
+# loads the linux_task locator). LoongArch has no task key: the program reports its ASID again
+# from its loop, and a session that timed out on one it left is submitted again.
+BY_TASK = arch.startswith("mips")
+REFRESH = arch == "loongarch64"
+if BY_TASK:       # the engine's panda_task_key, which the bindings don't declare
+    import cffi  # noqa: E402
+    tk_ffi = cffi.FFI()
+    tk_ffi.cdef("uint32_t panda_task_key(void *cpu, uint64_t *key);")
+    tk_lib = tk_ffi.dlopen(panda.libpanda_path)
+
 st = dict(lock=threading.Lock(), sleeper=None,
-          pt_asid=None, ready=threading.Event(), done=threading.Event(), done_args=None,
+          pt_asid=None, pt_task=None, ready=threading.Event(), done=threading.Event(),
+          done_args=None,
           counts={}, outstanding=0, alldone=threading.Event(), k_budget=0, kb_budget=0, pids=set(),
           fork_refused=None, arms={}, kaddr=None)
 
@@ -243,7 +258,14 @@ def hc(cpu):
     op, a, b = (panda.arch.get_arg(cpu, i, convention="syscall") for i in range(2, 5))
     if op == 1:                                          # READY
         st["pt_asid"] = panda.current_asid(cpu)
+        if BY_TASK:
+            k = tk_ffi.new("uint64_t *")
+            c = tk_ffi.cast("void *", int(panda.ffi.cast("uintptr_t", cpu)))
+            if tk_lib.panda_task_key(c, k) in (2, 3):                # REG, WORD
+                st["pt_task"] = k[0]
         st["ready"].set()
+    elif op == 3:                                        # ALIVE (loongarch64): its ASID now
+        st["pt_asid"] = panda.current_asid(cpu)
     elif op == 2:                                        # DONE
         st["done_args"] = (a, b)
         st["done"].set()
@@ -263,13 +285,34 @@ def ids(ctx):
     return pid, ppid, tid
 
 
-def submit(ctx):
+def target():
+    """The spinning program as a session target"""
+    if st["pt_task"]:
+        return dict(task=st["pt_task"])
+    return dict(asid=st["pt_asid"])
+
+
+def on_program(gen, timeout=30, wait=120):
+    """A session on the program; its result. REFRESH: again on the program's current ASID when
+    it timed out on one the program left"""
+    tries = 10 if REFRESH else 1
+    for i in range(tries):
+        try:
+            return panda.inject(gen, timeout=3 if REFRESH else timeout, **target()).result(wait)
+        except InjectTimeout:
+            if i == tries - 1:
+                raise
+
+
+def submit(ctx, tries=0):
     with st["lock"]:
         st["outstanding"] += 1
         st["alldone"].clear()
 
     def done(r, e):
-        if e is None:
+        if REFRESH and isinstance(e, InjectTimeout) and tries < 5:
+            submit(ctx, tries + 1)
+        elif e is None:
             with st["lock"]:
                 st["pids"].add(r[0])
             count(ctx, "ok")
@@ -280,7 +323,7 @@ def submit(ctx):
             if st["outstanding"] == 0:
                 st["alldone"].set()
     try:
-        panda.inject(ids, asid=st["pt_asid"], timeout=30).done(done)
+        panda.inject(ids, timeout=10 if REFRESH else 30, **target()).done(done)
     except Exception as e:
         count(ctx, "refused:" + type(e).__name__)
         with st["lock"]:
@@ -455,7 +498,7 @@ def long_calls():
             f"{b.get('e')!r}, {len(b['res'])} ended")
 
 
-def forks(asid):
+def forks():
     """fork-like calls by number: refused by the engine, through pandare2 and from C"""
     abi = None
 
@@ -465,7 +508,7 @@ def forks(asid):
         yield syscall(ctx.number("clone"))      # a number: pandare2 doesn't look at it
         return "injected"
     try:
-        r = panda.inject(by_number, asid=asid, timeout=30).result(60)
+        r = on_program(by_number, wait=60)
         C.check("clone by number: refused by the engine (EFORK)", False, repr(r))
     except InjectRefused as e:
         C.check("clone by number: refused by the engine (EFORK)", e.status == EFORK, repr(e))
@@ -490,8 +533,15 @@ def forks(asid):
     nxt = ffi.callback("int(void *, CPUState *, PandaInjectStep *, PandaInjectCall *)", c_next)
     done = ffi.callback("void(void *, uint64_t, int)", c_done)
     sid = ffi.new("uint64_t *")
-    q = lib.panda_inject_submit(0, asid, 30 * 10**9, nxt, done, ffi.NULL, sid)
-    ok = q == 1 and box["ev"].wait(60)
+    for _ in range(10 if REFRESH else 1):
+        box["ev"].clear()
+        box["calls"].clear()
+        tgt = target()
+        q = lib.panda_inject_submit(1 if "task" in tgt else 0, tgt.get("task") or tgt["asid"],
+                                    (3 if REFRESH else 30) * 10**9, nxt, done, ffi.NULL, sid)
+        ok = q == 1 and box["ev"].wait(60)
+        if not ok or box.get("status") != ETIMEDOUT:
+            break
     C.check("clone from C (panda_inject_submit): refused by the engine (EFORK)",
             ok and box.get("status") == EFORK and box["calls"] == [0],
             f"submit {q} status {box.get('status')} next() calls {box['calls']}")
@@ -501,28 +551,28 @@ def boundary():
     """Sessions by address space into a spinning program"""
     agent.put("/tmp/pt", gzip.decompress(base64.b64decode(PROGRAMS[prog])))
     secs = 8 + opt.stress // 100
-    agent.run(f"(/tmp/pt /tmp {secs} spin {'nosig' if nosig else 'sig'} > /tmp/pt.out 2>&1; "
-              "echo exit=$? >> /tmp/pt.out) &")
+    # The program starts after the agent's shell has exited: a guest kernel may leave the shell
+    # waiting until the spinning program ends (mips64), and the agent with it
+    agent.run(f"(sleep 1; /tmp/pt /tmp {secs} spin {'nosig' if nosig else 'sig'} > /tmp/pt.out "
+              "2>&1; echo exit=$? >> /tmp/pt.out) < /dev/null > /dev/null 2>&1 &")
     if not st["ready"].wait(120):
         C.check("program ready", False, "no READY hypercall")
         return
-    asid = st["pt_asid"]
-    progress(f"inject: program asid {asid:#x}")
-    s = panda.inject(hyde("/tmp/inj.txt"), asid=asid, timeout=30)
+    progress(f"inject: program asid {st['pt_asid']:#x} task key {st['pt_task'] or 0:#x}")
     try:
-        r = s.result(120)
+        r = on_program(hyde("/tmp/inj.txt"))
         C.check("boundary: the HyDE sequence (getpid, mmap, openat, read, write, close)",
                 r["data"] == MARK and r["enoent"] == -2 and r["wrote"] == len(MARK), str(r))
         pid0 = r["pid"]
     except InjectAbandoned:
         C.check("boundary: the HyDE sequence", True)    # a longjmp took the thread: retry
-        pid0 = panda.inject(ids, asid=asid).result(120)[0]
+        pid0 = on_program(ids)[0]
     except Exception as e:
         C.check("boundary: the HyDE sequence", False, repr(e))
         _, out = agent.run("cat /tmp/pt.out; ps | grep -v ']$'")
         progress("inject: program output and processes: " + repr(out[-1500:]))
         pid0 = None
-    forks(asid)
+    forks()
     try:
         panda.inject(ids, asid=0x1230000, timeout=0.2).result(60)
         C.check("an address space that never runs: InjectTimeout", False, "completed")
