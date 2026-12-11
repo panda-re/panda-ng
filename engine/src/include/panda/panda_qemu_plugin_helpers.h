@@ -6,8 +6,9 @@ CPUState *panda_cpu_in_translate(void);
 TranslationBlock *panda_get_tb(struct qemu_plugin_tb *tb);
 
 /* What translated code is instrumented for follows registration, not enable state. Instruction
- * and memory instrumentation follow the registered callbacks (the first registration of a kind and
- * the last unregistration change it and flush). Block instrumentation, entry and end together, is
+ * and memory instrumentation follow the registered callbacks: the first registration of a kind
+ * flushes; the last unregistration drops only the blocks that carry it
+ * (panda_bridge_drop_instrumented). Block instrumentation, entry and end together, is
  * on from the first registration of any block callback for the rest of the run (one flush); its
  * entry and end test a gate inline (a bit of CPUState.plugin_tb_gates) and call out only while a
  * callback of the kind is enabled. */
@@ -21,6 +22,17 @@ unsigned panda_bridge_wants(void);
 void panda_bridge_set_tb_trans(qemu_plugin_id_t id, qemu_plugin_vcpu_tb_trans_cb_t cb);
 void panda_bridge_tb_trans_sync(void);
 bool panda_bridge_tb_trans_on(int cpu_index);
+/* Instrumentation kinds a translated block can carry that can later be turned off. The bridge
+ * notes each block's kinds as it translates it (panda_bridge_note_instrumented, from its
+ * translation callback); panda_bridge_drop_instrumented gets rid of the blocks that carry any of
+ * @kinds (queued exclusive work): it invalidates their pages, or flushes everything when they are
+ * most of the cache. Edge coverage is not a kind: its calls test a gate inline, and leftover
+ * blocks skip them. */
+#define PANDA_INSTR_INSN   1u
+#define PANDA_INSTR_MEM    2u
+#define PANDA_INSTR_COVBLK 8u
+void panda_bridge_note_instrumented(struct qemu_plugin_tb *tb, unsigned kinds);
+void panda_bridge_drop_instrumented(unsigned kinds);
 /* The block gates: bits of each vCPU's CPUState.plugin_tb_gates. ENTRY (END) is set while an
  * enabled block-entry (block-end) callback can run on the vCPU: one without a process filter, or a
  * filtered one whose filter matches the vCPU's current process. SPLIT is set on every vCPU while
@@ -82,7 +94,9 @@ void panda_block_leave_at_start(CPUState *cpu, TranslationBlock *tb); /* noretur
 void panda_block_translate_begin(CPUState *cpu);
 /* Edge coverage (panda/src/panda_cov.c). While on, the bridge registers a callback per translated
  * block that panda_cov_block accepts (id in *cur, it says which), which does AFL's
- * map[cur ^ prev]++, prev = cur >> 1 for its vCPU. */
+ * map[cur ^ prev]++, prev = cur >> 1 for its vCPU. The callback is behind an inline per-vCPU gate
+ * that shuts once it finds coverage off: blocks left from before panda_cov_disable record
+ * nothing and make no call. */
 #define PANDA_COV_MAX_CPUS 256
 #define PANDA_COV_MAP_DEFAULT (1u << 16)
 typedef struct PandaCov {

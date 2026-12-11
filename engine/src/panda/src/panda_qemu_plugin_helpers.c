@@ -25,6 +25,10 @@
 #include "system/memory.h"
 #include "system/replay.h"
 #include "translate-int.h"
+#include "accel/tcg/tb-context.h"
+#include "system/tcg.h"
+#include "exec/tb-flush.h"
+#include "panda/syscall-pair-tcg.h"
 
 
 /* qemu_get_cpu walks the vCPU list; the bridge asks on every callback. Cache the pointer by
@@ -153,6 +157,150 @@ bool panda_bridge_tb_trans_on(int cpu_index){
     CPUState *cpu = qemu_get_cpu(cpu_index);
     return cpu && cpu->plugin_state
            && test_bit(QEMU_PLUGIN_EV_VCPU_TB_TRANS, cpu->plugin_state->event_mask);
+}
+
+/* The pages of translated blocks that carry instrumentation of a kind that can be turned off
+ * (PANDA_INSTR_*): instruction or memory callbacks, block coverage. Once the last callback of a
+ * kind is unregistered, or block coverage is off, those blocks still make their calls; the calls
+ * find nothing to do, but each costs a call per instruction, access or block for as long as the
+ * block stays translated. panda_bridge_drop_instrumented invalidates only these pages: the other
+ * translations stay, and the next translation of a dropped block carries only what is still
+ * wanted. Pages are ram addresses, so invalidating a recorded page is safe whatever happened to
+ * its blocks since; a full flush empties the record (tb_flush_count). Edge coverage is not
+ * recorded: its calls test a gate inline (panda_plugin_interface.c), so its leftovers cost no
+ * call. */
+static QemuMutex instr_lock;
+static GHashTable *instr_pages;         /* page -> PANDA_INSTR_* kinds */
+static unsigned instr_flush_count;
+/* Blocks noted with each kind (bit i of PANDA_INSTR_*) since the last full flush or drop of it */
+static size_t instr_tbs[4];
+static unsigned instr_pending;          /* kinds whose drop is queued and has not run yet */
+
+static void __attribute__((constructor)) instr_lock_init(void){
+    qemu_mutex_init(&instr_lock);
+}
+
+/* With instr_lock held: forget the pages recorded before the last full flush. */
+static void instr_flushed(void){
+    unsigned n = qatomic_read(&tb_ctx.tb_flush_count);
+    if (n != instr_flush_count) {
+        instr_flush_count = n;
+        g_hash_table_remove_all(instr_pages);
+        memset(instr_tbs, 0, sizeof(instr_tbs));
+    }
+}
+
+static void instr_note_page(tb_page_addr_t addr, unsigned kinds){
+    if (addr == (tb_page_addr_t) -1) {
+        return;
+    }
+    gpointer page = (gpointer) (uintptr_t) (addr & TARGET_PAGE_MASK);
+    unsigned have = GPOINTER_TO_UINT(g_hash_table_lookup(instr_pages, page));
+    if ((have | kinds) != have) {
+        g_hash_table_insert(instr_pages, page, GUINT_TO_POINTER(have | kinds));
+    }
+}
+
+void panda_bridge_note_instrumented(struct qemu_plugin_tb *ptb, unsigned kinds){
+    TranslationBlock *tb = panda_get_tb(ptb);
+
+    QEMU_LOCK_GUARD(&instr_lock);
+    if (!instr_pages) {
+        instr_pages = g_hash_table_new(g_direct_hash, g_direct_equal);
+    }
+    instr_flushed();
+    for (int i = 0; i < ARRAY_SIZE(instr_tbs); i++) {
+        if (kinds & (1u << i)) {
+            instr_tbs[i]++;
+        }
+    }
+    instr_note_page(tb_page_addr0(tb), kinds);
+    instr_note_page(tb_page_addr1(tb), kinds);
+}
+
+/* With instr_lock held: whether a full flush costs less than dropping the blocks of @kinds.
+ * Dropping walks every block on the recorded pages (about 2 us each, all of it exclusive work);
+ * a flush costs a few ms whatever the cache holds. Afterwards both retranslate the code that
+ * still runs: after a drop only its instrumented part, after a flush all of it. So the drop wins
+ * when the instrumented blocks are a small part of the cache (code instrumented for one program,
+ * say), and the flush wins when they are most of it (instrumentation on since boot): then both
+ * retranslate the same working set and the flush skips the walk. The measure is the blocks noted
+ * with these kinds against the blocks translated since the last flush (tcg_nb_tbs: both count
+ * blocks since invalidated, alike), and the cut is half. */
+static bool instr_flush_cheaper(unsigned kinds){
+    size_t noted = 0;
+    for (int i = 0; i < ARRAY_SIZE(instr_tbs); i++) {
+        if (kinds & (1u << i)) {
+            noted = MAX(noted, instr_tbs[i]);
+        }
+    }
+    return noted && noted * 2 > tcg_nb_tbs();
+}
+
+/* Exclusive work: no vCPU runs or translates a block meanwhile. One work serves every drop
+ * requested before it starts (instr_pending). A full flush that is queued and has not run yet
+ * drops everything anyway; one that ran since the request emptied the record. */
+static void instr_drop_work(CPUState *cpu, run_on_cpu_data unused){
+    g_autoptr(GArray) pages = g_array_new(false, false, sizeof(tb_page_addr_t));
+    GHashTableIter it;
+    gpointer page, have;
+    bool flush = false;
+
+    qemu_mutex_lock(&instr_lock);
+    unsigned kinds = qatomic_xchg(&instr_pending, 0);
+    if (instr_pages && kinds && !qatomic_read(&panda_please_flush_tb)) {
+        instr_flushed();
+        flush = instr_flush_cheaper(kinds);
+        g_hash_table_iter_init(&it, instr_pages);
+        while (!flush && g_hash_table_iter_next(&it, &page, &have)) {
+            unsigned left = GPOINTER_TO_UINT(have) & ~kinds;
+            if (left == GPOINTER_TO_UINT(have)) {
+                continue;
+            }
+            tb_page_addr_t addr = (uintptr_t) page;
+            g_array_append_val(pages, addr);
+            if (left) {
+                g_hash_table_iter_replace(&it, GUINT_TO_POINTER(left));
+            } else {
+                g_hash_table_iter_remove(&it);
+            }
+        }
+        for (int i = 0; i < ARRAY_SIZE(instr_tbs); i++) {
+            if (kinds & (1u << i)) {
+                instr_tbs[i] = 0;
+            }
+        }
+    }
+    qemu_mutex_unlock(&instr_lock);
+    if (flush) {
+        panda_syscall_pair_flushing(cpu);   /* as panda_flush_tb_work */
+        tb_flush__exclusive_or_serial();    /* empties the record (tb_flush_count) */
+        return;
+    }
+    for (guint i = 0; i < pages->len; i++) {
+        tb_page_addr_t addr = g_array_index(pages, tb_page_addr_t, i);
+        tb_invalidate_phys_range(NULL, addr, addr | ~(tb_page_addr_t) TARGET_PAGE_MASK);
+    }
+}
+
+/* A leftover call costs time, not correctness (it finds its callbacks or coverage off), so the
+ * work is queued on one vCPU (the caller's, from a vCPU), and the caller doesn't wait for it.
+ * Nothing is queued while a full flush is requested and has not run (panda_do_flush_tb), or
+ * while a drop is queued already: that work drops these kinds too. */
+void panda_bridge_drop_instrumented(unsigned kinds){
+    CPUState *cpu = current_cpu;
+
+    if (!first_cpu || !tcg_enabled() || !kinds || qatomic_read(&panda_please_flush_tb)) {
+        return;
+    }
+    if (qatomic_fetch_or(&instr_pending, kinds)) {
+        return;
+    }
+    if (!cpu || !qemu_cpu_is_self(cpu)) {
+        cpu = first_cpu;
+    }
+    async_safe_run_on_cpu(cpu, instr_drop_work, RUN_ON_CPU_NULL);
+    cpu_exit(cpu);
 }
 
 /* Per-vCPU engine state is kept in arrays of this many slots, by cpu_index. */
