@@ -22,17 +22,30 @@ A snapshot without the subsection ran at 1 tick/ns if it has icount state
 (no x-tsc-vclock, or a recording made before this patch) and at about the
 host's rate otherwise. On a load under x-tsc-vclock, keep the TSC's value
 from env->tsc (written by the saver since 0025); a load from the same
-domain leaves tsc_offset as it was. Without x-tsc-vclock nothing changes.
+domain leaves tsc_offset as it was. Without x-tsc-vclock the ticks do
+not change.
+
+A process without x-tsc-vclock ignores a loaded rate (its ticks under
+icount are 1 tick/ns), so x-rr-begin-replay refuses a recording whose
+start snapshot names one: that replay's rdtsc would differ from the
+recording's and the guest would diverge without an error. Refusing keeps
+the ticks of processes without x-tsc-vclock as they are; pandare2's
+replay always has rr-ready.
+
+The startup measurement is computed in 64 bits, however long the thread
+was descheduled, and falls back to 1 GHz when the host counter went
+backwards or the rate is outside 1 MHz..10 GHz.
 
 SPDX-License-Identifier: MIT
 Origin: new
 ---
- accel/tcg/tcg-accel-ops.c            |  8 ++-
- include/system/cpu-timers-internal.h |  2 +
- include/system/cpu-timers.h          | 10 ++++
- system/cpu-timers.c                  | 89 ++++++++++++++++++++++++++++
- target/i386/machine.c                |  8 +++
- 5 files changed, 115 insertions(+), 2 deletions(-)
+ accel/tcg/tcg-accel-ops.c            |   8 ++-
+ include/system/cpu-timers-internal.h |   2 +
+ include/system/cpu-timers.h          |  15 ++++
+ replay/replay-begin.c                |  13 ++++
+ system/cpu-timers.c                  | 104 +++++++++++++++++++++++++++
+ target/i386/machine.c                |   8 +++
+ 6 files changed, 148 insertions(+), 2 deletions(-)
 
 diff --git a/accel/tcg/tcg-accel-ops.c b/accel/tcg/tcg-accel-ops.c
 index 8b1e898853a4821367d95c4dd493743cd3282d0b..af7e73b5bb71777b082f4b7a55d8548baf14ca8c 100644
@@ -77,10 +90,10 @@ index 8c262ce139c754764f4a9b8116569d3957ef34c9..0fef9fbde254caeee85260efd00878bd
  
      /*
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index c00abafa99bfc5b9e3aaea1cfba7fd15124089cc..c65f61cfd3b1a3f646ded94f3992bf94d326f5b9 100644
+index c00abafa99bfc5b9e3aaea1cfba7fd15124089cc..1444882825a8fb492054d84a4f7d8dfa747bcbe7 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -37,6 +37,16 @@ int64_t cpu_get_ticks(void);
+@@ -37,6 +37,21 @@ int64_t cpu_get_ticks(void);
  int64_t cpu_get_clock(void);
  /* rrux: true after loading a snapshot taken without icount into an icount process */
  bool cpu_timers_clock_domain_changed(void);
@@ -92,13 +105,49 @@ index c00abafa99bfc5b9e3aaea1cfba7fd15124089cc..c65f61cfd3b1a3f646ded94f3992bf94
 + */
 +void cpu_timers_vclock_tsc_init(void);
 +int64_t cpu_timers_vclock_tsc_khz(void);
++/*
++ * The x-tsc-vclock rate of the last snapshot loaded into a process without
++ * x-tsc-vclock, which runs its ticks at another rate (0: none dropped).
++ */
++int64_t cpu_timers_vclock_tsc_dropped(void);
 +int64_t cpu_timers_vclock_ticks(void);
 +int64_t cpu_timers_icount_ticks(void);
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  
+diff --git a/replay/replay-begin.c b/replay/replay-begin.c
+index 47ec71951bde669608e56a708c5142badc7555ff..6f72dd6f9a171089b8aa3e199afb3823ef9eed86 100644
+--- a/replay/replay-begin.c
++++ b/replay/replay-begin.c
+@@ -29,6 +29,7 @@
+ #include "system/runstate.h"
+ #include "system/cpus.h"
+ #include "exec/icount.h"
++#include "system/cpu-timers.h"
+ #include "migration/snapshot.h"
+ #include "chardev/char.h"
+ #include "chardev/chardev-internal.h"
+@@ -424,6 +425,18 @@ RrBeginRecordInfo *qmp_x_rr_begin_replay(const char *snapshot,
+         qapi_free_RrBeginRecordInfo(info);
+         return NULL;
+     }
++    /*
++     * The recording's rdtsc ran at the rate its start snapshot names; here
++     * it would run at another, and the replay would diverge without error.
++     */
++    if (cpu_timers_vclock_tsc_dropped()) {
++        error_setg(errp, "the recording ran the TSC at %" PRId64 " kHz "
++                   "(x-tsc-vclock); replay it with -accel tcg,rr-ready=on",
++                   cpu_timers_vclock_tsc_dropped());
++        rr_abandon();
++        qapi_free_RrBeginRecordInfo(info);
++        return NULL;
++    }
+     replay_start();
+     info->icount = replay_get_current_icount();
+     vm_start();
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf146014c7 100644
+index e217a4e4ea24ace74d39471b76dbb2def190beb2..f5b8f922db23ee109bac15736c718af592d4ff41 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -37,6 +37,8 @@
@@ -110,25 +159,28 @@ index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf
  
  /* clock and ticks */
  
-@@ -148,6 +150,9 @@ static bool icount_state_needed(void *opaque)
+@@ -148,6 +150,11 @@ static bool icount_state_needed(void *opaque)
   */
  static bool icount_state_loaded;
  static bool clock_domain_changed;
 +/* x-tsc-vclock: the host counter's rate measured at startup (0: off) */
 +static int64_t vclock_tsc_khz_host;
 +static bool vclock_tsc_loaded;
++/* a loaded snapshot's x-tsc-vclock rate that this process does not run at */
++static int64_t vclock_tsc_khz_dropped;
  
  bool cpu_timers_clock_domain_changed(void)
  {
-@@ -158,6 +163,7 @@ static int timers_pre_load(void *opaque)
+@@ -158,6 +165,8 @@ static int timers_pre_load(void *opaque)
  {
      icount_state_loaded = false;
      clock_domain_changed = false;
 +    vclock_tsc_loaded = false;
++    vclock_tsc_khz_dropped = 0;
      return 0;
  }
  
-@@ -285,9 +291,91 @@ static int timers_post_load(void *opaque, int version_id)
+@@ -285,9 +294,103 @@ static int timers_post_load(void *opaque, int version_id)
       * the snapshot, and the guest catches all of it up on each restore.
       */
      s->cpu_ticks_prev = s->cpu_ticks_enabled ? 0 : s->cpu_ticks_offset;
@@ -138,19 +190,26 @@ index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf
 +     * names it.  Without it, a snapshot with icount state counted icount ns
 +     * (1 tick/ns: no x-tsc-vclock, or a build before timer/vclock-tsc), and
 +     * one without counted host cycles, about this host's measured rate.
-+     * Without x-tsc-vclock here the ticks do not use the rate: keep it 0.
++     * Without x-tsc-vclock here the ticks do not use the rate: keep it 0,
++     * and note a loaded one for x-rr-begin-replay to refuse.
 +     */
 +    if (!vclock_tsc_khz_host) {
++        vclock_tsc_khz_dropped = vclock_tsc_loaded ? s->vclock_tsc_khz : 0;
 +        s->vclock_tsc_khz = 0;
 +    } else if (!vclock_tsc_loaded) {
 +        s->vclock_tsc_khz = icount_state_loaded ? 1000000 : vclock_tsc_khz_host;
 +    }
-+    return 0;
+     return 0;
+ }
+ 
++int64_t cpu_timers_vclock_tsc_dropped(void)
++{
++    return vclock_tsc_khz_dropped;
 +}
 +
 +void cpu_timers_vclock_tsc_init(void)
 +{
-+    int64_t t0, t1, c0, c1;
++    int64_t t0, t1, c0, c1, khz = 0;
 +
 +    if (vclock_tsc_khz_host) {
 +        return;
@@ -162,10 +221,15 @@ index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf
 +        t1 = get_clock();
 +    } while (t1 - t0 < 20 * SCALE_MS);
 +    c1 = cpu_get_host_ticks();
-+    vclock_tsc_khz_host = muldiv64(c1 - c0, SCALE_MS, t1 - t0);
-+    if (vclock_tsc_khz_host <= 0) {
-+        vclock_tsc_khz_host = 1000000;   /* 1 GHz, 1 tick/ns */
++    /*
++     * In 64 bits however long the thread was descheduled.  A counter that
++     * went backwards (unsynchronised across sockets) or a rate outside
++     * 1 MHz..10 GHz is not a measurement: use 1 GHz, 1 tick/ns.
++     */
++    if (c1 > c0) {
++        khz = (int64_t)((double)(c1 - c0) * SCALE_MS / (t1 - t0));
 +    }
++    vclock_tsc_khz_host = khz >= 1000 && khz <= 10000000 ? khz : 1000000;
 +    timers_state.vclock_tsc_khz = vclock_tsc_khz_host;
 +}
 +
@@ -197,9 +261,9 @@ index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf
 +        return -EINVAL;
 +    }
 +    vclock_tsc_loaded = true;
-     return 0;
- }
- 
++    return 0;
++}
++
 +/*
 + * The TSC rate a snapshot (a recording's start snapshot among them) ran at
 + * under x-tsc-vclock, so that a replay's rdtsc matches its recording's.
@@ -220,7 +284,7 @@ index e217a4e4ea24ace74d39471b76dbb2def190beb2..728493131721a5deb87fa49f790030cf
  static bool warp_timer_state_needed(void *opaque)
  {
      TimersState *s = opaque;
-@@ -384,6 +472,7 @@ static const VMStateDescription vmstate_timers = {
+@@ -384,6 +487,7 @@ static const VMStateDescription vmstate_timers = {
      },
      .subsections = (const VMStateDescription * const []) {
          &icount_vmstate_timers,
