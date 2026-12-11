@@ -19,9 +19,11 @@ child process:
   from a pass that was already under way when it returned).
 - churn: a permanent C hook at c0, hit once per process, removes the 8 hooks it inserted last
   time and inserts 8 at new addresses, one page each, over 700 processes: about 5,600 transient
-  addresses. The engine reclaims the dead ones at TB flushes (it asks for one past 4,096) and
-  rebuilds its page bitmap: after a final flush, 9 sites are left and at most 9 page bits set,
-  so code on the other pages translates with CF_PCREL again where the target has it.
+  addresses. The engine reclaims the dead ones past 1,024 without a TB flush (it retranslates
+  only the blocks containing them) and clears the page bits they held, so code on the other
+  pages translates with CF_PCREL again where the target has it: sites and page bits stay
+  bounded, and the hooks asked for no flush after the first commit. After a final flush, 9
+  sites are left and at most 9 page bits set.
 - inside: a hook in the middle of an instruction (ins0 + 2) never fires, and the engine says so
   when it translates that instruction; a hook at ins0 fires every time.
 - asid: from its first hit at a0, a hook adds hooks with asid=panda.current_asid(cpu) at b0 and
@@ -61,7 +63,7 @@ CASES = {"x86_64": COMMON + ["kvm"], "arm": COMMON + ["thumb"],
          **{a: COMMON + ["delay"] for a in ("mipsel", "mips", "mips64el", "mips64")}}
 SMP_CASES = ["late", "storm"]
 # what the engine prints for a hook inside an instruction (accel/tcg/hooks.c)
-INSIDE_MSG = "is inside the instruction at"
+INSIDE_MSG = "is inside the instruction"
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
@@ -117,7 +119,7 @@ WORD = 8 if arch in ("x86_64", "aarch64", "ppc64", "riscv64", "loongarch64", "mi
 ENDIAN = "big" if arch in ("mips", "mips64", "ppc", "ppc64") else "little"
 ffi = cffi.FFI()
 ffi.cdef("""
-typedef struct { uint64_t sites, dead_sites, graveyard, reclaims; } TCGHooksStats;
+typedef struct { uint64_t sites, dead_sites, graveyard, reclaims, flushes, hook_flushes; } TCGHooksStats;
 void tcg_hooks_stats(TCGHooksStats *st);
 extern unsigned long tcg_hooks_pages[];
 void *panda_address_hook_insert(uint64_t pc, void *fn, void *opaque);
@@ -147,7 +149,8 @@ def load_c():
 def stats():
     s = ffi.new("TCGHooksStats *")
     engine.tcg_hooks_stats(s)
-    return dict(sites=s.sites, dead=s.dead_sites, graveyard=s.graveyard, reclaims=s.reclaims)
+    return dict(sites=s.sites, dead=s.dead_sites, graveyard=s.graveyard, reclaims=s.reclaims,
+                flushes=s.flushes, hook_flushes=s.hook_flushes)
 
 
 def page_bits():
@@ -242,9 +245,12 @@ def case_churn(L):
     C.check("the program runs 700 times", b"rc=0" in out, out[-200:])
     n = he.he_churn_inserted()
     before = stats()
+    bits_before = page_bits()
     C.check("thousands of transient hooks", n >= 5000, n)
     C.check("the engine reclaimed dead sites on its own", before["reclaims"] >= 1, before)
-    C.check("sites stayed bounded", before["sites"] <= 4096 * 2 + per + 1, before)
+    C.check("sites stayed bounded", before["sites"] <= 1024 * 2 + per + 1, before)
+    C.check("page bits stayed bounded", bits_before <= 1024 * 2 + per + 1, bits_before)
+    C.check("reclaim asked for no TB flush", before["hook_flushes"] <= 1, before)
     panda.flush_tb()
     agent.run("true")                   # the flush runs on the vCPU
     after = stats()
@@ -252,7 +258,8 @@ def case_churn(L):
     C.check("after a flush: only the live sites are left", after["sites"] == per + 1 and
             after["dead"] == 0, after)
     C.check("after a flush: only their pages are marked", bits <= per + 1, bits)
-    print(f"  churn: {n} transient hooks; before the flush {before}; after {after}, {bits} page bits")
+    print(f"  churn: {n} transient hooks; before the flush {before}, {bits_before} page bits; "
+          f"after {after}, {bits} page bits")
 
 
 def counter(L, addr):

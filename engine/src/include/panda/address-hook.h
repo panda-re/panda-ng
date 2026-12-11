@@ -8,9 +8,10 @@
  * sharing between mappings). Translating code on pages without hooks costs a compare per
  * instruction, on every target. A hook matches its address in every address space: the callback
  * filters by process itself. Inserting the first hook at an address invalidates the blocks that
- * contain it; one at an address that had a hook before needs no invalidation, until a TB flush
- * forgets addresses that have no hooks left (the engine requests one when thousands have piled
- * up), and the pages that held only those go back to CF_PCREL sharing.
+ * contain it; one at an address that had a hook before needs no invalidation, until the engine
+ * forgets addresses that have no hooks left (once about a thousand have piled up, it retranslates
+ * only the blocks containing them; no TB flush), and the pages that held only those go back to
+ * CF_PCREL sharing.
  *
  * @pc must be where an instruction starts (on arm, a Thumb instruction's address without the Thumb
  * bit). A hook inside an instruction is not called when that instruction runs (code that jumps to

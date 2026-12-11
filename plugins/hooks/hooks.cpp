@@ -22,8 +22,10 @@ PANDAENDCOMMENT */
  * read-side critical section, so a replaced array and a removed hook are freed by the engine after
  * a grace period (panda_free_rcu). Nothing is allocated on a hit.
  *
- * A site stays for the plugin's lifetime once its address is hooked; its engine hook is removed
- * while it has no hooks, and inserted again (with no invalidation) when it gets one.
+ * A site lives while its address has hooks: when the last one goes, its engine hook is removed
+ * and the site is freed after a grace period (on_hit may still be running on it). Hooking the
+ * address again makes a new site; the engine reuses its own site there, if it has not reclaimed
+ * it yet, with no invalidation.
  */
 
 // This needs to be defined before anything is included in order to get
@@ -134,7 +136,9 @@ static void hook_free(struct hook *h)
 
 // Publish @l (NULL if empty) as @s's hooks, with writers held. The old array is freed after the
 // vCPUs that may be reading it are done. A site has hooks only while it has an engine hook
-// (hook_add inserts it first); the engine hook is removed when the last hook goes.
+// (hook_add inserts it first); the engine hook is removed when the last hook goes, and then
+// the site itself is dropped from sites and freed after a grace period (@s is not used again
+// by the caller, but may still be read by an on_hit that is under way).
 static void site_publish(hook_site *s, hook_list *l)
 {
     hook_list *old = s->list;
@@ -145,11 +149,14 @@ static void site_publish(hook_site *s, hook_list *l)
     if (!l && s->engine) {
         panda_address_hook_remove(s->engine);
         s->engine = NULL;
+        sites.erase(s->addr);
+        panda_free_rcu(s);
     }
 }
 
-// Drop @s's disabled hooks. From on_hit, which saw one: another vCPU may have dropped it already,
-// so this works on the current array, not on the one the caller read.
+// Drop @s's disabled hooks. From on_hit, which saw one: another vCPU may have dropped it already
+// (and freed @s after a grace period: its list is then NULL), so this works on the current array,
+// not on the one the caller read.
 static void site_drop_disabled(hook_site *s)
 {
     std::lock_guard<std::mutex> g(writers);
@@ -443,15 +450,17 @@ void uninit_plugin(void *self) {
     // translated code no longer calls into this plugin, and leave the frees to the engine.
     disable_hooking();
     std::lock_guard<std::mutex> g(writers);
+    std::vector<hook_site *> all;
     for (auto &it : sites) {
-        hook_site *s = it.second;
+        all.push_back(it.second);
+    }
+    for (hook_site *s : all) {
         if (s->list) {
             for (uint32_t i = 0; i < s->list->n; i++) {
                 hook_free(s->list->h[i]);
             }
         }
-        site_publish(s, NULL);
-        panda_free_rcu(s);
+        site_publish(s, NULL);          // frees every site: each has hooks
     }
     sites.clear();
     hit_event = NULL;
