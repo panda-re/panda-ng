@@ -46750,6 +46750,14 @@ unsafe extern "C" {
     ) -> GuestWriteResult;
 }
 unsafe extern "C" {
+    pub fn panda_guest_read_virt_user(
+        cpu: *mut CPUState,
+        addr: u64,
+        buf: *mut ::std::os::raw::c_void,
+        len: usize,
+    ) -> GuestWriteResult;
+}
+unsafe extern "C" {
     pub fn panda_guest_write_reg(
         cpu: *mut CPUState,
         regnum: ::std::os::raw::c_int,
