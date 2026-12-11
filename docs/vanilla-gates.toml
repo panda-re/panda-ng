@@ -1665,6 +1665,20 @@ current_gate = "Only under x-tsc-vclock (rr-ready / the record capability): the 
 required_action = "Explicit vanilla must reject x-tsc-vclock (as for 0026) so the TSC stays upstream's host-cycle ticks and the timer stream carries no timer/vclock-tsc subsection."
 vanilla_verified = false
 
+[[patch]]
+id = "0121"
+file = "engine/patches/11.1.2/0121-plugins-let-the-embedding-emit-block-instrumentation.patch"
+sha256 = "606f63ef0d65b4808464c2e37b664b6a593788b06ceae07f67fb62adb38eac47"
+class = "inert-in-vanilla"
+capability = "analysis-block-completion"
+paths = ["accel/tcg/plugin-gen.c", "accel/tcg/translator.c", "include/exec/plugin-gen.h"]
+functions = ["plugin_gen_block_inject", "plugin_block_gen_wanted", "translator_loop"]
+hunk_contexts = ["static void plugin_gen_inject(struct qemu_plugin_tb *plugin_tb,", "void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,", "void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,", "void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,", "void plugin_gen_insn_end(void);", "static inline void plugin_gen_tb_end(CPUState *cpu, size_t num_insns)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "A hook in translator_loop: each translation asks the embedding's PluginBlockGen which block sites it wants. With no block callback ever registered it wants none and nothing is emitted; translation is upstream's."
+required_action = "None beyond keeping block callbacks unregistered in vanilla: want() returns 0 then."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"

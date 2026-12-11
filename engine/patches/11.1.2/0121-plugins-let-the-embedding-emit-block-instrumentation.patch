@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Thu, 10 Dec 2026 16:52:26 -0500
+Subject: [PATCH] plugins: let the embedding emit block instrumentation without
+ the plugin path
+
+An embedding that instruments only block entry and exit (a gate test and a
+helper call at the TB's start and at each outgoing edge) had to turn on the
+plugin translation path for it: a qemu_plugin_tb with an entry per
+instruction, plugin marker ops in every instruction and around every memory
+access, and the pass that injects or removes them. That roughly doubles the
+ops each translation optimizes, analyzes and compiles.
+
+PluginBlockGen lets it emit those ops from the translator instead. When its
+want() accepts a translation, translator_loop notes the last op before the
+first instruction, and plugin_gen_block_inject() calls gen() there and at
+each outgoing edge, where plugin_gen_inject() puts entry and end callbacks:
+direct links are moved past their fallback PC updates, an indirect link's
+callbacks go before its target lookup, the prologue's TB_EXIT_REQUESTED is
+skipped, and a CF_PCREL TB stores the address it runs at (or is bound to it
+on a target without gen_tb_pc). This works whether or not the plugin path
+runs for the same translation; its entry callbacks follow the embedding's.
+CF_MEMI_ONLY translations are skipped, as qemu_plugin_register_vcpu_tb_exec_gen
+skips them.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ accel/tcg/plugin-gen.c    | 55 +++++++++++++++++++++++++++++++++++++++
+ accel/tcg/translator.c    |  9 +++++++
+ include/exec/plugin-gen.h | 44 +++++++++++++++++++++++++++++++
+ 3 files changed, 108 insertions(+)
+
+diff --git a/accel/tcg/plugin-gen.c b/accel/tcg/plugin-gen.c
+index c8803fb790e0c3756502ca1e29ebf6207099d571..8ce9ff2e6e59c52ae547f11ac13113ed20d47b7a 100644
+--- a/accel/tcg/plugin-gen.c
++++ b/accel/tcg/plugin-gen.c
+@@ -538,6 +538,61 @@ static void plugin_gen_inject(struct qemu_plugin_tb *plugin_tb,
+     }
+ }
+ 
++const PluginBlockGen *plugin_block_gen;
++
++/*
++ * The embedding's block instrumentation (PluginBlockGen), placed as
++ * plugin_gen_inject places entry and end callbacks: the entry after
++ * gen_tb_start (@entry is the last op before the TB's first instruction, or
++ * NULL), ahead of any plugin entry callbacks; the end at each outgoing edge,
++ * with the direct links moved past their fallback PC updates.
++ */
++void plugin_gen_block_inject(CPUState *cpu, DisasContextBase *db, TCGOp *entry,
++                             unsigned sites)
++{
++    const TCGCPUOps *ops = cpu->cc->tcg_ops;
++    TranslationBlock *tb = db->tb;
++    TCGOp *op, *next;
++
++    tcg_ctx->emit_before_op = entry ? QTAILQ_NEXT(entry, link)
++                                    : QTAILQ_FIRST(&tcg_ctx->ops);
++    if (sites & PLUGIN_BLOCK_GEN_END) {
++        plugin_move_direct_exits();
++        if (tb_cflags(tb) & CF_PCREL && !tb->pc_bound) {
++            if (ops->gen_tb_pc) {
++                gen_store_tb_vaddr(ops, tb);
++            } else {
++                tb->pc = db->pc_first;
++                tb->pc_bound = true;
++            }
++        }
++    }
++    if (sites & PLUGIN_BLOCK_GEN_ENTRY) {
++        plugin_block_gen->gen(tb, false);
++    }
++    if (!(sites & PLUGIN_BLOCK_GEN_END)) {
++        tcg_ctx->emit_before_op = NULL;
++        return;
++    }
++
++    QTAILQ_FOREACH_SAFE(op, &tcg_ctx->ops, link, next) {
++        switch (op->opc) {
++        case INDEX_op_goto_tb:
++        case INDEX_op_goto_ptr:
++        case INDEX_op_exit_tb:
++            /* As plugin_gen_inject: not the prologue's TB_EXIT_REQUESTED. */
++            if (op->opc != INDEX_op_exit_tb || op->args[0] == 0) {
++                tcg_ctx->emit_before_op = plugin_end_point(op);
++                plugin_block_gen->gen(tb, true);
++            }
++            break;
++        default:
++            break;
++        }
++    }
++    tcg_ctx->emit_before_op = NULL;
++}
++
+ bool plugin_gen_tb_start(CPUState *cpu, const DisasContextBase *db)
+ {
+     struct qemu_plugin_tb *ptb;
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index 991f5422d71cabae684953653a014e0323bd69c7..4eacd0bbb2d112adda312492448eab492d0c8b7a 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -129,6 +129,8 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     TCGOp *icount_start_insn;
+     TCGOp *first_insn_start = NULL;
+     bool plugin_enabled;
++    unsigned block_gen;
++    TCGOp *block_entry = NULL;
+ 
+     tcg_ctx->addr_type = addr_type;
+ 
+@@ -155,6 +157,10 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     ops->tb_start(db, cpu);
+     tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
+ 
++    block_gen = plugin_block_gen_wanted(cpu, tb);
++    if (block_gen) {
++        block_entry = tcg_last_op();
++    }
+     plugin_enabled = plugin_gen_tb_start(cpu, db);
+     db->plugin_enabled = plugin_enabled;
+ 
+@@ -245,6 +251,9 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     if (plugin_enabled) {
+         plugin_gen_tb_end(cpu, db->num_insns);
+     }
++    if (block_gen) {
++        plugin_gen_block_inject(cpu, db, block_entry, block_gen);
++    }
+ 
+     if (cflags & CF_TAINT) {
+         taint_gen_tb(cpu, tb);
+diff --git a/include/exec/plugin-gen.h b/include/exec/plugin-gen.h
+index cbb2ca2131d0160c8454dd51e0181d4a6ef66f64..abc39e8451278fec3b4b6326bea7cc35182cb61d 100644
+--- a/include/exec/plugin-gen.h
++++ b/include/exec/plugin-gen.h
+@@ -13,6 +13,7 @@
+ #define QEMU_PLUGIN_GEN_H
+ 
+ #include "tcg/tcg.h"
++#include "exec/translation-block.h"
+ 
+ struct DisasContextBase;
+ 
+@@ -25,6 +26,38 @@ void plugin_gen_insn_end(void);
+ 
+ void plugin_gen_disable_mem_helpers(void);
+ 
++/*
++ * Block instrumentation that an embedding emits itself, without the plugin
++ * translation path (no qemu_plugin_tb and no plugin ops, whether or not
++ * QEMU_PLUGIN_EV_VCPU_TB_TRANS is on). @want is called as each translation
++ * starts and returns which sites to instrument: with PLUGIN_BLOCK_GEN_ENTRY,
++ * @gen is called once where a TB's entry callbacks go (@end false); with
++ * PLUGIN_BLOCK_GEN_END, once at each outgoing edge where its end callbacks go
++ * (@end true), and a CF_PCREL TB stores the address it runs at
++ * (CPUState.plugin_tb_vaddr), as for plugin end callbacks.
++ */
++#define PLUGIN_BLOCK_GEN_ENTRY 1
++#define PLUGIN_BLOCK_GEN_END   2
++
++typedef struct PluginBlockGen {
++    unsigned (*want)(CPUState *cpu, const TranslationBlock *tb);
++    void (*gen)(const TranslationBlock *tb, bool end);
++} PluginBlockGen;
++
++extern const PluginBlockGen *plugin_block_gen;
++
++static inline unsigned plugin_block_gen_wanted(CPUState *cpu,
++                                               const TranslationBlock *tb)
++{
++    if (!plugin_block_gen || (tb_cflags(tb) & CF_MEMI_ONLY)) {
++        return 0;
++    }
++    return plugin_block_gen->want(cpu, tb);
++}
++
++void plugin_gen_block_inject(CPUState *cpu, struct DisasContextBase *db,
++                             TCGOp *entry, unsigned sites);
++
+ #else /* !CONFIG_PLUGIN */
+ 
+ static inline
+@@ -46,6 +79,17 @@ static inline void plugin_gen_tb_end(CPUState *cpu, size_t num_insns)
+ static inline void plugin_gen_disable_mem_helpers(void)
+ { }
+ 
++static inline unsigned plugin_block_gen_wanted(CPUState *cpu,
++                                               const TranslationBlock *tb)
++{
++    return 0;
++}
++
++static inline void plugin_gen_block_inject(CPUState *cpu,
++                                           struct DisasContextBase *db,
++                                           TCGOp *entry, unsigned sites)
++{ }
++
+ #endif /* CONFIG_PLUGIN */
+ 
+ #endif /* QEMU_PLUGIN_GEN_H */
