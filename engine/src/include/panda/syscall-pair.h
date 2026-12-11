@@ -11,9 +11,11 @@
  * Pay for use. Nothing here runs, and translated code is unchanged, until an ABI is declared.
  * After a declaration, the trap sites of the declared forms test the number against the want
  * map in translated code (a byte load); the return-to-user sites check for a pending call
- * inline only while some number's return is wanted (arming and disarming flush translations,
- * and drop the pending calls: a return made while they were disarmed was not seen; an arm
- * asked from an entry callback keeps that call if the callback keeps it).
+ * inline only while some number's return is wanted (the first arm flushes translations to add
+ * the return sites, which then test an armed byte, so later arms and disarms flush nothing;
+ * each arm and disarm drops the pending calls in exclusive work: a return made while they were
+ * disarmed was not seen; an arm asked from an entry callback keeps that call if the callback
+ * keeps it).
  *
  * Pairing. Every return to user mode (x86 SYSRET, SYSEXIT and IRET; ARM ERET and AArch32
  * exception returns; RISC-V SRET; MIPS ERET; PowerPC RFI, RFID and RFSCV) is a candidate. For the returning task's newest pending call:
