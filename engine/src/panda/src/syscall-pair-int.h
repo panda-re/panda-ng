@@ -170,14 +170,14 @@ typedef struct ScState {
     bool child;                         /* some ABI has a shared_child set */
     bool a32;                           /* A32_SVC declared: returns to AArch32 EL0 checked */
     unsigned nret;                      /* (ABI, number)s whose return is wanted */
-    unsigned rearms;                    /* arms and disarms whose drop has not run yet */
+    bool drop;                          /* an arm or disarm asked: the next flush drops */
     QemuMutex lock;                     /* wants, watches, declarations */
     uint64_t watch_seq;
     ScWatch watch[SC_WATCH];
     ScVcpu v[SC_VCPUS];
-    /* While an arm is queued (rearms), for the vCPU that asked for it: arm_from, its entry
-     * count then plus 1 (0: it did not ask), and arm_keep, the call it was delivering if its
-     * entry callback kept it after asking (0: none). Kept by the drop (sc_drop_work). */
+    /* Until the drop, for each vCPU that asked for an arm: arm_from, its entry count then
+     * plus 1 (0: it did not ask), and arm_keep, the id of the call it entered last (0:
+     * none). Kept by the drop (sc_drop). */
     uint64_t arm_from[SC_VCPUS];
     uint64_t arm_keep[SC_VCPUS];
 } ScState;

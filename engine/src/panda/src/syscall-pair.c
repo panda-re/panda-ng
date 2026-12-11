@@ -1107,12 +1107,13 @@ static void sc_flush(void)
 }
 
 /*
- * A call the drop keeps: while armed, one the vCPU that asked for the arm entered after asking
- * (its entry count at least arm_from), or kept from the entry callback that asked (arm_keep).
+ * A call the drop keeps: while armed, one a vCPU that asked for the arm entered after asking
+ * (its entry count at least arm_from), or the call it entered last before asking (arm_keep):
+ * kept at its entry, or late from the entry callback that asked.
  * That vCPU stops at the end of the block that asked (an entry ends its block) and runs no
- * guest code until the drop has run, after the flush: such a call's return can only come
- * through the armed return sites. Calls other vCPUs entered meanwhile may have returned through
- * code translated before the flush, unseen, so they are dropped.
+ * guest code until the flush, which drops: such a call's return can only come through the
+ * armed return sites. Any other call pending at the flush was entered before it and may have
+ * returned through code translated before it, unseen, so it is dropped.
  */
 static bool sc_drop_keeps(ScState *P, uint64_t id)
 {
@@ -1123,17 +1124,17 @@ static bool sc_drop_keeps(ScState *P, uint64_t id)
 }
 
 /*
- * With the vCPUs stopped, after the flush that arms or disarms the returns: every pending call
- * dropped, without a return, but those sc_drop_keeps names. Returns made while they were not
- * armed (or still ran code translated before the flush) were not seen, so a call kept before
- * could otherwise take a later return of its key at its address.
+ * Under P->lock, in the flush that arms or disarms the returns (exclusive: no vCPU runs guest
+ * code): every pending call dropped, without a return, but those sc_drop_keeps names. Returns
+ * made while they were not armed (or ran code translated before the flush) were not seen, so a
+ * call kept before could otherwise take a later return of its key at its address. Every call
+ * entered after the flush runs code translated after it, so the drop and the flush are one step:
+ * no call is dropped whose return the armed sites would see.
  */
-static void sc_drop_work(CPUState *cpu, run_on_cpu_data d)
+static void sc_drop(ScState *P, CPUState *cpu)
 {
-    ScState *P = d.host_ptr;
     uint64_t n = 0;
 
-    QEMU_LOCK_GUARD(&P->lock);
     for (unsigned s = 0; s < 1u << P->sets_log; s++) {
         ScSet *S = &P->sets[s];
 
@@ -1157,40 +1158,48 @@ static void sc_drop_work(CPUState *cpu, run_on_cpu_data d)
     for (unsigned k = 0; k < SC_VCPUS; k++) {
         P->v[k].dlv = NULL;
     }
-    if (P->rearms && !--P->rearms) {
-        memset(P->arm_from, 0, sizeof(P->arm_from));
-        memset(P->arm_keep, 0, sizeof(P->arm_keep));
-    }
-    sc_vcpu(P, cpu)->st.evicted += n;
-}
-
-/* Under P->lock, at an arm or disarm: the drop queued (it runs after the flush sc_flush
- * queues). An arm asked from a vCPU (an entry callback, a hook) notes the vCPU's entry count;
- * any other arm or disarm voids the notes of the ones queued before. */
-static bool sc_rearm_ask(ScState *P, bool arm)
-{
-    CPUState *cpu = current_cpu ? current_cpu : first_cpu;
-
-    if (!cpu || !tcg_enabled()) {
-        return false;
-    }
     memset(P->arm_from, 0, sizeof(P->arm_from));
     memset(P->arm_keep, 0, sizeof(P->arm_keep));
-    if (arm && current_cpu) {
-        P->arm_from[current_cpu->cpu_index & (SC_VCPUS - 1)] = sc_vcpu(P, current_cpu)->ids + 1;
-    }
-    P->rearms++;
-    return true;
+    P->drop = false;
+    sc_vcpu(P, cpu ? cpu : first_cpu)->st.evicted += n;
 }
 
-static void sc_rearm(ScState *P, bool queued)
+/* Exclusive, as a panda flush starts (panda_flush_tb_work): an arm or disarm asked before the
+ * flush has its pending calls dropped in the same exclusive section. */
+void panda_syscall_pair_flushing(CPUState *cpu)
 {
-    CPUState *cpu = current_cpu ? current_cpu : first_cpu;
+    ScState *P = qatomic_read(&sc);
 
-    sc_flush();
-    if (queued) {
-        async_safe_run_on_cpu(cpu, sc_drop_work, RUN_ON_CPU_HOST_PTR(P));
+    if (!P || !qatomic_read(&P->drop)) {
+        return;
     }
+    QEMU_LOCK_GUARD(&P->lock);
+    if (P->drop) {
+        sc_drop(P, cpu);
+    }
+}
+
+/*
+ * Under P->lock, at an arm or disarm: the next flush drops (sc_flush asks for it after this).
+ * An arm asked from a vCPU (an entry callback, a hook) notes the vCPU's entry count, and its
+ * latest call as arm_keep: kept at its entry (the returns were armed then, and a disarm since
+ * has not been flushed), that call has not returned through code translated without the return
+ * sites, so it is still waiting for its return. Notes of other vCPUs stay: until that flush,
+ * those vCPUs run no guest code.
+ */
+static void sc_rearm_ask(ScState *P, bool arm)
+{
+    if (!first_cpu || !tcg_enabled()) {
+        return;
+    }
+    if (arm && current_cpu) {
+        unsigned k = current_cpu->cpu_index & (SC_VCPUS - 1);
+        uint64_t ids = sc_vcpu(P, current_cpu)->ids;
+
+        P->arm_from[k] = ids + 1;
+        P->arm_keep[k] = ids ? ids << 8 | (current_cpu->cpu_index & 0xff) : 0;
+    }
+    qatomic_set(&P->drop, true);
 }
 
 bool panda_syscall_consumer(void *owner, PandaSyscallFn fn, void *ctx, uint32_t data_size)
@@ -1404,7 +1413,7 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
     ScAbi *A;
     uint64_t i;
     unsigned old;
-    bool arm = false, disarm = false, queued = false;
+    bool arm = false, disarm = false;
 
     if (!P || abi < 0 || abi >= PANDA_SYSCALL_FORM_COUNT || !(A = qatomic_read(&P->abi[abi]))) {
         return;
@@ -1434,11 +1443,11 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
     }
     if (arm || disarm) {
         qatomic_set(&panda_sc_armed, arm);
-        queued = sc_rearm_ask(P, arm);
+        sc_rearm_ask(P, arm);
     }
     qemu_mutex_unlock(&P->lock);
     if (arm || disarm) {
-        sc_rearm(P, queued);
+        sc_flush();
     }
 }
 
@@ -1541,5 +1550,6 @@ void panda_syscall_route(int abi, int64_t nr, PandaSyscallFn enter, PandaSyscall
                          void *ctx) {}
 void panda_sc_enter_c(CPUState *cpu, unsigned form, uint64_t pc, uint32_t len) {}
 void panda_syscall_pair_reset(void) {}
+void panda_syscall_pair_flushing(CPUState *cpu) {}
 
 #endif /* SC_TARGET */
