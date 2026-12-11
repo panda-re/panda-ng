@@ -38,6 +38,10 @@ void panda_sc_enter_c(CPUState *cpu, unsigned form, uint64_t pc, uint32_t len);
  * pending call and task-key cache is dropped. */
 void panda_syscall_pair_reset(void);
 
+/* In a panda flush's exclusive work, before the translated code goes: the pending calls an arm
+ * or disarm asked before the flush asks to drop are dropped, with no guest code run between. */
+void panda_syscall_pair_flushing(CPUState *cpu);
+
 /*
  * Emitters (tcg-op context). gen_enter: at a declared form's trap, in its mode, with the PC
  * synchronized (x86: EIP at the SYSCALL; AArch64: PC past the SVC; RISC-V, MIPS and PowerPC:

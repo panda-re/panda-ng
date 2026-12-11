@@ -1603,6 +1603,7 @@ static void panda_flush_tb_work(CPUState *cpu, run_on_cpu_data unused)
         panda_flush_queued_self = NULL;
     }
     if (panda_flush_tb()) {
+        panda_syscall_pair_flushing(cpu);
         tb_flush__exclusive_or_serial();
     }
 }
