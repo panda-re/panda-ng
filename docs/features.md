@@ -479,9 +479,12 @@ A task makes a sequence of system calls the host chooses, one at a time, at its 
 boundary, and then goes on with its own registers. Python generators choose the calls
 (panda.inject), HyDE style.
 
-**Limits.** TCG only; refused during record/replay, and a recording does not start while a task is inside an
-injected call. The engine refuses fork, vfork, clone and clone3 (the child would return with the
-injected registers).
+**Limits.** TCG only; refused during record/replay, and a recording does not start while a session is running.
+The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
+registers) and exit, exit_group, execve, execveat, sigreturn and rt_sigreturn, however the number
+is encoded. Address-space targets are refused on MIPS machines with several CPUs (per-CPU ASIDs).
+SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
+dropped 30 s (guest time) after its session ended.
 
 **Use it:** `panda_inject_submit`, `panda_inject_cancel`, `Inject.__call__`
 
