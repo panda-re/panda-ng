@@ -48113,6 +48113,7 @@ pub const PANDA_INJECT_EBUSY: PandaInjectStatus = -8;
 pub const PANDA_INJECT_EABANDONED: PandaInjectStatus = -9;
 pub const PANDA_INJECT_EFAILED: PandaInjectStatus = -10;
 pub const PANDA_INJECT_EFORK: PandaInjectStatus = -11;
+pub const PANDA_INJECT_ENORETURN: PandaInjectStatus = -12;
 pub type PandaInjectStatus = ::std::os::raw::c_int;
 pub const PANDA_INJECT_ABI_X86_64: PandaInjectAbi = 0;
 pub const PANDA_INJECT_ABI_I386: PandaInjectAbi = 1;
@@ -48154,10 +48155,11 @@ pub struct PandaInjectStep {
     pub calls: u32,
     pub ret: i64,
     pub touch: u64,
+    pub touch_write: i32,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of PandaInjectStep"][::std::mem::size_of::<PandaInjectStep>() - 32usize];
+    ["Size of PandaInjectStep"][::std::mem::size_of::<PandaInjectStep>() - 40usize];
     ["Alignment of PandaInjectStep"][::std::mem::align_of::<PandaInjectStep>() - 8usize];
     ["Offset of field: PandaInjectStep::id"][::std::mem::offset_of!(PandaInjectStep, id) - 0usize];
     ["Offset of field: PandaInjectStep::abi"]
@@ -48168,6 +48170,8 @@ const _: () = {
         [::std::mem::offset_of!(PandaInjectStep, ret) - 16usize];
     ["Offset of field: PandaInjectStep::touch"]
         [::std::mem::offset_of!(PandaInjectStep, touch) - 24usize];
+    ["Offset of field: PandaInjectStep::touch_write"]
+        [::std::mem::offset_of!(PandaInjectStep, touch_write) - 32usize];
 };
 pub const PANDA_INJECT_DONE: _bindgen_ty_628 = 0;
 pub const PANDA_INJECT_CALL: _bindgen_ty_628 = 1;
@@ -48222,12 +48226,13 @@ pub struct PandaInjectStats {
     pub abandoned: u64,
     pub stale: u64,
     pub overframes: u64,
+    pub leaked: u64,
     pub held: u64,
     pub queued: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of PandaInjectStats"][::std::mem::size_of::<PandaInjectStats>() - 72usize];
+    ["Size of PandaInjectStats"][::std::mem::size_of::<PandaInjectStats>() - 80usize];
     ["Alignment of PandaInjectStats"][::std::mem::align_of::<PandaInjectStats>() - 8usize];
     ["Offset of field: PandaInjectStats::submitted"]
         [::std::mem::offset_of!(PandaInjectStats, submitted) - 0usize];
@@ -48243,10 +48248,12 @@ const _: () = {
         [::std::mem::offset_of!(PandaInjectStats, stale) - 40usize];
     ["Offset of field: PandaInjectStats::overframes"]
         [::std::mem::offset_of!(PandaInjectStats, overframes) - 48usize];
+    ["Offset of field: PandaInjectStats::leaked"]
+        [::std::mem::offset_of!(PandaInjectStats, leaked) - 56usize];
     ["Offset of field: PandaInjectStats::held"]
-        [::std::mem::offset_of!(PandaInjectStats, held) - 56usize];
+        [::std::mem::offset_of!(PandaInjectStats, held) - 64usize];
     ["Offset of field: PandaInjectStats::queued"]
-        [::std::mem::offset_of!(PandaInjectStats, queued) - 64usize];
+        [::std::mem::offset_of!(PandaInjectStats, queued) - 72usize];
 };
 unsafe extern "C" {
     pub fn panda_inject_stats(out: *mut PandaInjectStats);

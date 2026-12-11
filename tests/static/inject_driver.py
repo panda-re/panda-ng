@@ -164,32 +164,42 @@ class Driving(unittest.TestCase):
 
     def test_alloc_read_write_and_cleanup(self):
         p = FakePanda()
-        p.missing.add(0x7000)
 
         def gen(ctx):
             buf = yield from ctx.alloc(8192)
             yield from ctx.write(buf, b"hello")
             data = yield from ctx.read(buf, 5)
-            other = yield from ctx.read(0x7008, 4)
-            return buf, data, other
-        for abi, flags, name in (("x86_64", 0x8022, "mmap"), ("mips_o32", 0x10802, "mmap2"),
-                                 ("mips_n64", 0x10802, "mmap"), ("i386", 0x8022, "mmap2")):
-            p.missing = {0x7000}
+            try:                                        # not ctx.alloc's: never touched
+                yield from ctx.read(0x7008, 4)
+                outside = "read"
+            except inject.InjectFailed as e:
+                outside = e.errno
+            try:                                        # ctx.alloc's second page
+                other = yield from ctx.read(buf + 0x1008, 4)
+            except inject.InjectFailed as e:
+                other = e.errno
+            return buf, data, outside, other
+        for abi, flags, name, soft in (("x86_64", 0x8022, "mmap", False),
+                                       ("mips_o32", 0x10802, "mmap2", True),
+                                       ("mips_n64", 0x10802, "mmap", True),
+                                       ("i386", 0x8022, "mmap2", False)):
+            p.missing = {0x7000, 0x11000}
             d = Driver(gen, abi, panda=p)
             r, c, _ = d.step()
             self.assertEqual((r, c.nr, c.args[1], c.args[3]), (CALL, N[abi][name][0], 8192, flags),
                              abi)
             r, c, _ = d.step(0x10000)                      # mmap's address
-            # the read of the missing page: the task touches it first, then the read
-            self.assertEqual((r, d.s._pending.addr), (AGAIN, 0x7008), abi)
-            p.missing.clear()
-            r, c, _ = d.step()
+            if soft:
+                # a software-refilled TLB: the task touches the alloc page first, then the read
+                self.assertEqual((r, d.s._pending.addr), (AGAIN, 0x11008), abi)
+                p.missing.discard(0x11000)
+                r, c, _ = d.step()
             # the cleanup: munmap of what alloc mapped, then done
             self.assertEqual((r, c.nr, c.args[0], c.args[1]), (CALL, N[abi]["munmap"][0], 0x10000,
                                                                8192), abi)
             r, _, _ = d.step(0)
             self.assertEqual(r, DONE, abi)
-            self.assertEqual(d.s.value, (0x10000, b"hello", bytes(4)), abi)
+            self.assertEqual(d.s.value, (0x10000, b"hello", 14, bytes(4) if soft else 14), abi)
 
     def test_generator_exception_propagates(self):
         def gen(ctx):

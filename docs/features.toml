@@ -508,9 +508,12 @@ boundary, and then goes on with its own registers. Python generators choose the 
 (panda.inject), HyDE style.
 """
 limits = """
-TCG only; refused during record/replay, and a recording does not start while a task is inside an
-injected call. The engine refuses fork, vfork, clone and clone3 (the child would return with the
-injected registers).
+TCG only; refused during record/replay, and a recording does not start while a session is running.
+The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
+registers) and exit, exit_group, execve, execveat, sigreturn and rt_sigreturn, however the number
+is encoded. Address-space targets are refused on MIPS machines with several CPUs (per-CPU ASIDs).
+SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
+dropped 30 s (guest time) after its session ended.
 """
 api = ["c:panda_inject_submit", "c:panda_inject_cancel", "py:Inject.__call__"]
 docs = ["docs/guides/python.md#system-calls-injected-into-a-task"]

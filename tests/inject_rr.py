@@ -6,6 +6,10 @@ recording is written there; the machine is tests/testmachine.py's)
 Checks:
 - while a task is inside an injected call (a 2 s nanosleep injected into a busybox sleep, queued
   from its own nanosleep's entry), starting a recording is refused, with the reason;
+- while a session's next() is running (before its first call goes out), starting a recording is
+  refused too, and the session then completes;
+- a thread killed (SIGKILL) inside an injected call blocks recording only until its saved
+  registers are dropped (the orphan time, PANDA_INJECT_ORPHAN_MS: 3 s here);
 - once the call is back (its registers restored), the recording starts;
 - during the recording panda.inject is refused (InjectRefused, ERECORD), and a session queued
   before the recording started completes refused (or cancelled), never served;
@@ -24,6 +28,7 @@ from testmachine import Agent, Machine
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine", arches=["x86_64", "aarch64"],
                   plugins=["syscalls2"], timeout=600)
 
+os.environ["PANDA_INJECT_ORPHAN_MS"] = "3000"      # read at the first session
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
 opt = ap.parse_args()
@@ -35,24 +40,24 @@ C = Checks(arch)
 agent = Agent(panda)
 panda.load_plugin("syscalls2", {"load-info": False})
 
-from pandare2.inject import syscall, InjectRefused  # noqa: E402
+from pandare2.inject import syscall, InjectRefused, InjectTimeout  # noqa: E402
 from pandare2.inject_numbers import NUMBERS  # noqa: E402
 
 SLEEP = 3
-st = dict(arm=False, session=None, inside=threading.Event(), done=threading.Event(), result=None)
+st = dict(arm=False, session=None, inside=threading.Event(), done=threading.Event(), result=None,
+          arms={})
 
 
-def long_call(ctx):
+def long_call(ctx, secs=2, inside=None):
     ts = yield from ctx.alloc(4096)
-    yield from ctx.write(ts, struct.pack("<qq", 2, 0))
-    st["inside"].set()
+    yield from ctx.write(ts, struct.pack("<qq", secs, 0))
+    (inside or st["inside"]).set()
     r = yield syscall("nanosleep", ts, 0)
     return r
 
 
-@panda.ppp("syscalls2", "on_all_sys_enter")
 def enter(cpu, pc, callno):
-    if not st["arm"]:
+    if not st["arm"] and not st["arms"]:
         return
     abi = panda.inject.abi(cpu)
     t = NUMBERS.get(abi or "", {})
@@ -64,11 +69,30 @@ def enter(cpu, pc, callno):
         sec = bytes(panda.virtual_memory_read(cpu, panda.arch.get_arg(cpu, i, convention="syscall"), 4))
     except ValueError:
         return
-    if int.from_bytes(sec, "little") != SLEEP:
+    sec = int.from_bytes(sec, "little")
+    if sec in st["arms"]:
+        st["arms"].pop(sec)(cpu)
+        return
+    if sec != SLEEP or not st["arm"]:
         return
     st["arm"] = False
     s = panda.inject(long_call, cpu=cpu, timeout=60)
     s.done(lambda r, e: (st.update(result=(r, e)), st["done"].set()))
+
+
+def ppp_on():
+    st["ppp"] = f"enter{st.get('nppp', 0)}"
+    st["nppp"] = st.get("nppp", 0) + 1
+    panda.ppp("syscalls2", "on_all_sys_enter", name=st["ppp"])(enter)
+
+
+def ppp_off():
+    # a mutating callback refuses a recording by itself (pandare2)
+    if st.get("ppp"):
+        panda.disable_ppp(st.pop("ppp"))
+
+
+ppp_on()
 
 
 def try_record(name):
@@ -82,12 +106,58 @@ def try_record(name):
 @panda.queue_blocking
 def drive():
     m.revert(panda, agent)
+    # a session whose next() is running: no recording starts under it
+    n = dict(in_next=threading.Event(), go=threading.Event(), ev=threading.Event())
+
+    def slow(ctx):
+        n["in_next"].set()
+        n["go"].wait(30)                    # next() runs (host side) until the record attempt
+        pid = yield syscall("getpid")
+        return pid
+
+    def arm_slow(cpu):
+        panda.inject(slow, cpu=cpu, timeout=60).done(
+            lambda r, e: (n.update(r=r, e=e), n["ev"].set()))
+    st["arms"][4] = arm_slow
+    agent.run("sleep 4 > /dev/null 2>&1 & echo started")
+    ok = n["in_next"].wait(60)
+    C.check("a session's next() is running", ok)
+    if ok:
+        ppp_off()
+        err = try_record("inject-rr")   # the engine's reason ("... choosing a call") on stderr
+        ppp_on()
+        n["go"].set()
+        C.check("record refused while a session's next() runs", err is not None, repr(err))
+        C.check("that session then completes", n["ev"].wait(60) and n.get("e") is None and
+                isinstance(n.get("r"), int), f"{n.get('r')!r} {n.get('e')!r}")
+    # a thread killed inside an injected call: recording waits for the orphan time, no longer
+    k = dict(inside=threading.Event(), ev=threading.Event())
+
+    def arm_kill(cpu):
+        panda.inject(lambda ctx: long_call(ctx, 20, k["inside"]), cpu=cpu, timeout=9).done(
+            lambda r, e: (k.update(e=e), k["ev"].set()))
+    st["arms"][5] = arm_kill
+    agent.run("sh -c 'echo $$ > /tmp/k.pid; exec sleep 5' > /dev/null 2>&1 & echo started")
+    ok = k["inside"].wait(60)
+    C.check("killed: a thread is inside an injected 20 s nanosleep", ok)
+    if ok:
+        time.sleep(0.3)
+        agent.run("kill -9 $(cat /tmp/k.pid)")
+        k["ev"].wait(60)
+        C.check("killed: the session times out", isinstance(k.get("e"), InjectTimeout),
+                repr(k.get("e")))
+        t = time.monotonic()
+        while panda.inject.stats()["held"] and time.monotonic() - t < 60:
+            time.sleep(0.2)
+        s = panda.inject.stats()
+        C.check("killed: its registers are dropped within the orphan time",
+                s["held"] == 0 and s["leaked"] >= 1, str(s))
     st["arm"] = True
     agent.run(f"sleep {SLEEP} > /dev/null 2>&1 & echo started")
     ok = st["inside"].wait(60 + SLEEP)
     C.check("a session is inside its injected nanosleep", ok)
     # a mutating callback refuses a recording by itself (pandare2): this one's work is done
-    panda.disable_ppp("enter")
+    ppp_off()
     time.sleep(0.3)
     held = panda.inject.stats()["held"]
     err = try_record("inject-rr")

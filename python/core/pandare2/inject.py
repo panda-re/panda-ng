@@ -26,15 +26,19 @@ value as an unsigned number of the task's word size; with ``check=True`` a failu
 its ``retval`` is set.
 
 Between calls the generator runs on the vCPU's thread with the task current: ``ctx.read`` and
-``ctx.write`` reach its memory with the task's own permissions (``yield from``: for a read where
-the guest's TLB is refilled in software or the page isn't present, the task first accesses the
-address itself; a write needs a present, writable page, such as ``ctx.alloc``'s). The registers the generator sees through ``ctx.cpu``
-are the injected call's, not the task's: read what you need before ``panda.inject``.
+``ctx.write`` reach its memory (``yield from``). They need the page present in the task's page
+tables (``ctx.alloc``'s are: it maps with MAP_POPULATE); otherwise they raise
+:class:`InjectFailed` with errno 14 (EFAULT). Where the guest's kernel refills the TLB itself
+(MIPS, LoongArch, PowerPC), a page of a ``ctx.alloc`` range the TLB doesn't hold yet is first
+accessed by the task itself (``Touch``). Nothing else is paged in: that belongs to page-in at a
+system call's entry or return, not to a session. The registers the generator sees through
+``ctx.cpu`` are the injected call's, not the task's: read what you need before ``panda.inject``.
 
-Refused: record/replay (:class:`InjectRefused`; starting a recording is refused while a call is
-out), KVM, targets without an injector, and ``fork``/``vfork``/``clone``/``clone3`` (the child would
-come back with the injected registers; the engine refuses them by number, and the generator gets
-:class:`InjectRefused` when it names one).
+Refused: record/replay (:class:`InjectRefused`; starting a recording is refused while a session
+is running), KVM, targets without an injector, ``fork``/``vfork``/``clone``/``clone3`` (the child
+would come back with the injected registers), and ``exit``/``exit_group``/``execve``/``execveat``/
+``sigreturn``/``rt_sigreturn`` (they don't return to the call). The engine refuses those by number,
+however encoded; the generator gets :class:`InjectRefused` when it names one.
 '''
 
 import threading
@@ -43,7 +47,7 @@ from .inject_numbers import ABIS, NUMBERS
 
 # PandaInjectStatus
 OK, QUEUED, ETIMEDOUT, ECANCELED, ERECORD, EACCEL, EARCH, EINVAL, EBUSY, EABANDONED, EFAILED, \
-    EFORK = 0, 1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11
+    EFORK, ENORETURN = 0, 1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12
 # next()'s answers
 _DONE, _CALL, _AGAIN, _FAIL = 0, 1, 2, 3
 TARGET_ASID, TARGET_TASK = 0, 1
@@ -53,6 +57,11 @@ _BITS = {"i386": 32, "arm": 32, "mips_o32": 32, "ppc": 32}
 # fork-like calls: refused (the child returns with the injected registers); the engine refuses
 # them by number too
 _FORKS = {"fork", "vfork", "clone", "clone3"}
+# calls that don't return to the session
+_NORETURN = {"exit", "exit_group", "execve", "execveat", "sigreturn", "rt_sigreturn"}
+# ABIs whose kernel refills the TLB (or hash table) itself: a page table entry can be present
+# while the debug walk misses it, until the task touches the page
+_SOFT_TLB = {"mips_o32", "mips_n64", "loongarch64", "ppc", "ppc64"}
 
 PROT_READ, PROT_WRITE = 1, 2
 
@@ -117,10 +126,10 @@ def syscall(name, *args, check=False):
 
 
 class Touch:
-    '''``yield Touch(addr)``: the task accesses ``addr`` itself (and may fault) with its registers
-    back, and the generator resumes at a later boundary. What ``ctx.read`` uses when the guest's
-    TLB is refilled in software (MIPS, BookE PowerPC), and a page the task doesn't have
-    present.'''
+    '''``yield Touch(addr, write=False)``: the task reads (or writes) ``addr`` itself, with its
+    registers back, and the generator resumes at a later boundary. A fault there is the task's
+    own: an address the task has no mapping for gets it a SIGSEGV. ``ctx.read`` and ``ctx.write``
+    use it only for ``ctx.alloc`` ranges, where the guest's kernel refills the TLB itself.'''
 
     def __init__(self, addr, write=False):
         self.addr = addr
@@ -157,28 +166,51 @@ class Context:
         buf = ffi.from_buffer("uint8_t[]", data)
         return C.panda_guest_write_virt_user(self.cpu, addr, buf, len(data)) == 0
 
+    def _may_touch(self, addr, n):
+        '''Whether the task may access [addr, addr + n) itself: only where its kernel refills the
+        TLB, and only in what ctx.alloc mapped (an address with no mapping would kill the task)'''
+        return self.abi in _SOFT_TLB and any(a <= addr and addr + n <= a + size
+                                             for a, size in self._allocs)
+
+    @staticmethod
+    def _pages(addr, n):
+        '''(address, length) of each page-bounded piece of [addr, addr + n)'''
+        while n > 0:
+            k = min(n, 4096 - (addr & 4095))
+            yield addr, k
+            addr, n = addr + k, n - k
+
     def read(self, addr, n):
-        '''``data = yield from ctx.read(addr, n)``: the task's memory, as the task would read it'''
+        '''``data = yield from ctx.read(addr, n)``: the task's memory; EFAULT (InjectFailed) if a
+        page isn't present'''
         if n <= 0:
             return b""
-        for _ in range(2 * (n // 4096) + 8):
-            data = self._direct_read(addr, n)
-            if data is not None:
-                return data
-            yield Touch(addr)       # the task's own access (a TLB miss, a page not present)
-        raise InjectFailed(f"read({addr:#x}, {n})", 14)
+        out = []
+        for a, k in self._pages(addr, n):
+            for _ in range(4):
+                data = self._direct_read(a, k)
+                if data is not None or not self._may_touch(a, k):
+                    break
+                yield Touch(a)      # the task's own access: a TLB refill
+            if data is None:
+                raise InjectFailed(f"read({addr:#x}, {n})", 14)
+            out.append(bytes(data))
+        return b"".join(out)
 
     def write(self, addr, data):
-        '''``yield from ctx.write(addr, data)``: with the task's own permissions, to a page the
-        task has present and writable (``ctx.alloc``'s are)'''
+        '''``yield from ctx.write(addr, data)``: with the task's own permissions, to pages the
+        task has present and writable (``ctx.alloc``'s are); EFAULT (InjectFailed) otherwise'''
         data = bytes(data)
-        if not data:
-            return
-        for _ in range(2 * (len(data) // 4096) + 8):
-            if self._direct_write(addr, data):
-                return
-            yield Touch(addr, write=True)
-        raise InjectFailed(f"write({addr:#x}, {len(data)})", 14)
+        off = 0
+        for a, k in self._pages(addr, len(data)):
+            for _ in range(4):
+                ok = self._direct_write(a, data[off:off + k])
+                if ok or not self._may_touch(a, k):
+                    break
+                yield Touch(a, write=True)
+            if not ok:
+                raise InjectFailed(f"write({addr:#x}, {len(data)})", 14)
+            off += k
 
     def alloc(self, size):
         '''``addr = yield from ctx.alloc(size)``: anonymous memory in the task, present and
@@ -287,15 +319,20 @@ class Session:
             if isinstance(y, Touch):
                 self._pending = y
                 step.touch = y.addr
+                step.touch_write = 1 if y.write else 0
                 return _AGAIN
             if not isinstance(y, Syscall):
                 send, throw = None, TypeError(f"panda.inject: yield syscall(...), not {y!r}")
                 continue
             name = y.name
             if isinstance(name, str) and name in _FORKS:
-                send, throw = None, InjectRefused(f"{name}()", None, "a fork-like call can't be "
+                send, throw = None, InjectRefused(f"{name}()", EFORK, "a fork-like call can't be "
                                                   "injected: the child would come back with "
                                                   "the injected registers")
+                continue
+            if isinstance(name, str) and name in _NORETURN:
+                send, throw = None, InjectRefused(f"{name}()", ENORETURN, "this call doesn't "
+                                                  "return to the session")
                 continue
             if isinstance(name, int):
                 nr, nargs = name, -1
@@ -447,4 +484,5 @@ class Inject:
         st = self._panda.ffi.new("PandaInjectStats *")
         self._panda.libpanda.panda_inject_stats(st)
         return {k: getattr(st, k) for k in ("submitted", "calls", "restarts", "completed",
-                                             "abandoned", "stale", "overframes", "held", "queued")}
+                                             "abandoned", "stale", "overframes", "leaked", "held",
+                                             "queued")}

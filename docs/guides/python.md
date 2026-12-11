@@ -170,13 +170,16 @@ s.done(lambda result, error: print(result, error))
 Where the calls run:
 
 - `asid=` (or `cpu=`, its current address space): the next time any thread of the process runs
-  in user mode. `task=` targets one thread by the engine's task key (syscalls2 declares it).
+  in user mode. `task=` targets one thread by the engine's task key (syscalls2 declares it). On
+  a MIPS machine with several CPUs, ASIDs are per CPU, so `asid=` is refused there: use `task=`.
 
 Between calls the generator runs on the vCPU's thread with the task current. `ctx.read` and
-`ctx.write` use the task's memory with its own permissions (a write never reaches a read-only or
-shared copy-on-write page: `panda.guest.write_virt_user`). For a read of a page the task doesn't
-have present, or where the guest refills its TLB in software, the task first accesses the address
-itself; a write needs a page the task has present and writable (`ctx.alloc`'s are). Call numbers
+`ctx.write` use the task's memory (a write never reaches a read-only or shared copy-on-write
+page: `panda.guest.write_virt_user`). Both need pages the task has present (`ctx.alloc` maps
+with `MAP_POPULATE`); otherwise they raise `InjectFailed` with errno 14 (EFAULT). Where the
+guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), the task first accesses a page
+of a `ctx.alloc` range itself; nothing else is paged in (paging in belongs at a system call's
+entry or return, not inside a session). Call numbers
 come from the task's ABI (`ctx.abi`: `"x86_64"`, `"i386"`, `"aarch64"`, `"arm"`, `"riscv64"`,
 `"mips_o32"`, `"mips_n64"`, `"ppc"`, `"ppc64"`, `"loongarch64"`); give a number instead of a name
 for a call the table lacks. Names are the kernel's: on the 32-bit ABIs a call with a 64-bit time
@@ -186,13 +189,20 @@ no time64 variant, is under its plain name everywhere. `s.result(timeout)` waits
 `queue_blocking` function or another thread of yours; inside a callback use `done`.
 
 Errors are `InjectError`s: `InjectRefused` (during record/replay, under KVM, a target or task
-without an injector, a `fork`, `vfork`, `clone` or `clone3`, whose child would come back with the
-injected registers: the engine refuses these by number, for C callers too), `InjectTimeout` (5 s of guest time by default), `InjectCancelled` (a
-snapshot was loaded first, or `s.cancel()`), `InjectAbandoned` (the thread left the call another
-way: a signal handler that `longjmp`s). The guest sees system calls its program didn't make
-(seccomp, `strace` and audit see them too). Starting a recording is refused while a task is
-inside an injected call, and `panda.inject` during record/replay raises `InjectRefused`
-("record/replay is active or starting").
+without an injector; a `fork`, `vfork`, `clone` or `clone3`, whose child would come back with the
+injected registers; an `exit`, `exit_group`, `execve`, `execveat`, `sigreturn` or `rt_sigreturn`,
+which never return to the call: the engine refuses these by number however the number is
+encoded, for C callers too), `InjectTimeout` (5 s of guest time by default), `InjectCancelled`
+(a snapshot was loaded first, or `s.cancel()`: a session whose thread is inside a call ends once
+the thread is back with its registers), `InjectAbandoned` (the thread left the call another way:
+a signal handler that `longjmp`s, an rseq abort). A thread killed inside an injected call never
+comes back: its saved registers are dropped 30 s of guest time after its session ended
+(`panda.inject.stats()["leaked"]`), so give a session whose calls block longer than that a longer
+timeout. The guest sees system calls its program didn't make (seccomp, `strace` and audit see them
+too). Not saved: SVE state above the 128-bit V registers on AArch64 and the RISC-V vector
+registers, which a system call discards. Starting a recording is refused while a task is inside
+an injected call or a session is choosing its call, and `panda.inject` during record/replay
+raises `InjectRefused` ("record/replay is active or starting").
 
 Registers are in `panda.arch`: `get_reg(cpu, name)` and `set_reg(cpu, name, value)`, `get_pc`
 and `set_pc`, and `get_arg(cpu, n, convention=...)`, which reads the n-th argument of a call
