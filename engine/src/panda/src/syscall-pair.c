@@ -6,9 +6,12 @@
  *
  * Arming
  * ------
- * panda_sc_forms (declared forms) and panda_sc_armed (some return wanted) are read at
- * translation time; each change flushes translations. A run without a declaration translates
- * exactly as before.
+ * panda_sc_forms (declared forms) and panda_sc_ret_sites (some return wanted since the
+ * declaration) are read at translation time; each change flushes translations. A run without a
+ * declaration translates exactly as before, and its return sites stay as before while only
+ * entries are wanted. Once translated, the return sites test P->armed (some return wanted now)
+ * at run time: later arms and disarms flip it and drop the pending calls in exclusive work of
+ * their own (sc_drop_ask), without a flush.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -28,7 +31,7 @@
 #include "task-locator-int.h"
 
 uint32_t panda_sc_forms;
-bool panda_sc_armed;
+bool panda_sc_ret_sites;
 
 #ifdef SC_TARGET
 
@@ -982,6 +985,10 @@ void panda_sc_gen_return(void)
     TCGv_ptr p = tcg_temp_new_ptr();
     intptr_t off = (intptr_t)P->sets + offsetof(ScSet, cnt);
 
+    /* no return wanted now: nothing more */
+    tcg_gen_ld8u_i32(c, tcg_constant_ptr(P->armed), 0);
+    tcg_gen_brcondi_i32(TCG_COND_EQ, c, 0, done);
+
 #if defined(TARGET_I386)
     /* to user mode (CPL 3; CPL 1 goes on to the C function, which tests it) */
     TCGv_i32 hf = tcg_temp_new_i32();
@@ -1106,14 +1113,52 @@ static void sc_flush(void)
     panda_do_flush_tb();
 }
 
+/* The vCPU this thread queued sc_drop_work on, its own, until that work starts */
+static __thread CPUState *sc_drop_queued_self;
+
+/* Exclusive work: no vCPU is executing translated code */
+static void sc_drop_work(CPUState *cpu, run_on_cpu_data unused)
+{
+    if (sc_drop_queued_self == cpu) {
+        sc_drop_queued_self = NULL;
+    }
+    panda_syscall_pair_flushing(cpu);
+}
+
+/*
+ * After an arm or disarm whose return sites are translated already: the drop, in exclusive work
+ * queued as panda_do_flush_tb queues a flush (on the asking vCPU, which runs no more guest code
+ * until it has run; from outside a vCPU, on every vCPU, so that none runs guest code first), but
+ * without the flush. Every vCPU then reads the new P->armed: the exclusive section orders it.
+ */
+static void sc_drop_ask(void)
+{
+    CPUState *self = current_cpu, *cpu;
+
+    if (!first_cpu || !tcg_enabled()) {
+        return;
+    }
+    smp_mb();                           /* ordered after the arm or disarm */
+    RCU_READ_LOCK_GUARD();
+    if (!self || !qemu_cpu_is_self(self)) {
+        CPU_FOREACH(cpu) {
+            async_safe_run_on_cpu(cpu, sc_drop_work, RUN_ON_CPU_NULL);
+        }
+    } else if (sc_drop_queued_self != self) {
+        sc_drop_queued_self = self;
+        async_safe_run_on_cpu(self, sc_drop_work, RUN_ON_CPU_NULL);
+    }
+}
+
 /*
  * A call the drop keeps: while armed, one a vCPU that asked for the arm entered after asking
  * (its entry count at least arm_from), or the call it entered last before asking (arm_keep):
  * kept at its entry, or late from the entry callback that asked.
  * That vCPU stops at the end of the block that asked (an entry ends its block) and runs no
- * guest code until the flush, which drops: such a call's return can only come through the
- * armed return sites. Any other call pending at the flush was entered before it and may have
- * returned through code translated before it, unseen, so it is dropped.
+ * guest code until the drop (in a flush, or in sc_drop_work): such a call's return can only
+ * come through armed return sites (it set P->armed itself before). Any other call pending at
+ * the drop was entered before it and may have returned unseen (through code translated before
+ * the flush, or a return site that read P->armed before the arm), so it is dropped.
  */
 static bool sc_drop_keeps(ScState *P, uint64_t id)
 {
@@ -1124,12 +1169,12 @@ static bool sc_drop_keeps(ScState *P, uint64_t id)
 }
 
 /*
- * Under P->lock, in the flush that arms or disarms the returns (exclusive: no vCPU runs guest
- * code): every pending call dropped, without a return, but those sc_drop_keeps names. Returns
- * made while they were not armed (or ran code translated before the flush) were not seen, so a
- * call kept before could otherwise take a later return of its key at its address. Every call
- * entered after the flush runs code translated after it, so the drop and the flush are one step:
- * no call is dropped whose return the armed sites would see.
+ * Under P->lock, in the exclusive work after an arm or disarm (the flush that translates the
+ * return sites, or sc_drop_work): every pending call dropped, without a return, but those
+ * sc_drop_keeps names. Returns made while they were not armed were not seen, so a call kept
+ * before could otherwise take a later return of its key at its address. Every call entered after
+ * the drop returns through sites that read the new P->armed (the exclusive section orders it),
+ * so no call is dropped whose return the armed sites would see.
  */
 static void sc_drop(ScState *P, CPUState *cpu)
 {
@@ -1164,8 +1209,8 @@ static void sc_drop(ScState *P, CPUState *cpu)
     sc_vcpu(P, cpu ? cpu : first_cpu)->st.evicted += n;
 }
 
-/* Exclusive, as a panda flush starts (panda_flush_tb_work): an arm or disarm asked before the
- * flush has its pending calls dropped in the same exclusive section. */
+/* Exclusive, as a panda flush starts (panda_flush_tb_work) or in sc_drop_work: an arm or disarm
+ * asked before has its pending calls dropped in that exclusive section. */
 void panda_syscall_pair_flushing(CPUState *cpu)
 {
     ScState *P = qatomic_read(&sc);
@@ -1180,12 +1225,13 @@ void panda_syscall_pair_flushing(CPUState *cpu)
 }
 
 /*
- * Under P->lock, at an arm or disarm: the next flush drops (sc_flush asks for it after this).
+ * Under P->lock, at an arm or disarm: the next drop work or flush drops (sc_drop_ask or sc_flush
+ * asks for it after this).
  * An arm asked from a vCPU (an entry callback, a hook) notes the vCPU's entry count, and its
  * latest call as arm_keep: kept at its entry (the returns were armed then, and a disarm since
- * has not been flushed), that call has not returned through code translated without the return
- * sites, so it is still waiting for its return. Notes of other vCPUs stay: until that flush,
- * those vCPUs run no guest code.
+ * has not been dropped), that call has not returned through a site that missed it, so it is
+ * still waiting for its return. Notes of other vCPUs stay: until that drop, those vCPUs run no
+ * guest code.
  */
 static void sc_rearm_ask(ScState *P, bool arm)
 {
@@ -1251,6 +1297,8 @@ bool panda_syscall_consumer(void *owner, PandaSyscallFn fn, void *ctx, uint32_t 
     P->kc = sc_alloc_low(sizeof(ScKey) * SC_VCPUS);
     P->watch_n = sc_alloc_low(64);
     *P->watch_n = 0;
+    P->armed = P->watch_n + 1;
+    *P->armed = 0;
     for (unsigned k = 0; k < SC_VCPUS; k++) {
         P->kc[k].kval = SC_KVAL_NONE;
         P->kc[k].kword = &sc_zero_word;
@@ -1413,7 +1461,7 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
     ScAbi *A;
     uint64_t i;
     unsigned old;
-    bool arm = false, disarm = false;
+    bool arm = false, disarm = false, sites = false;
 
     if (!P || abi < 0 || abi >= PANDA_SYSCALL_FORM_COUNT || !(A = qatomic_read(&P->abi[abi]))) {
         return;
@@ -1442,12 +1490,19 @@ void panda_syscall_want(int abi, int64_t nr, uint32_t want)
         disarm = --P->nret == 0;
     }
     if (arm || disarm) {
-        qatomic_set(&panda_sc_armed, arm);
+        qatomic_set(P->armed, arm);
         sc_rearm_ask(P, arm);
+        /* the first arm translates the return sites; later ones only flip P->armed */
+        sites = arm && !panda_sc_ret_sites;
+        if (sites) {
+            qatomic_set(&panda_sc_ret_sites, true);
+        }
     }
     qemu_mutex_unlock(&P->lock);
-    if (arm || disarm) {
+    if (sites) {
         sc_flush();
+    } else if (arm || disarm) {
+        sc_drop_ask();
     }
 }
 
@@ -1477,7 +1532,7 @@ void panda_syscall_consumer_release(void *owner)
         return;
     }
     qatomic_set(&panda_sc_forms, 0);
-    qatomic_set(&panda_sc_armed, false);
+    qatomic_set(&panda_sc_ret_sites, false);
     /*
      * The vCPUs are paused: each flushes the translated code before it executes another block
      * (panda_do_flush_tb queues the flush on every vCPU), so no block translated with the

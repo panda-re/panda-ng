@@ -26,12 +26,17 @@ return, where a task's key is kept) comes from the declarations.
   the engine only for a wanted number.
 - Some number's return is wanted (the return sites are *armed*): the return-to-user sites
   check inline for a pending call of the returning task, and call the engine only when its set
-  holds one. Arming and disarming flush translations, so a run that watches entries only pays
-  nothing at returns. They also drop the pending calls (with the vCPUs stopped, after the
-  flush): a return made while returns were not armed was not seen, so such a call could take a
-  later return of its task at its address. An arm keeps the calls of the vCPU that asked for it
-  made from then on, and the call whose entry callback asked and kept it: that vCPU runs no
-  guest code before the drop, so their returns come through the armed sites.
+  holds one. The first arm after a declaration flushes translations, so that the return sites
+  are translated with their check; a run that watches entries only pays nothing at returns.
+  From then on the return sites test one byte, the armed flag, first: later arms and disarms
+  flip it and flush nothing, so toggling returns (a consumer adding and removing its last
+  return callback) costs no retranslation. A disarmed return site costs that byte's test.
+- Every arm and disarm drops the pending calls, in exclusive work (no vCPU runs guest code;
+  the flush's, for the first arm): a return made while returns were not armed was not seen, so
+  such a call could take a later return of its task at its address. After that exclusive step
+  every vCPU reads the new flag. An arm keeps the calls of the vCPU that asked for it made from
+  then on, and the call whose entry callback asked and kept it: that vCPU runs no guest code
+  before the drop, and it set the flag itself, so their returns come through the armed sites.
 
 ## API
 

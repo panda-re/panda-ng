@@ -29,6 +29,8 @@ Modes (each a configuration run --samples times; the engine ones load nothing el
   watch0    the engine with tests/plugins/scwatch: the native ABI declared, nothing wanted
   watch1e   scwatch watching getppid, entry only
   watch1    scwatch watching getppid, entry and return
+  watch1x   scwatch watching getppid, entry only after its return was wanted and dropped (the
+            return sites translated, no return wanted)
   watchall  scwatch watching every number, entry and return
 
 Checks (thresholds in ir_gate.json next to this file, or --thresholds):
@@ -36,6 +38,7 @@ Checks (thresholds in ir_gate.json next to this file, or --thresholds):
   unwatched watch0/idle - 1 on every window, and watch1/idle - 1 on pipe and zero (numbers it does
             not watch), at most unwatched_max
   entry     watch1e - idle on getppid, Ir per call, at most watch_entry_max_ir
+  disarmed  watch1x - watch1e on getppid, Ir per call, at most watch_disarmed_max_ir
   pair      watch1 - idle on getppid and watchall - idle on every window, Ir per call, at most
             watch_pair_max_ir (both include scwatch's callback: two relaxed atomic adds)
   noise     a spread above noise_max in any configuration marks the run NOISY
@@ -61,9 +64,10 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, HERE)
 import cgsum  # noqa: E402
 
-MODES = ["stock", "idle", "idleexe", "watch0", "watch1e", "watch1", "watchall"]
+MODES = ["stock", "idle", "idleexe", "watch0", "watch1e", "watch1x", "watch1", "watchall"]
 PLUGIN_ARGS = {"watch0": "watch=none", "watch1e": "watch=%(getppid)d,ret=off",
-               "watch1": "watch=%(getppid)d,ret=on", "watchall": "watch=all,ret=on"}
+               "watch1x": "watch=%(getppid)d,ret=dropped", "watch1": "watch=%(getppid)d,ret=on",
+               "watchall": "watch=all,ret=on"}
 ARCH = {
     "x86_64": {"m": ["-M", "pc"], "kernel": "bzImage.x86_64", "con": "ttyS0", "zt": "x86_64-linux-musl",
                "getppid": 110},
@@ -227,7 +231,7 @@ def collect(out):
                 problems.append("%s: no SCWATCH line" % os.path.basename(d))
             elif mode == "watch0" and sw != (0, 0):
                 problems.append("%s: watch0 saw calls %s" % (os.path.basename(d), sw))
-            elif mode != "watch0" and (sw[0] == 0 or (mode != "watch1e") != (sw[1] > 0)):
+            elif mode != "watch0" and (sw[0] == 0 or (mode not in ("watch1e", "watch1x")) != (sw[1] > 0)):
                 problems.append("%s: scwatch saw entries=%d returns=%d" % ((os.path.basename(d),) + sw))
         for w, v in got.items():
             data.setdefault((arch, mode), {}).setdefault(w, []).append(v)
@@ -270,6 +274,8 @@ def judge(out, th):
         i = mn(a, "idle", "getppid")
         e, p = mn(a, "watch1e", "getppid"), mn(a, "watch1", "getppid")
         check("entry watch1e", a, "getppid", e - i if e and i else None, th["watch_entry_max_ir"], "Ir", i, e)
+        x = mn(a, "watch1x", "getppid")
+        check("disarmed watch1x", a, "getppid", x - e if x and e else None, th["watch_disarmed_max_ir"], "Ir", e, x)
         check("pair watch1", a, "getppid", p - i if p and i else None, th["watch_pair_max_ir"], "Ir", i, p)
     fail = bool(problems) or not checks or not all(c["ok"] for c in checks)
     verdict = "FAIL" if fail else "NOISY" if noisy else "PASS"

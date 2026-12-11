@@ -160,6 +160,8 @@ typedef struct ScState {
     ScAbi *abi[PANDA_SYSCALL_FORM_COUNT];
     ScAbi *by_id[256];
     uint8_t *watch_n;                   /* the watches in use, read by translated code */
+    uint8_t *armed;                     /* 1 while some return is wanted (watch_n's line),
+                                         * read by the return sites */
     uint8_t *cslots;                    /* [SC_VCPUS] delivery slots of child returns */
     uint32_t data_size;
     uint32_t key_reg;
@@ -170,7 +172,8 @@ typedef struct ScState {
     bool child;                         /* some ABI has a shared_child set */
     bool a32;                           /* A32_SVC declared: returns to AArch32 EL0 checked */
     unsigned nret;                      /* (ABI, number)s whose return is wanted */
-    bool drop;                          /* an arm or disarm asked: the next flush drops */
+    bool drop;                          /* an arm or disarm asked: the next drop work (or
+                                         * flush) drops */
     QemuMutex lock;                     /* wants, watches, declarations */
     uint64_t watch_seq;
     ScWatch watch[SC_WATCH];

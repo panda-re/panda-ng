@@ -8,7 +8,9 @@
  * Arguments:
  *   watch=none|all|N   which numbers of the target's native Linux ABI (x86_64 SYSCALL, AArch64
  *                      SVC) to watch; none declares the ABI and wants nothing (default none)
- *   ret=on|off         also want the returns of the watched numbers (default on)
+ *   ret=on|off|dropped also want the returns of the watched numbers (default on); dropped
+ *                      wants them and then entries only, so that the engine has translated
+ *                      return sites with no return wanted
  *
  * The callback counts entries and returns (relaxed atomics) and does nothing else, so a run
  * measures the engine's trap, decode, pairing and dispatch plus a consumer's least work. Calls
@@ -36,7 +38,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
 static uint64_t n_entries, n_returns;
 static char watch_arg[32] = "none";
-static bool want_ret = true;
+static bool want_ret = true, ret_dropped;
 static int owner_tag;
 
 static bool (*p_consumer)(void *, PandaSyscallFn, void *, uint32_t);
@@ -53,7 +55,7 @@ static void on_call(void *ctx, struct CPUState *cpu, PandaSyscallCall *call, int
 static void at_exit(void *p)
 {
     fprintf(stderr, "SCWATCH watch=%s ret=%s entries=%" PRIu64 " returns=%" PRIu64 "\n",
-            watch_arg, want_ret ? "on" : "off", __atomic_load_n(&n_entries, __ATOMIC_RELAXED),
+            watch_arg, ret_dropped ? "dropped" : want_ret ? "on" : "off", __atomic_load_n(&n_entries, __ATOMIC_RELAXED),
             __atomic_load_n(&n_returns, __ATOMIC_RELAXED));
 }
 
@@ -78,6 +80,9 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
             want_ret = false;
         } else if (!strcmp(argv[i], "ret=on")) {
             want_ret = true;
+        } else if (!strcmp(argv[i], "ret=dropped")) {
+            want_ret = true;
+            ret_dropped = true;
         } else {
             fprintf(stderr, "scwatch: unknown argument %s\n", argv[i]);
             return -1;
@@ -146,6 +151,9 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
             return -1;
         }
         p_want(h, n, want);
+        if (ret_dropped) {
+            p_want(h, n, PANDA_SYSCALL_WANT_ENTRY);
+        }
     }
     qemu_plugin_register_atexit_cb(id, at_exit, NULL);
     return 0;
