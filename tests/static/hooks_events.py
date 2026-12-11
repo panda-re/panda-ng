@@ -527,7 +527,7 @@ int main(void)
     CHECK(joined() == "once@7340032 event@7340032", "once");
     CHECK(seen_.n == 1 && !seen_.hook_enabled, "the event after the hook disabled itself");
     CHECK(live_engine_hooks(0x700000) == 0 && removes == 1, "engine hook removed");
-    CHECK(sites[0x700000]->list == NULL, "no hooks left");
+    CHECK(sites.count(0x700000) == 0, "no hooks left: the site goes");
     hit(&user, 0x700000);
     CHECK(joined() == "", "gone");
     grace();
@@ -612,11 +612,10 @@ int main(void)
     add_hook(&ro);
     hit(&user, 0xd00000);
     joined();
-    CHECK(sites[0xd00000]->list == NULL && sites[0xd00000]->engine == NULL, "emptied");
+    CHECK(sites.count(0xd00000) == 0, "emptied: the site goes");
     refuse = EINVAL;
     CHECK(add_hook(&ro) == -EINVAL, "an emptied address refused");
-    CHECK(sites.count(0xd00000) && sites[0xd00000]->list == NULL &&
-          sites[0xd00000]->engine == NULL, "its site stays empty");
+    CHECK(sites.count(0xd00000) == 0, "no site is left");
     refuse = 0;
     CHECK(add_hook(&ro) == 0 && live_engine_hooks(0xd00000) == 1, "and takes a hook later");
     hit(&user, 0xd00000);

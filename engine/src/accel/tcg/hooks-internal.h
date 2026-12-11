@@ -16,10 +16,9 @@ extern bool tcg_hooks_enabled;
 
 /*
  * Guest virtual pages holding a hook site, as a bitmap indexed by a hash
- * of the page number.  A commit sets bits; a TB flush (reclaim) clears
- * the bitmap and sets again the bits of the pages that still hold a live
- * site, while no vCPU translates.  A false hit costs only PC-relative code
- * on that page.
+ * of the page number.  Adding a site sets its bit; reclaiming the last
+ * site (or mark) under a bit clears it, while no vCPU translates.  A false
+ * hit costs only PC-relative code on that page.
  */
 #define TCG_HOOKS_PAGE_BITS 20
 extern unsigned long tcg_hooks_pages[];
@@ -55,21 +54,25 @@ static inline uint32_t tcg_hooks_cflags(vaddr pc, uint32_t cflags)
 void tcg_hooks_vcpu_init(CPUState *cpu);
 
 /*
- * Sites are kept per 1 KiB chunk of guest virtual addresses, in arrays
- * sorted by pc (hooks.c).  The translator finds a block's sites once per
- * chunk, not per instruction: tcg_hooks_xl caches the current chunk's
- * array (NULL: no site there) for the block being translated.  It is
- * read and written only by the translating thread, inside the RCU
- * read-side critical section that translation runs in, and refreshed at
- * each block's first instruction.
+ * Sites are kept per 64-byte chunk of guest virtual addresses, in lists
+ * sorted by pc (hooks.c).  The translator looks a chunk up once per block
+ * and chunk, not per instruction, and then follows a cursor: tcg_hooks_xl
+ * holds the current chunk (c: NULL if it has no site) and its first site
+ * after the block's previous instruction there.  It is read and written
+ * only by the translating thread, inside the RCU read-side critical
+ * section that translation runs in, and refreshed at each block's first
+ * instruction.
  */
-#define TCG_HOOKS_CHUNK_BITS 10
+#define TCG_HOOKS_CHUNK_BITS 6
 
-typedef struct TCGHookSiteArray TCGHookSiteArray;
+typedef struct TCGHookChunk TCGHookChunk;
+typedef struct TCGHookSite TCGHookSite;
 typedef struct TCGHooksXlate {
     vaddr chunk;
-    const TCGHookSiteArray *sites;
+    const TCGHookChunk *c;
+    const TCGHookSite *next;    /* the cursor */
     vaddr prev;                 /* the block's previous instruction in this chunk, or -1 */
+    bool prev_exact;            /* false: prev is only below the previous instruction's end */
 } TCGHooksXlate;
 extern __thread TCGHooksXlate tcg_hooks_xl;
 
@@ -92,7 +95,7 @@ static inline void tcg_hooks_gen(DisasContextBase *db)
         (db->pc_next >> TCG_HOOKS_CHUNK_BITS) != tcg_hooks_xl.chunk) {
         tcg_hooks_gen_chunk(db);
     }
-    if (tcg_hooks_xl.sites) {
+    if (tcg_hooks_xl.c) {
         tcg_hooks_gen_insn(db);
     }
 }
