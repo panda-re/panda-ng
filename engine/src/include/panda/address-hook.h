@@ -53,6 +53,13 @@ typedef void (*panda_address_hook_fn)(struct CPUState *cpu, uint64_t pc, void *o
  * address already had a hook), but from the next block on (its successor included). */
 PandaAddressHook *panda_address_hook_insert(uint64_t pc, panda_address_hook_fn fn, void *opaque);
 
+/* Hooks will be inserted later in this run. Called before the machine runs (from init_plugin), it
+ * spares the TB flush the first hook inserted while the guest runs would otherwise cost: that
+ * hook, like every later one, invalidates only the blocks containing it. Translation then costs
+ * what it costs while hooks are in use (a compare per instruction), so call it only when hooks
+ * will be used. Called once the guest has run, it flushes the translated code once, soon. */
+void panda_address_hooks_prepare(void);
+
 /* Remove a hook (NULL is ignored). Callable from any thread, a hook callback included. Once this
  * returns the hook is not called again, except that a pass over the hooks at its address already
  * under way on another vCPU may still call it; free its opaque with panda_free_rcu(). */

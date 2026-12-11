@@ -48,6 +48,16 @@ typedef void (*TCGHookFn)(CPUState *cpu, vaddr pc, void *opaque);
 TCGHook *tcg_hook_insert(vaddr pc, TCGHookFn fn, void *opaque);
 
 /*
+ * Say that hooks will be inserted later in this run.  Called before the
+ * vCPUs exist, it makes the first hook inserted while they run cost what
+ * any later one does (only the blocks containing it are invalidated)
+ * instead of a TB flush; translation then costs what it does while hooks
+ * are in use.  Called later, it flushes the blocks translated so far once,
+ * soon, instead of at the first hook.  A no-op under KVM.
+ */
+void tcg_hooks_prepare(void);
+
+/*
  * Make @pc's virtual page translate for its virtual address (no CF_PCREL),
  * as a hook there would, without inserting one; blocks containing @pc are
  * invalidated as for a new hook.  For instrumentation that is keyed by
