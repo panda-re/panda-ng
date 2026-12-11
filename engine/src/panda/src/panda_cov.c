@@ -110,11 +110,13 @@ int panda_cov_enable(uint32_t map_size, uint64_t lo, uint64_t hi)
     return 0;
 }
 
+/* Nothing is dropped or flushed: blocks translated with the callback stay, and their call is
+ * behind an inline gate that shuts at the first call that finds coverage off (the bridge's
+ * cov_exec), which writes nothing to the map. */
 void panda_cov_disable(void)
 {
     if (panda_cov.on) {
-        panda_cov.on = false;
-        cov_flush();
+        qatomic_set_mb(&panda_cov.on, false);
     }
 }
 
@@ -1288,7 +1290,7 @@ void panda_cov_blocks_disable(void)
             warn_report("block coverage: %" PRIu64 " buffers ran in an address space they did "
                         "not see change to", cov_rings_stale());
         }
-        cov_flush();
+        panda_bridge_drop_instrumented(PANDA_INSTR_COVBLK);
     }
 }
 

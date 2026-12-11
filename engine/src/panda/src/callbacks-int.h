@@ -19,6 +19,9 @@ typedef struct PandaCallbackEntry {
 /* Set by panda_do_break_exec, consumed by panda_break_exec (callbacks.c). */
 extern bool panda_please_break_exec;
 
+/* Set by panda_do_flush_tb while a full flush is requested and has not run yet (callbacks.c). */
+extern bool panda_please_flush_tb;
+
 /* The next enabled node after @plist: panda_cb_list_next, inline for the hot dispatchers, which
  * otherwise make an out-of-line call per node per dispatch. */
 static inline panda_cb_list *panda_cb_next_enabled(panda_cb_list *plist)

@@ -130,13 +130,41 @@ static void vcpu_mem(unsigned int cpu_index, qemu_plugin_meminfo_t info,
 
 
 // Edge coverage (panda_cov.c): the block's id is the callback's data. No register sync.
+//
+// The call is conditional: translated code tests the vCPU's entry of cov_gate inline and calls
+// only while it is 0. A call that finds coverage off sets it, so blocks translated while coverage
+// was on, and still cached after panda_cov_disable (which drops nothing), branch over the call
+// and write nothing to the map. A block translated with coverage on opens every vCPU's gate
+// again (panda_cov_enable flushes, so the blocks that record after it are new translations). A
+// vCPU that comes later starts with its gate open.
+static struct qemu_plugin_scoreboard *cov_gate_sb;
+static qemu_plugin_u64 cov_gate;
+static int cov_gates_shut;      // some vCPU's gate may be shut
+
 static void cov_exec(unsigned int cpu_index, void *udata)
 {
+    if (!__atomic_load_n(&panda_cov.on, __ATOMIC_RELAXED)) {
+        qemu_plugin_u64_set(cov_gate, cpu_index, 1);
+        __atomic_store_n(&cov_gates_shut, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&panda_cov.on, __ATOMIC_SEQ_CST)) {
+            qemu_plugin_u64_set(cov_gate, cpu_index, 0);   // turned on meanwhile
+        }
+        return;
+    }
     uint32_t cur = (uint32_t) (uintptr_t) udata;
     uint32_t *prev = &panda_cov.prev[cpu_index % PANDA_COV_MAX_CPUS];
 
     panda_cov.map[cur ^ *prev]++;
     *prev = cur >> 1;
+}
+
+static void cov_gates_open(void)
+{
+    if (__atomic_exchange_n(&cov_gates_shut, 0, __ATOMIC_SEQ_CST)) {
+        for (int i = 0; i < qemu_plugin_num_vcpus(); i++) {
+            qemu_plugin_u64_set(cov_gate, i, 0);
+        }
+    }
 }
 
 // Instrument only the requested event set. Block entry and end are instrumented together, from the
@@ -154,6 +182,7 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
     panda_block_translate_begin(cpu);
     int mem_rw[2] = { panda_memcb_rw(false), panda_memcb_rw(true) };
     size_t n_insns = qemu_plugin_tb_n_insns(tb);
+    unsigned kinds = 0;     // what this block carries that can be turned off later
 
     if ((wants & PANDA_BRIDGE_INSN) || mem_rw[0] || mem_rw[1]) {
         for (size_t i = 0; i < n_insns; i++) {
@@ -162,11 +191,13 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
             if ((wants & PANDA_BRIDGE_INSN) && panda_callbacks_insn_translate(cpu, insn_pc)) {
                 qemu_plugin_register_vcpu_insn_exec_cb(insn, insn_exec, QEMU_PLUGIN_CB_RW_REGS,
                                                        (void *) insn_pc);
+                kinds |= PANDA_INSTR_INSN;
             }
             for (int s = 0; s < 2; s++) {
                 if (mem_rw[s]) {
                     qemu_plugin_register_vcpu_mem_cb(insn, vcpu_mem, QEMU_PLUGIN_CB_RW_REGS,
                                                      (enum qemu_plugin_mem_rw) mem_rw[s], (void *) insn_pc);
+                    kinds |= PANDA_INSTR_MEM;
                 }
             }
         }
@@ -174,8 +205,10 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
 
     uint32_t cov_cur;
     if (panda_cov.on && panda_cov_block(&cov_cur)) {
-        qemu_plugin_register_vcpu_tb_exec_cb(tb, cov_exec, QEMU_PLUGIN_CB_NO_REGS,
-                                             (void *) (uintptr_t) cov_cur);
+        cov_gates_open();
+        qemu_plugin_register_vcpu_tb_exec_cond_cb(tb, cov_exec, QEMU_PLUGIN_CB_NO_REGS,
+                                                  QEMU_PLUGIN_COND_EQ, cov_gate, 0,
+                                                  (void *) (uintptr_t) cov_cur);
     }
 
     // Block entry and end are not registered here: QEMU's translator emits them
@@ -190,6 +223,10 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
             qemu_plugin_register_vcpu_tb_exec_cb(tb, panda_cov_blocks_exec, QEMU_PLUGIN_CB_NO_REGS,
                                                  (void *) (uintptr_t) cov_size);
         }
+        kinds |= PANDA_INSTR_COVBLK;
+    }
+    if (kinds) {
+        panda_bridge_note_instrumented(tb, kinds);
     }
 
     panda_callbacks_block_translate(cpu, tb);
@@ -208,6 +245,8 @@ static void vcpu_init(unsigned int vcpu_index, void *userdata)
 QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t *info,
                         int argc, char **argv)
 {
+    cov_gate_sb = qemu_plugin_scoreboard_new(sizeof(uint64_t));
+    cov_gate = (qemu_plugin_u64) { cov_gate_sb, 0 };
     qemu_plugin_register_vcpu_init_cb(id, vcpu_init, NULL);
     qemu_plugin_register_vcpu_exit_cb(id, vcpu_exit, NULL);
     panda_bridge_set_tb_trans(id, vcpu_tb_trans);
