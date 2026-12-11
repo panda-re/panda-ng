@@ -2010,8 +2010,12 @@ bool init_plugin(void *self) {
 
     // Plugin is good to load - now let's clear the cache to make
     // sure there aren't any previously-translated TCG blocks
-    // which already have (uninstrumented) syscalls.
-    panda_do_flush_tb();
+    // which already have (uninstrumented) syscalls. In engine mode the engine
+    // did that when the ABIs were declared.
+#if SYSCALLS2_ENGINE
+    if (!engine_mode)
+#endif
+        panda_do_flush_tb();
     return true;
 }
 
@@ -2019,13 +2023,14 @@ void uninit_plugin(void *self) {
     syscalls2_reset_transient(nullptr);
 #if SYSCALLS2_ENGINE
     if (engine_mode) {
+        // the engine drops the blocks that call into this plugin (it flushes)
         panda_syscall_consumer_release(self);
         engine_mode = false;
-    }
+    } else
 #endif
     // if we don't clear tb's when this exits we have TBs which can call
     // into our exited plugin.
-    panda_do_flush_tb();
+        panda_do_flush_tb();
 #ifdef DEBUG
     std::cout << PANDA_MSG "DEBUG syscall count per asid:";
     for(const auto &asid_count : syscallCounter){
