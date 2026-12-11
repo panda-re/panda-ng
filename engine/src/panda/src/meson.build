@@ -16,6 +16,7 @@ specific_ss.add(
         'panda_qemu_plugin_helpers.c',
         'rr_control.c',
         'guest-write.c',
+        'inject.c',
         'syscall-pair.c',
         'task-locator.c',
         'wrap_ops.c',

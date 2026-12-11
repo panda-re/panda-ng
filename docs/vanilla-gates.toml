@@ -1679,6 +1679,31 @@ current_gate = "A hook in translator_loop: each translation asks the embedding's
 required_action = "None beyond keeping block callbacks unregistered in vanilla: want() returns 0 then."
 vanilla_verified = false
 
+[[patch]]
+id = "0122"
+file = "engine/patches/11.1.2/0122-accel-tcg-target-arm-target-i386-serve-injection-ses.patch"
+sha256 = "65fad16871d397126d63ea15b3160df0407fe13d3928e06eede2ecba4ccfe135"
+class = "runtime-gate"
+capability = "analysis-memory-access"
+paths = ["accel/tcg/cpu-exec.c", "target/arm/helper.c", "target/i386/tcg/seg_helper.c"]
+functions = ["cpu_exec_loop", "arm_cpu_do_interrupt", "do_interrupt_all"]
+hunk_contexts = ["static int __attribute__((noinline))", "void arm_cpu_do_interrupt(CPUState *cs)", "void do_interrupt_all(X86CPU *cpu, int intno, int is_int,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "The CPU loop calls panda_inject_service() only while injection sessions or held registers are outstanding (PANDA_LOOP_INJECT in panda_loop_hooks); otherwise one load and test per block lookup. arm_cpu_do_interrupt and do_interrupt_all test the same bit, and only with it set take the injector's flag, to skip the syscall trap and the engine syscall entry for the SVC or INT 0x80 the injector raised."
+required_action = "Explicit vanilla must compile the loop check out (or refuse injection sessions) and keep upstream SVC and INT 0x80 delivery."
+vanilla_verified = false
+
+[[overlay]]
+id = "injection-sessions"
+class = "runtime-gate"
+capability = "analysis-memory-access"
+paths = ["engine/src/include/panda/inject.h", "engine/src/panda/src/inject.c", "engine/src/panda/src/inject-arch.h", "engine/src/panda/src/inject-forks.h"]
+functions = ["panda_inject_submit", "panda_inject_service", "panda_inject_cancel_all", "panda_inject_record_safe"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Nothing runs until a session is submitted; a session makes the target thread make system calls at its next user-mode boundary and restores its registers. Refused under record/replay and KVM; queued sessions are refused once record/replay starts and cancelled at snapshot load or reset; a recording does not start while a thread is inside an injected call; fork, vfork, clone and clone3 are refused."
+required_action = "Explicit vanilla must refuse injection sessions (no injected system calls)."
+vanilla_verified = false
+
 [[overlay]]
 id = "ordered-ram-effects"
 class = "runtime-gate"
