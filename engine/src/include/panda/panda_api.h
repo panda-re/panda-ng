@@ -113,8 +113,10 @@ int panda_fast_snap(void);
  * when the dirty bitmap can't be trusted (a savevm or migration read it, a loadvm wrote RAM). While
  * a vhost device that can't log exists (a vhost-user backend without a shared log, such as
  * vhost-device-vsock), it compares every page with the snapshot instead: exact, but it reads all
- * RAM. Writes through host pointers from panda_map_virt_to_host are not seen. The disk is not
- * restored. Refuses like panda_fast_snap (TCG only, not under record/replay).
+ * RAM. Writes through host pointers from panda_map_virt_to_host are not seen. Translated code
+ * stays cached except on the pages the restore changes (no full flush, unlike a loadvm), so a
+ * restore loop doesn't translate its working set again. The disk is not restored. Refuses like
+ * panda_fast_snap (TCG only, not under record/replay).
  * Return: 0 on success; -1 with RAM blocks changed (nothing done), or if device state failed to
  * load (RAM is the snapshot's, devices as a system reset left them).
  */
