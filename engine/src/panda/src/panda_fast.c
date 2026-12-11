@@ -37,6 +37,19 @@
  * TCG only (KVM/HVF keep their own dirty state; clearing the bitmap here doesn't re-protect their
  * pages), and not under record/replay (a restore rewrites RAM and devices outside the log).
  *
+ * Translated code: a restore invalidates the TBs of the pages whose bytes it changes, and no others
+ * (no full TB flush, unlike loadvm). Every path knows those pages: the dirty path copies only the
+ * pages written since, the compare path only the differing ones, and the full path compares each
+ * page that has TBs (DIRTY_MEMORY_CODE clear) with the snapshot before copying it. Every other TB
+ * still matches its code bytes: TCG, DMA and PANDA's memory writes invalidate TBs when they write,
+ * so before the restore all TBs match RAM. The CPU state the devices' load brings back (modes, MMU
+ * roots, ASIDs) needs no flush either: TBs are keyed by RAM address, and a lookup compares the
+ * restored CPU's pc, cs_base, flags and cflags, as for a mode switch at run time. The caches keyed
+ * by virtual address (TLBs and the vCPUs' jump caches) are emptied: tlb_flush on every vCPU here,
+ * and again by the CPU vmstate's post_load. Engine-wide translation state (hooks, callbacks,
+ * coverage, taint) is not part of a snapshot. A running VM is stopped as paused, not as
+ * RUN_STATE_RESTORE_VM: TCG flushes all code on that state, for loadvm.
+ *
  * Blocks the bitmap can't vouch for are compared page by page instead: ROM devices other than
  * pflash (pflash logs its storage writes; other models may write theirs directly, unlogged),
  * blocks that aren't migratable (the DMA path doesn't log them), and shared RAM other than the
@@ -80,7 +93,6 @@
 #include "system/system.h"
 #include "system/cpus.h"
 #include "exec/target_page.h"
-#include "exec/tb-flush.h"
 #include "exec/cputlb.h"
 #include "exec/translation-block.h"
 #include "hw/core/cpu.h"
@@ -210,6 +222,27 @@ static uint64_t fast_walk(FastBlock *b, bool restore) {
     return copied;
 }
 
+/*
+ * Full restore of one block: copy it all back, invalidating the TBs of each page that has some and
+ * whose bytes change. Pages without TBs are copied without a compare.
+ */
+static void fast_copy_block(FastBlock *b) {
+    uint8_t *host = qemu_ram_get_host_addr(b->rb);
+    size_t ps = page_size();
+
+    for (size_t off = 0; off < b->len; off += ps) {
+        size_t len = MIN(ps, b->len - off);
+        ram_addr_t ra = b->offset + off;
+        bool code = physical_memory_range_includes_clean(ra, len, 1 << DIRTY_MEMORY_CODE);
+        bool changed = code && memcmp(host + off, b->copy + off, len);
+
+        memcpy(host + off, b->copy + off, len);
+        if (changed) {
+            tb_invalidate_phys_range(NULL, ra, ra + len - 1);
+        }
+    }
+}
+
 /* Untracked block: copy back the pages that differ from the snapshot. */
 static uint64_t fast_compare_restore(FastBlock *b) {
     uint8_t *host = qemu_ram_get_host_addr(b->rb);
@@ -262,8 +295,9 @@ static void fast_rearm(void) {
 
 /*
  * Pages whose bits were cleared must get TLB_NOTDIRTY back in TCG's TLBs, or stores through an
- * entry filled while the page was dirty go unlogged. The VM is stopped: the flush runs before
- * each vCPU executes again.
+ * entry filled while the page was dirty go unlogged; the flush also empties each vCPU's jump cache
+ * (virtual pc to TB), whose entries may follow mappings the restored MMU state no longer has. The
+ * VM is stopped: no vCPU is inside a TB or holds a TLB entry.
  */
 static void fast_tlb_rearm(void) {
     CPUState *cs;
@@ -569,7 +603,7 @@ int panda_fast_restore(void) {
         return -1;
     }
     if (runstate_is_running()) {
-        vm_stop(RUN_STATE_RESTORE_VM);
+        vm_stop(RUN_STATE_PAUSED);  /* not RESTORE_VM, on which TCG flushes all code */
     }
     if (!fast_layout_same()) {
         error_report("panda_fast_restore: RAM blocks changed since panda_fast_snap");
@@ -599,11 +633,11 @@ int panda_fast_restore(void) {
     if (full) {
         for (guint i = 0; i < fast_blocks->len; i++) {
             FastBlock *b = &g_array_index(fast_blocks, FastBlock, i);
-            memcpy(qemu_ram_get_host_addr(b->rb), b->copy, b->len);
+            fast_copy_block(b);
             pages += DIV_ROUND_UP(b->len, page_size());
         }
-        tb_flush__exclusive_or_serial();  /* code in RAM may have changed under the TBs */
         fast_rearm();
+        fast_tlb_rearm();
         fast_stats.full_restores++;
         fast_stats.last_mode = "full";
     } else if (unlogged) {
@@ -614,7 +648,8 @@ int panda_fast_restore(void) {
         for (guint i = 0; i < fast_blocks->len; i++) {
             pages += fast_compare_restore(&g_array_index(fast_blocks, FastBlock, i));
         }
-        fast_rearm();  /* also re-arms the TLBs for the pages it clears */
+        fast_rearm();
+        fast_tlb_rearm();
         fast_stats.compare_restores++;
         fast_stats.last_mode = "compare";
     } else {
