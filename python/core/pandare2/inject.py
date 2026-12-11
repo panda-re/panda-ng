@@ -156,10 +156,11 @@ class Context:
         return e[0] if e else None
 
     def _direct_read(self, addr, n):
-        try:
-            return self.panda.virtual_memory_read(self.cpu, addr, n)
-        except ValueError:
+        ffi, C = self.panda.ffi, self.panda.libpanda
+        buf = ffi.new("uint8_t[]", n)
+        if C.panda_guest_read_virt_user(self.cpu, addr, buf, n) != 0:
             return None
+        return bytes(ffi.buffer(buf, n))
 
     def _direct_write(self, addr, data):
         ffi, C = self.panda.ffi, self.panda.libpanda
