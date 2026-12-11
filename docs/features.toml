@@ -200,7 +200,8 @@ id = "hooks"
 name = "Address hooks"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "arm", "riscv64", "mips", "ppc64"]
+tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "loongarch64", "mips", "mipsel",
+             "mips64", "mips64el", "ppc", "ppc64"]
 summary = "Run a callback when the guest reaches an address, optionally only in one address space (the hooks plugin)."
 api = ["plugin:hooks", "c:panda_kernel_func_arg", "c:panda_kernel_func_arg_loc"]
 docs = ["docs/guides/python.md#callbacks", "plugins/hooks/README.md"]

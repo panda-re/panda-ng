@@ -16,8 +16,10 @@ extern bool tcg_hooks_enabled;
 
 /*
  * Guest virtual pages holding a hook site, as a bitmap indexed by a hash
- * of the page number.  Bits are only ever set.  A false hit costs only
- * PC-relative code on that page.
+ * of the page number.  A commit sets bits; a TB flush (reclaim) clears
+ * the bitmap and sets again the bits of the pages that still hold a live
+ * site, while no vCPU translates.  A false hit costs only PC-relative code
+ * on that page.
  */
 #define TCG_HOOKS_PAGE_BITS 20
 extern unsigned long tcg_hooks_pages[];
