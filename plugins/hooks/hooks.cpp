@@ -133,19 +133,16 @@ static void hook_free(struct hook *h)
 }
 
 // Publish @l (NULL if empty) as @s's hooks, with writers held. The old array is freed after the
-// vCPUs that may be reading it are done. The engine hook follows: removed while there are none.
+// vCPUs that may be reading it are done. A site has hooks only while it has an engine hook
+// (hook_add inserts it first); the engine hook is removed when the last hook goes.
 static void site_publish(hook_site *s, hook_list *l)
 {
     hook_list *old = s->list;
 
+    assert(!l || s->engine);
     __atomic_store_n(&s->list, l, __ATOMIC_RELEASE);
     panda_free_rcu(old);
-    if (l && !s->engine) {
-        s->engine = panda_address_hook_insert(s->addr, on_hit, s);
-        if (!s->engine) {
-            fprintf(stderr, "hooks: cannot hook 0x%" PRIx64 "\n", s->addr);
-        }
-    } else if (!l && s->engine) {
+    if (!l && s->engine) {
         panda_address_hook_remove(s->engine);
         s->engine = NULL;
     }
@@ -299,7 +296,8 @@ static int64_t hook_add(struct hook *h, bool with_id)
     }
     std::lock_guard<std::mutex> g(writers);
     hook_site *&s = sites[h->addr];
-    if (s == NULL) {
+    bool fresh = s == NULL;
+    if (fresh) {
         s = (hook_site *)calloc(1, sizeof(*s));
         assert(s != NULL);
         s->addr = h->addr;
@@ -312,6 +310,24 @@ static int64_t hook_add(struct hook *h, bool with_id)
     for (uint32_t i = 0; !with_id && h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
             return 0;
+        }
+    }
+    if (!s->engine) {
+        // The site's first hook: the engine must take the address before the hook is added.
+        // The engine names the reason (once); the caller gets it as an errno.
+        errno = 0;
+        s->engine = panda_address_hook_insert(s->addr, on_hit, s);
+        if (!s->engine) {
+            int err = errno > 0 ? errno : EINVAL;
+            if (fresh) {
+                // never had an engine hook: no vCPU can hold it
+                free(s);
+                sites.erase(h->addr);
+            }
+            if (owned >= 0) {
+                panda_proc_filter_remove(owned);
+            }
+            return -err;
         }
     }
     struct hook_copy *c = (struct hook_copy *)malloc(sizeof(*c));

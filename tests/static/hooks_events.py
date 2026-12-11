@@ -134,6 +134,7 @@ struct PandaAddressHook { uint64_t pc; panda_address_hook_fn fn; void *opaque; b
 static std::map<uint64_t, std::vector<PandaAddressHook *>> engine;
 static std::vector<PandaAddressHook *> engine_all;
 static int inserts, removes;
+static int refuse;                      /* nonzero: panda_address_hook_insert fails with this errno */
 static TranslationBlock *running_tb;
 static std::vector<void *> deferred;
 static int frees;
@@ -141,6 +142,10 @@ static int frees;
 extern "C" PandaAddressHook *panda_address_hook_insert(uint64_t pc, panda_address_hook_fn fn,
                                                        void *opaque)
 {
+    if (refuse) {
+        errno = refuse;
+        return NULL;
+    }
     PandaAddressHook *h = new PandaAddressHook{pc, fn, opaque, true};
     engine[pc].push_back(h);
     engine_all.push_back(h);
@@ -583,6 +588,41 @@ int main(void)
     add_hook(&ta);
     hit(&user, 0xb00000, 2);
     CHECK(joined() == "arg@11534336", "arguments");
+
+    /* The engine refuses the address (KVM): add_hook and add_hook_id return its errno, and
+     * nothing is left: no site, no copy, no id, no filter, and no message of the plugin's. */
+    refuse = ENOTSUP;
+    ins = inserts;
+    struct hook rf = mk(0xc00000, fa);
+    CHECK(add_hook(&rf) == -ENOTSUP, "add_hook refused");
+    CHECK(add_hook(&rf) == -ENOTSUP, "refused again");
+    CHECK(add_hook_id(&rf) == -ENOTSUP, "add_hook_id refused");
+    size_t ids = by_id.size();
+    CHECK(sites.count(0xc00000) == 0, "no site left");
+    PandaProcFilterSpec rspec = {2 /* NAME */, 0, 0, "busybox"};
+    struct hook rp = mk(0xc00000, fa);
+    rp.proc = &rspec;
+    provider = true;
+    CHECK(add_hook(&rp) == -ENOTSUP && filters == 0, "the spec's filter is removed again");
+    provider = false;
+    CHECK(by_id.size() == ids && sites.count(0xc00000) == 0, "no id, no site");
+    /* An address that had hooks and lost them: its site stays, still without hooks. */
+    struct hook ro = mk(0xd00000, fonce);
+    refuse = 0;
+    add_hook(&ro);
+    hit(&user, 0xd00000);
+    joined();
+    CHECK(sites[0xd00000]->list == NULL && sites[0xd00000]->engine == NULL, "emptied");
+    refuse = EINVAL;
+    CHECK(add_hook(&ro) == -EINVAL, "an emptied address refused");
+    CHECK(sites.count(0xd00000) && sites[0xd00000]->list == NULL &&
+          sites[0xd00000]->engine == NULL, "its site stays empty");
+    refuse = 0;
+    CHECK(add_hook(&ro) == 0 && live_engine_hooks(0xd00000) == 1, "and takes a hook later");
+    hit(&user, 0xd00000);
+    CHECK(joined() == "once@13631488", "which runs");
+    CHECK(inserts == ins + 2, "inserts: %d", inserts - ins);
+    grace();
 
     /* Unload: no engine hook is left, the frees are the engine's, nothing leaks. */
     CHECK(panda_unsubscribe(sub), "unsubscribe");

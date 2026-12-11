@@ -45,8 +45,8 @@ typedef struct PandaAddressHook PandaAddressHook;
 /* @pc is the hooked address, @opaque what panda_address_hook_insert was given. */
 typedef void (*panda_address_hook_fn)(struct CPUState *cpu, uint64_t pc, void *opaque);
 
-/* Insert a hook. Callable from any thread, a hook callback included. NULL if it cannot hook: no
- * @fn, or the accelerator is not TCG. A hook inserted from a callback takes effect when the
+/* Insert a hook. Callable from any thread, a hook callback included. NULL if it cannot hook, with
+ * errno set: EINVAL (no @fn) or ENOTSUP (the accelerator is not TCG). A hook inserted from a callback takes effect when the
  * inserting vCPU leaves its current block: not at a later instruction of that block (unless the
  * address already had a hook), but from the next block on (its successor included). */
 PandaAddressHook *panda_address_hook_insert(uint64_t pc, panda_address_hook_fn fn, void *opaque);
