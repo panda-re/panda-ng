@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef PANDA_INJECT_H
+#define PANDA_INJECT_H
+/*
+ * System calls injected into a guest task: the task makes a sequence of system calls chosen by
+ * the host, one at a time, each chosen after the previous one returned, and then continues as
+ * if nothing had happened.
+ *
+ * A session names a target and a function, next(). The engine serves it at the next user-mode
+ * instruction boundary of the target (the CPU loop, between blocks): it saves the thread's
+ * registers and calls next(), which returns the first call; the thread enters the kernel as if
+ * it had executed a system call instruction there, and when it is back in user mode at that
+ * instruction next() gets the return value and returns the next call, or finishes. Then the
+ * thread's registers are put back and done() runs. Between calls next() runs on the vCPU's
+ * thread with the task current: it can read and write the task's memory (panda_guest_write_*),
+ * and the guest's other vCPUs keep running.
+ *
+ * Targets:
+ *   PANDA_INJECT_TARGET_ASID  any thread of the address space (panda_current_asid())
+ *   PANDA_INJECT_TARGET_TASK  the thread whose task key (panda_task_key(), declared by the
+ *                             syscall consumer: REG or WORD keys) is @target
+ *
+ * On MIPS and LoongArch an address space's ASID is not fixed: Linux gives the running address
+ * space a new one when it flushes a large range of it (an munmap can) and at rollover, and the
+ * ASIDs are per CPU. An ASID target can then go stale and time out: use a task target on MIPS;
+ * LoongArch has no task key (no syscall consumer), so submit again on the current ASID.
+ *
+ * A thread that comes back from an injected call is recognized by a token the engine leaves in
+ * a register system calls preserve (the marker: x86_64 r12, i386 ebp, AArch64 x28, AArch32 r8,
+ * riscv s11, mips s7, ppc r30, loongarch s8), at the call's stack pointer and return address.
+ * A signal delivered on the way out of the call runs its handler with the token still set;
+ * it is left alone until the thread is back at the call. A thread that comes back at the call's
+ * stack pointer with the token but at another PC (an rseq abort, a handler that rewrote the
+ * signal context's PC) gets its registers back, but not its PC, and the session ends with
+ * PANDA_INJECT_EABANDONED. A thread found back at its own stack pointer without the token (a
+ * handler that longjmp'd) keeps the registers it has (the longjmp restored the callee-saved
+ * ones), and the session ends with PANDA_INJECT_EABANDONED too. On i386 a call with six arguments
+ * has no free register for the token: the thread is then recognized by its stack pointer and
+ * return address alone. On MIPS o32 the thread's stack pointer is 32 bytes lower while a call is
+ * out, and arguments 5 and 6 are 16 and 20 bytes above it: nothing of the thread's own stack is
+ * written.
+ *
+ * A thread that never comes back (killed, or a handler that longjmp'd to another frame): its
+ * saved registers are dropped 30 s (guest time; PANDA_INJECT_ORPHAN_MS) after its session ended
+ * (stats.leaked). One that comes back later keeps the injected call's registers: give a session
+ * whose calls block longer a longer timeout. Until then, starting a recording is refused.
+ *
+ * Not saved: vector state a system call may discard. AArch64 system calls drop the SVE state
+ * above the 128-bit V registers, and RISC-V ones the vector registers: a thread injected inside
+ * SVE or RVV code loses that state, as it would if it had made the call itself there.
+ *
+ * rseq: a system call inside an rseq critical section is a bug the kernel catches with
+ * CONFIG_DEBUG_RSEQ (SIGSEGV); an injection at a boundary inside one can trigger it.
+ *
+ * Guest-visible effects: the system calls themselves (seccomp, ptrace, audit and syscall
+ * tracers see them), and whatever they do. The engine knows no system-call numbers: next()
+ * gives them for the task's ABI (PandaInjectStep.abi). fork, vfork, clone and clone3 return
+ * twice: the child would come back with the injected registers into a session it is not in, so
+ * the engine refuses them by number for the task's ABI, as the kernel would decode the number
+ * (truncated to 32 bits where it does, x32's, and on 64-bit MIPS every ABI's range), and MIPS
+ * o32's indirect syscall: next() answering one ends the session, its registers back, with
+ * PANDA_INJECT_EFORK. exit, exit_group, execve, execveat, sigreturn and rt_sigreturn never return
+ * to the call: PANDA_INJECT_ENORETURN.
+ *
+ * Refused at submission, with their own status: during record/replay (a recording would not
+ * hold the calls; see docs/design/rr-guest-mutation-api.md), under KVM, on targets without an
+ * injector. Starting a recording is refused while any thread is inside an injected call or a
+ * session is choosing one. On a MIPS machine with several CPUs an address-space target is
+ * refused (PANDA_INJECT_EINVAL): ASIDs are allocated per CPU there.
+ * Sessions queued when a recording starts are cancelled with PANDA_INJECT_ERECORD.
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct CPUState;
+
+typedef enum PandaInjectStatus {
+    PANDA_INJECT_OK = 0,
+    PANDA_INJECT_QUEUED = 1,        /* submit: accepted; done() runs later */
+    PANDA_INJECT_ETIMEDOUT = -2,    /* the target did not run in user mode in time */
+    PANDA_INJECT_ECANCELED = -3,    /* cancelled, or a snapshot load, reset or shutdown came first */
+    PANDA_INJECT_ERECORD = -4,      /* refused: record/replay is active */
+    PANDA_INJECT_EACCEL = -5,       /* refused: the accelerator has no safe point (KVM) */
+    PANDA_INJECT_EARCH = -6,        /* refused: no injector for this target or task */
+    PANDA_INJECT_EINVAL = -7,       /* refused: no next(), bad target */
+    PANDA_INJECT_EBUSY = -8,        /* refused: too many sessions outstanding */
+    PANDA_INJECT_EABANDONED = -9,   /* the thread came back elsewhere (longjmp, rseq) */
+    PANDA_INJECT_EFAILED = -10,     /* next() returned PANDA_INJECT_FAIL */
+    PANDA_INJECT_EFORK = -11,       /* next() gave fork, vfork, clone or clone3 */
+    PANDA_INJECT_ENORETURN = -12,   /* next() gave exit, exit_group, execve(at) or sigreturn */
+} PandaInjectStatus;
+
+#define PANDA_INJECT_MAX_OUTSTANDING 256
+
+/* The task's system-call ABI at the boundary: which numbers and argument registers apply */
+typedef enum PandaInjectAbi {
+    PANDA_INJECT_ABI_X86_64,        /* SYSCALL, asm/unistd_64.h */
+    PANDA_INJECT_ABI_I386,          /* INT 0x80, asm/unistd_32.h (i386, x86_64 compat tasks) */
+    PANDA_INJECT_ABI_AARCH64,       /* SVC, asm-generic */
+    PANDA_INJECT_ABI_ARM_EABI,      /* SVC 0 with r7 (arm, aarch64 compat tasks) */
+    PANDA_INJECT_ABI_RISCV64,       /* ECALL, asm-generic */
+    PANDA_INJECT_ABI_MIPS_O32,      /* SYSCALL, 4000+; arguments 5 and 6 on the user stack */
+    PANDA_INJECT_ABI_MIPS_N64,      /* SYSCALL, 5000+ (any task of a 64-bit kernel) */
+    PANDA_INJECT_ABI_PPC,           /* sc, 32-bit */
+    PANDA_INJECT_ABI_PPC64,         /* sc, 64-bit tasks */
+    PANDA_INJECT_ABI_LOONGARCH64,   /* SYSCALL, asm-generic */
+    PANDA_INJECT_ABI_COUNT
+} PandaInjectAbi;
+
+enum {
+    PANDA_INJECT_TARGET_ASID,
+    PANDA_INJECT_TARGET_TASK,
+};
+
+typedef struct PandaInjectCall {
+    int64_t nr;
+    uint64_t args[6];
+    int32_t nargs;                  /* arguments used, or -1 if unknown (all six are set) */
+} PandaInjectCall;
+
+typedef struct PandaInjectStep {
+    uint64_t id;
+    int32_t abi;                    /* PandaInjectAbi */
+    uint32_t calls;                 /* injected calls that returned since the thread's registers
+                                     * were saved (0: a start, or a start again after AGAIN) */
+    int64_t ret;                    /* with calls > 0: the last one's value, -errno on failure */
+    uint64_t touch;                 /* AGAIN: a user address the thread accesses (and may fault
+                                     * on) once its registers are back, or -1 (the default) */
+    int32_t touch_write;            /* that access is a write */
+} PandaInjectStep;
+
+/* next()'s answers */
+enum {
+    PANDA_INJECT_DONE,              /* finished: the registers go back, done(OK) */
+    PANDA_INJECT_CALL,              /* inject *call */
+    PANDA_INJECT_AGAIN,             /* not now: the registers go back, and the session waits for
+                                     * a later boundary of its target (calls stays as it is) */
+    PANDA_INJECT_FAIL,              /* give up: the registers go back, done(EFAILED) */
+};
+
+/*
+ * On the vCPU's thread, at a user-mode boundary of the target, with the task current and its
+ * registers saved; the engine's injection lock is not held (next() may submit or cancel). The
+ * guest's registers are the injected call's (after the first call): read the task's own state
+ * before submitting. *call is zeroed, nargs -1.
+ */
+typedef int (*panda_inject_next_fn)(void *opaque, struct CPUState *cpu, PandaInjectStep *step,
+                                    PandaInjectCall *call);
+/* Exactly once per accepted session: on the vCPU thread after the registers went back, or on
+ * the thread that cancelled it. */
+typedef void (*panda_inject_done_fn)(void *opaque, uint64_t id, int status);
+
+/*
+ * Queue a session for @target (PANDA_INJECT_TARGET_*). @timeout_ns: guest (virtual clock)
+ * nanoseconds until it has to have finished, 0 for the default (5 s), UINT64_MAX for none.
+ * Returns PANDA_INJECT_QUEUED and sets *@id, or a refusal (done() never runs). Any thread.
+ */
+int panda_inject_submit(int target_kind, uint64_t target, uint64_t timeout_ns,
+                        panda_inject_next_fn next, panda_inject_done_fn done, void *opaque,
+                        uint64_t *id);
+
+/* Cancel a session: true if it was found. One whose thread is inside a call ends when the
+ * thread is back and its registers are (or at the session's deadline, if the thread isn't back
+ * by then: the registers go back whenever it is); done(ECANCELED). */
+bool panda_inject_cancel(uint64_t id);
+
+/* Whether this thread may wait for a session to complete: not a vCPU thread and not holding
+ * the main loop's lock (the session needs both to run) */
+bool panda_inject_can_wait(void);
+
+/* The ABI an injection would use for the task on @cpu now (a vCPU callback in user mode or
+ * at a system-call entry), or -1 */
+int panda_inject_abi(struct CPUState *cpu);
+
+const char *panda_inject_strerror(int status);
+
+typedef struct PandaInjectStats {
+    uint64_t submitted;
+    uint64_t calls;                 /* system calls injected (restarts not counted) */
+    uint64_t restarts;              /* injected calls the kernel restarted */
+    uint64_t completed;
+    uint64_t abandoned;             /* threads that came back elsewhere, without the token */
+    uint64_t stale;                 /* of those, the ones back at the call's own return address
+                                     * and stack pointer: a restore there would have been wrong */
+    uint64_t overframes;            /* boundaries of a thread running a handler over a call */
+    uint64_t leaked;                /* threads that never came back: their registers dropped */
+    uint64_t held;                  /* threads inside an injected call now */
+    uint64_t queued;                /* sessions waiting now */
+} PandaInjectStats;
+
+void panda_inject_stats(PandaInjectStats *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

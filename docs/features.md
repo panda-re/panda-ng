@@ -36,6 +36,7 @@ ubuntu-24.04 images (see
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
 | [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | x86_64, aarch64 |
+| [System calls injected into a task](#syscall-injection) | engine API | TCG | x86_64, aarch64 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | x86_64, aarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | x86_64, aarch64 |
 | [The embedding API](#embedding) | engine API | TCG, KVM | **untested** |
@@ -461,15 +462,38 @@ when it isn't mapped yet, singly or batched, on TCG and x86_64 KVM.
 
 Write guest virtual memory only where the running task's own user-mode store could, without a
 fault: never a read-only page, a read-only file's page cache, the shared zero page or a
-copy-on-write page another process shares. All of it or nothing.
+copy-on-write page another process shares. All of it or nothing. A read the same way
+(panda_guest_read_virt_user) never returns a kernel page.
 
-**Limits.** TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Refused during record/replay.
+**Limits.** TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Writes are refused during record/replay; reads are not.
 
-**Use it:** `panda_guest_write_virt_user`, `Guest.write_virt_user`
+**Use it:** `panda_guest_write_virt_user`, `panda_guest_read_virt_user`, `Guest.write_virt_user`, `Guest.read_virt_user`
 
 **Tests:** `tests/guest_write_user.py`
 
 **Engine patches:** 0013-0017 ([series](reference/patches.md))
+
+<a id="syscall-injection"></a>
+## System calls injected into a task
+
+A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
+boundary, and then goes on with its own registers. Python generators choose the calls
+(panda.inject), HyDE style.
+
+**Limits.** TCG only; refused during record/replay, and a recording does not start while a session is running.
+The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
+registers) and exit, exit_group, execve, execveat, sigreturn and rt_sigreturn, however the number
+is encoded. Address-space targets are refused on MIPS machines with several CPUs (per-CPU ASIDs).
+SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
+dropped 30 s (guest time) after its session ended.
+
+**Use it:** `panda_inject_submit`, `panda_inject_cancel`, `Inject.__call__`
+
+**Docs:** [docs/guides/python.md#system-calls-injected-into-a-task](guides/python.md#system-calls-injected-into-a-task)
+
+**Tests:** `tests/inject.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
+
+**Engine patches:** 0122 ([series](reference/patches.md))
 
 <a id="engine-hooks"></a>
 ## Translation-time hooks and register pointers

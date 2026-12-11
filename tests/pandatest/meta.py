@@ -52,6 +52,8 @@ VARIANTS = {
                  default="call"),
     # tests/syscall_pair_tcg.py: with syscalls2 declaring its ABIs to the engine, or nothing.
     "declared": dict(args=lambda v: ["--declared"] if v else [], default=False),
+    # tests/inject.py on arm: the Thumb-2 build of its program (the same machine).
+    "thumb": dict(args=lambda v: ["--thumb"] if v else [], arches=["arm"], default=False),
     # The syscalls plugin's event source (transitional, while both exist): its default is trap.
     "backend": dict(env=lambda v: {"PANDA_SYSCALLS_BACKEND": v}, default="trap"),
 }
