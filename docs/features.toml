@@ -497,6 +497,28 @@ tests = ["tests/guest_write_user.py"]
 patches = ["0013-0017"]
 
 [[feature]]
+id = "syscall-injection"
+name = "System calls injected into a task"
+status = "engine"
+accel = ["TCG"]
+tested_on = ["x86_64", "aarch64"]
+summary = """
+A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
+boundary, and then goes on with its own registers. Python generators choose the calls
+(panda.inject), HyDE style.
+"""
+limits = """
+TCG only; refused during record/replay, and a recording does not start while a task is inside an
+injected call. The engine refuses fork, vfork, clone and clone3 (the child would return with the
+injected registers).
+"""
+api = ["c:panda_inject_submit", "c:panda_inject_cancel", "py:Inject.__call__"]
+docs = ["docs/guides/python.md#system-calls-injected-into-a-task"]
+tests = ["tests/inject.py", "tests/inject_rr.py", "tests/static/inject_driver.py",
+         "tests/static/inject_forks.py"]
+patches = ["0122"]
+
+[[feature]]
 id = "engine-hooks"
 name = "Translation-time hooks and register pointers"
 status = "engine"
