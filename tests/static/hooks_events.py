@@ -169,6 +169,9 @@ extern "C" void panda_address_hook_remove(PandaAddressHook *h)
     removes++;
 }
 
+static int prepares;
+extern "C" void panda_address_hooks_prepare(void) { prepares++; }
+
 extern "C" struct TranslationBlock *panda_address_hook_tb(struct CPUState *cpu)
 {
     return running_tb;
@@ -368,6 +371,7 @@ int main(void)
                                       PANDA_SUB_OBSERVE);
 
     CHECK(init_plugin(SELF), "init");
+    CHECK(prepares == 1, "init_plugin prepares the engine for hooks (%d)", prepares);
     panda_event_id ev = panda_event_lookup_name("hooks.hit");
     CHECK(ev != NULL && ev == early && ev == hit_event, "declared, the same event as found");
     CHECK(panda_sub_status(pend, &reason) == PANDA_SUB_ACTIVE, "pending binds: %s", reason);

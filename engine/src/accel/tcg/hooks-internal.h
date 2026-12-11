@@ -34,7 +34,8 @@ static inline unsigned long tcg_hooks_page_bit(vaddr pc)
  * page that holds a hook site, so that code there is translated for its
  * virtual address and gets its hooks.  Elsewhere CF_PCREL stays on.
  * CF_HOOKS is in every vCPU's cflags from the first commit on, which
- * flushes (or from its creation, if hooks were inserted before).
+ * flushes (or from its creation, if hooks were inserted or
+ * tcg_hooks_prepare() called before).
  * tb_lookup() calls this after a jump-cache miss, and the paths that then
  * translate call it again.
  */

@@ -12,6 +12,8 @@ child process:
   inserting vCPU leaves its block at the next block boundary, so in the process that added them:
   a2 fires from round 2, b0 and e0 from round 1, and every round after. With --smp 4 (four
   copies at once) every other process must see each from some round on, with none missed after.
+- first: late, with the hooks plugin loaded before the guest runs (it prepares the engine for
+  hooks), so the hooks it adds are the run's first: they cost no TB flush.
 - storm: a permanent C hook at c0 whose callback inserts or removes a hook at c1 on every hit,
   and three host threads inserting and removing hooks at c0 and c1, while every vCPU runs c0 c1
   in a loop (tests/hookeng_c.c, the engine's panda/address-hook.h API). No crash, and no
@@ -57,11 +59,11 @@ PANDA_TEST = dict(area="hooks", tier="guest", fixture="testmachine",
                   variants=dict(smp=[1, 4]), needs=["cc"], timeout=1800)
 
 R = 100
-COMMON = ["late", "storm", "churn", "inside", "asid"]
+COMMON = ["late", "first", "storm", "churn", "inside", "asid"]
 CASES = {"x86_64": COMMON + ["kvm"], "arm": COMMON + ["thumb"],
          **{a: COMMON for a in ("i386", "aarch64", "riscv64", "loongarch64", "ppc", "ppc64")},
          **{a: COMMON + ["delay"] for a in ("mipsel", "mips", "mips64el", "mips64")}}
-SMP_CASES = ["late", "storm"]
+SMP_CASES = ["late", "first", "storm"]
 # what the engine prints for a hook inside an instruction (accel/tcg/hooks.c)
 INSIDE_MSG = "is inside the instruction"
 
@@ -115,6 +117,8 @@ C = Checks(arch)
 kw = {"accel": "kvm"} if case == "kvm" else {}
 panda = m.panda(**kw)
 agent = Agent(panda) if case != "kvm" else None
+if case == "first":
+    panda.load_plugin("hooks")          # before the run: the engine translates for hooks
 WORD = 8 if arch in ("x86_64", "aarch64", "ppc64", "riscv64", "loongarch64", "mips64el", "mips64") else 4
 ENDIAN = "big" if arch in ("mips", "mips64", "ppc", "ppc64") else "little"
 ffi = cffi.FFI()
@@ -220,6 +224,15 @@ def case_late(L):
         for name in ("a2", "b0", "e0"):
             C.check(f"{name} in process {a:#x}: from some round on, none missed",
                     contiguous_to(rec[name][a], R), rec[name][a][:5])
+
+
+def case_first(L):
+    before = stats()
+    case_late(L)
+    after = stats()
+    C.check("the first hooks added while the guest runs cost no TB flush",
+            after["flushes"] == before["flushes"] and after["hook_flushes"] == 0,
+            f"before {before}, after {after}")
 
 
 def case_storm(L):
