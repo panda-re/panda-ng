@@ -1,25 +1,30 @@
 /*
  * TCG address hooks: call a host function before a guest instruction.
  *
- * Sites (one per hooked address) are kept per 1 KiB chunk of guest
- * virtual addresses: a QHT of chunks, each with an array of its sites
- * sorted by pc, replaced as a whole (RCU) when a site is added.  The
- * translator reads them lock-free under RCU, once per chunk of a block
- * (tcg_hooks_gen(), hooks-internal.h), and before that tests the page
- * bitmap, so code on pages without sites costs a compare per instruction
- * on every target.  A site is never freed: translated code embeds its
- * address.  Its hooks are an RCU list, and generated code tests the site's
- * hook count before calling, so removing the last hook leaves a load and a
- * branch until the block is retranslated.
+ * Sites (one per hooked address) are kept per 64-byte chunk of guest
+ * virtual addresses: a QHT of chunks, each with a singly linked RCU list
+ * of its sites sorted by pc, so adding one is an insertion, not a copy.
+ * The translator reads them lock-free under RCU with a cursor that follows
+ * the block's instructions (tcg_hooks_gen(), hooks-internal.h), and before
+ * that tests the page bitmap, so code on pages without sites costs a
+ * compare per instruction on every target.  Translated code embeds a
+ * site's address.  Its hooks are an RCU list, and generated code tests the
+ * site's hook count before calling, so removing the last hook leaves a load
+ * and a branch until the block is retranslated.
  *
- * A site without hooks is dead.  A TB flush removes all translated code, so
- * it reclaims the dead sites (freed after a grace period) and rebuilds the
- * page bitmap from the live ones: pages that lost their hooks translate
- * with CF_PCREL again.  Without that, per-process hooks over a long run
- * (an entry point hooked in every program under ASLR) would grow both
- * without bound.  Once dead sites outnumber live ones and pass
- * DEAD_SITES_FLUSH, or the graveyard of removed guarded hooks passes
- * GRAVEYARD_FLUSH, a flush is requested for that purpose.
+ * A site without hooks is dead, and goes on the dead list.  Every block
+ * whose code embeds a site contains its pc and was translated without
+ * CF_PCREL while its page bit was set, so it is in the page index below
+ * (index_pages is cleared only by a TB flush, which discards the block).
+ * Reclaim therefore needs no TB flush: in exclusive context it invalidates
+ * the indexed blocks that contain a dead site (or a removed guarded hook)
+ * and empties the jump caches (blocks not linked into the hash table are
+ * reachable only from there), then unlinks the site, drops its page
+ * reference (a page whose count reaches zero translates with CF_PCREL
+ * again) and frees it after a grace period.  It runs from the commit once
+ * RECLAIM_DEAD sites are dead or RECLAIM_GRAVEYARD guarded hooks removed,
+ * and costs O(dead sites + their blocks).  A TB flush, for whatever
+ * reason, frees them all directly.
  *
  * CF_PCREL stays on, except on the guest virtual pages that hold a site:
  * a lookup there asks for a block translated for its virtual address
@@ -40,24 +45,27 @@
  * and the emptied jump caches; keep all four.  hktest `late` tests it.
  *
  * New sites are invalidated in batches, in exclusive context: the first
- * batch flushes everything (blocks translated before hooks were in use
- * may cross pages), later ones invalidate only the blocks whose guest
- * range contains them.  To find those without scanning every block,
- * blocks linked without CF_PCREL that touch a marked page are indexed by
- * guest virtual page (4 KiB buckets) until the next flush; a block's
- * memory stays valid until then even after it is invalidated.  Other
- * blocks are not indexed, so the common path takes no lock.  When a
- * batch marks a page bit that was clear, blocks already linked on pages
- * with that bit are not in the index: if any vCPU translates without
- * CF_PCREL (mips, ppc, loongarch, ...), the commit walks all blocks once
- * and indexes those.  With CF_PCREL everywhere there are none: a block
- * on a page is translated without CF_PCREL only once its bit is set.
+ * batch of a run flushes everything (blocks translated before hooks were
+ * in use may cross pages), later ones invalidate only the blocks whose
+ * guest range contains them, bucket by bucket.  To find those without
+ * scanning every block, blocks linked without CF_PCREL that touch a page
+ * hooked since the last flush (index_pages) are indexed by guest virtual
+ * page (4 KiB buckets) until the next flush; a block's memory stays valid
+ * until then even after it is invalidated.  Other blocks are not indexed,
+ * so the common path takes no lock.  When a batch sets an index_pages bit
+ * that was clear, blocks already linked on pages with that bit are not in
+ * the index: if any vCPU translates without CF_PCREL (mips, ppc,
+ * loongarch, ...), the commit walks all blocks once and indexes those.
+ * That happens once per page and flush, not after each reclaim.  With
+ * CF_PCREL everywhere there are none: a block on a page is translated
+ * without CF_PCREL only once its bit is set.
  *
  * A guarded hook carries conditions that the generated code tests before
  * calling it: on guest registers (read from their TCG globals) or on a
  * host variable.  Its code is emitted per hook, so inserting one always
  * invalidates the blocks containing its address, and a removed guarded
- * hook stays allocated (with its live flag cleared) until the next flush.
+ * hook stays allocated (with its live flag cleared) until a reclaim
+ * invalidates those blocks again.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -90,28 +98,24 @@
 #include "panda/events-internal.h"
 #include "trace.h"
 
-typedef struct TCGHookSite {
+struct TCGHookSite {
     vaddr pc;
     int32_t nhooks;                     /* read by generated code */
     bool dead;                          /* no hooks: writers only */
+    bool on_dead_list;                  /* writers only */
+    bool paged;                         /* counted in page_refs: writers only */
     bool warned;                        /* found inside an instruction */
+    TCGHookSite *next;                  /* RCU: the chunk's next site by pc */
     QLIST_HEAD(, TCGHook) hooks;
     QLIST_HEAD(, TCGHook) ghooks;       /* guarded: code emitted per hook */
     struct rcu_head rcu;
-} TCGHookSite;
-
-/* A chunk's sites, sorted by pc.  Never changed once published. */
-struct TCGHookSiteArray {
-    struct rcu_head rcu;
-    unsigned n;
-    TCGHookSite *s[];
 };
 
-typedef struct TCGHookChunk {
+struct TCGHookChunk {
     vaddr chunk;                        /* pc >> TCG_HOOKS_CHUNK_BITS */
-    TCGHookSiteArray *sites;            /* RCU */
+    TCGHookSite *head;                  /* RCU: its sites, sorted by pc */
     struct rcu_head rcu;
-} TCGHookChunk;
+};
 
 struct TCGHook {
     struct rcu_head rcu;
@@ -127,6 +131,15 @@ struct TCGHook {
 bool tcg_hooks_enabled;
 unsigned long tcg_hooks_pages[BITS_TO_LONGS(1 << TCG_HOOKS_PAGE_BITS)];
 /*
+ * The bits set in tcg_hooks_pages since the last TB flush: blocks touching
+ * those pages are indexed.  Set before tcg_hooks_pages, cleared only by a
+ * TB flush, so a block translated while its page bit was set is indexed
+ * for as long as it exists.
+ */
+static unsigned long index_pages[BITS_TO_LONGS(1 << TCG_HOOKS_PAGE_BITS)];
+/* Per page bit: sites (not yet reclaimed) and marks.  Allocated at the first. */
+static uint32_t *page_refs;
+/*
  * Zero until the first hook: tcg_hooks_enabled is never cleared, so the
  * cache is never stale when tcg_hooks_gen() starts being called mid-block.
  */
@@ -135,22 +148,19 @@ __thread TCGHooksXlate tcg_hooks_xl;
 static QemuMutex hooks_lock;            /* writers: sites, lists, pending */
 static struct qht chunks;
 static GArray *pending;                 /* new site pcs to invalidate */
-static GArray *newbits;                 /* page bits set since the last commit */
+static GArray *newbits;                 /* index_pages bits set since the last commit */
 static bool commit_queued;
+static bool reclaim_wanted;             /* the next commit reclaims */
 static bool flushed;                    /* the first commit flushed */
 static bool pages_pending;              /* sites inserted before the page size */
 static GHashTable *marks;               /* pcs given to tcg_hooks_mark_pc() */
-static unsigned nsites, ndead, nreclaims;
-static bool reclaim_queued;
+static unsigned nsites, ndead, nreclaims, nflushes, nhook_flushes;
+static GPtrArray *dead_list;            /* sites that lost their hooks (some may be back) */
+static GPtrArray *graveyard;            /* removed guarded hooks */
 
 /* see the header comment */
-#define DEAD_SITES_FLUSH 4096
-#define GRAVEYARD_FLUSH  1024
-
-/* invalidating more pcs than this at once flushes everything instead */
-#define MAX_TARGETED 1024
-
-static GPtrArray *graveyard;            /* removed guarded hooks */
+#define RECLAIM_DEAD      1024
+#define RECLAIM_GRAVEYARD 256
 
 /*
  * The block of the hook being called on this thread (tcg_hook_tb), and the
@@ -195,6 +205,7 @@ static void __attribute__((constructor)) tcg_hooks_init(void)
     qht_init(&chunks, chunk_cmp, 64, QHT_MODE_AUTO_RESIZE);
     pending = g_array_new(false, false, sizeof(vaddr));
     newbits = g_array_new(false, false, sizeof(unsigned long));
+    dead_list = g_ptr_array_new();
     graveyard = g_ptr_array_new();
     marks = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
     qemu_mutex_init(&index_lock);
@@ -210,6 +221,13 @@ static inline bool page_marked(vaddr pc)
     unsigned long b = tcg_hooks_page_bit(pc);
 
     return qatomic_read(&tcg_hooks_pages[BIT_WORD(b)]) & BIT_MASK(b);
+}
+
+static inline bool page_indexed(vaddr pc)
+{
+    unsigned long b = tcg_hooks_page_bit(pc);
+
+    return qatomic_read(&index_pages[BIT_WORD(b)]) & BIT_MASK(b);
 }
 
 static inline vaddr tb_last_byte(const TranslationBlock *tb)
@@ -241,7 +259,7 @@ void tcg_hooks_tb_linked(TranslationBlock *tb)
      * A block on pages whose bits are clear is found by the commit's
      * walk if one of them is marked later (see the header comment).
      */
-    if (!page_marked(tb->pc) && !page_marked(tb_last_byte(tb))) {
+    if (!page_indexed(tb->pc) && !page_indexed(tb_last_byte(tb))) {
         return;
     }
     qemu_mutex_lock(&index_lock);
@@ -256,25 +274,25 @@ static void hook_free_rcu(struct rcu_head *head)
     g_free(container_of(head, TCGHook, rcu));
 }
 
-static void reclaim(void);
-
-void tcg_hooks_tb_flush(void)
+static void site_free_rcu(struct rcu_head *head)
 {
-    qemu_mutex_lock(&index_lock);
-    g_hash_table_remove_all(tb_index);
-    qemu_mutex_unlock(&index_lock);
+    g_free(container_of(head, TCGHookSite, rcu));
+}
 
-    /* no translated code refers to removed guarded hooks or to sites any more */
-    qemu_mutex_lock(&hooks_lock);
-    for (guint i = 0; i < graveyard->len; i++) {
-        TCGHook *h = g_ptr_array_index(graveyard, i);
+static void chunk_free_rcu(struct rcu_head *head)
+{
+    g_free(container_of(head, TCGHookChunk, rcu));
+}
+
+/* With hooks_lock held, when no translated code can reach them. */
+static void graves_free(GPtrArray *graves)
+{
+    for (guint i = 0; i < graves->len; i++) {
+        TCGHook *h = g_ptr_array_index(graves, i);
         g_free(h->guards);
         panda_events_call_rcu(&h->rcu, hook_free_rcu);
     }
-    g_ptr_array_set_size(graveyard, 0);
-    reclaim();
-    reclaim_queued = false;
-    qemu_mutex_unlock(&hooks_lock);
+    g_ptr_array_set_size(graves, 0);
 }
 
 static TCGHookChunk *chunk_lookup(vaddr chunk)
@@ -282,71 +300,36 @@ static TCGHookChunk *chunk_lookup(vaddr chunk)
     return qht_lookup_custom(&chunks, &chunk, chunk_hash(chunk), chunk_key_cmp);
 }
 
-static TCGHookSite *array_find(const TCGHookSiteArray *a, vaddr pc)
-{
-    unsigned lo = 0, hi = a ? a->n : 0;
-
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-
-        if (a->s[mid]->pc < pc) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return a && lo < a->n && a->s[lo]->pc == pc ? a->s[lo] : NULL;
-}
-
-/* Under RCU. */
+/* Under RCU, or with hooks_lock held. */
 static TCGHookSite *site_lookup(vaddr pc)
 {
     TCGHookChunk *c = chunk_lookup(pc >> TCG_HOOKS_CHUNK_BITS);
+    TCGHookSite *s = c ? qatomic_rcu_read(&c->head) : NULL;
 
-    return c ? array_find(qatomic_rcu_read(&c->sites), pc) : NULL;
-}
-
-static void array_free_rcu(struct rcu_head *head)
-{
-    g_free(container_of(head, TCGHookSiteArray, rcu));
-}
-
-/* Publish @a as @c's sites.  With hooks_lock held. */
-static void chunk_publish(TCGHookChunk *c, TCGHookSiteArray *a)
-{
-    TCGHookSiteArray *old = c->sites;
-
-    qatomic_rcu_set(&c->sites, a);
-    if (old) {
-        panda_events_call_rcu(&old->rcu, array_free_rcu);
+    while (s && s->pc < pc) {
+        s = qatomic_rcu_read(&s->next);
     }
+    return s && s->pc == pc ? s : NULL;
 }
 
-/* Add a new site to its chunk.  With hooks_lock held. */
+/* Add a new site to its chunk's list.  With hooks_lock held. */
 static void site_add(TCGHookSite *s)
 {
     vaddr key = s->pc >> TCG_HOOKS_CHUNK_BITS;
     TCGHookChunk *c = chunk_lookup(key);
-    TCGHookSiteArray *old, *a;
-    unsigned n, at;
+    TCGHookSite **link;
 
     if (!c) {
         c = g_new0(TCGHookChunk, 1);
         c->chunk = key;
+        c->head = s;
         qht_insert(&chunks, c, chunk_hash(key), NULL);
+        return;
     }
-    old = c->sites;
-    n = old ? old->n : 0;
-    a = g_malloc(sizeof(*a) + (n + 1) * sizeof(a->s[0]));
-    a->n = n + 1;
-    for (at = 0; at < n && old->s[at]->pc < s->pc; at++) {
-        a->s[at] = old->s[at];
+    for (link = &c->head; *link && (*link)->pc < s->pc; link = &(*link)->next) {
     }
-    a->s[at] = s;
-    for (unsigned i = at; i < n; i++) {
-        a->s[i + 1] = old->s[i];
-    }
-    chunk_publish(c, a);
+    s->next = *link;
+    qatomic_rcu_set(link, s);
 }
 
 typedef void (*SiteFn)(TCGHookSite *s, void *opaque);
@@ -355,10 +338,9 @@ static void chunk_iter(void *p, uint32_t h, void *up)
 {
     TCGHookChunk *c = p;
     void **args = up;
-    TCGHookSiteArray *a = c->sites;
 
-    for (unsigned i = 0; a && i < a->n; i++) {
-        ((SiteFn)args[0])(a->s[i], args[1]);
+    for (TCGHookSite *s = c->head; s; s = s->next) {
+        ((SiteFn)args[0])(s, args[1]);
     }
 }
 
@@ -370,29 +352,48 @@ static void for_each_site(SiteFn fn, void *opaque)
     qht_iter(&chunks, chunk_iter, args);
 }
 
-static void site_free_rcu(struct rcu_head *head)
+/*
+ * One more site or mark on @pc's page: set its bit (index_pages first, see
+ * there), remembering for the commit an index bit that was clear.
+ */
+static void page_ref(vaddr pc)
 {
-    g_free(container_of(head, TCGHookSite, rcu));
+    unsigned long b = tcg_hooks_page_bit(pc);
+
+    if (!page_refs) {
+        page_refs = g_new0(uint32_t, 1ul << TCG_HOOKS_PAGE_BITS);
+    }
+    if (page_refs[b]++) {
+        return;
+    }
+    if (!(qatomic_fetch_or(&index_pages[BIT_WORD(b)], BIT_MASK(b)) & BIT_MASK(b))) {
+        g_array_append_val(newbits, b);
+    }
+    qatomic_fetch_or(&tcg_hooks_pages[BIT_WORD(b)], BIT_MASK(b));
 }
 
-static void chunk_free_rcu(struct rcu_head *head)
+/* One fewer: clear the bit at zero.  When no vCPU translates. */
+static void page_unref(vaddr pc)
 {
-    g_free(container_of(head, TCGHookChunk, rcu));
-}
+    unsigned long b = tcg_hooks_page_bit(pc);
 
-static void collect_chunk(void *p, uint32_t h, void *up)
-{
-    g_ptr_array_add(up, p);
+    if (!--page_refs[b]) {
+        qatomic_and(&tcg_hooks_pages[BIT_WORD(b)], ~BIT_MASK(b));
+    }
 }
-
-static void mark_page(vaddr pc);
 
 static void mark_site_page(TCGHookSite *s, void *unused)
 {
-    mark_page(s->pc);
+    if (!s->paged) {
+        page_ref(s->pc);
+        s->paged = true;
+    }
 }
 
-/* Mark the pages of every site and of tcg_hooks_mark_pc()'s pcs. */
+/*
+ * Take the pages of the sites and marks inserted before the page size was
+ * decided.  Before any vCPU exists, so nothing is translated.
+ */
 static void mark_all(void)
 {
     GHashTableIter it;
@@ -401,87 +402,108 @@ static void mark_all(void)
     for_each_site(mark_site_page, NULL);
     g_hash_table_iter_init(&it, marks);
     while (g_hash_table_iter_next(&it, &k, NULL)) {
-        mark_page(*(vaddr *)k);
+        page_ref(*(vaddr *)k);
     }
 }
 
 /*
- * Drop the dead sites and rebuild the page bitmap.  With hooks_lock held,
- * when no translated code refers to a site: from a TB flush (exclusive or
- * serial context), or before any vCPU exists.
+ * Unlink and free @s, a dead site that no reachable translated code refers
+ * to.  With hooks_lock held, while no vCPU translates.
  */
-static void reclaim(void)
+static void site_unlink(TCGHookSite *s)
 {
-    g_autoptr(GPtrArray) all = g_ptr_array_new();
+    vaddr key = s->pc >> TCG_HOOKS_CHUNK_BITS;
+    TCGHookChunk *c = chunk_lookup(key);
+    TCGHookSite **link = &c->head;
 
-    if (!ndead) {
+    while (*link != s) {
+        link = &(*link)->next;
+    }
+    qatomic_set(link, s->next);
+    if (!c->head) {
+        qht_remove(&chunks, c, chunk_hash(key));
+        panda_events_call_rcu(&c->rcu, chunk_free_rcu);
+    }
+    if (s->paged) {
+        page_unref(s->pc);
+    }
+    nsites--;
+    ndead--;
+    panda_events_call_rcu(&s->rcu, site_free_rcu);
+}
+
+/*
+ * Free the sites of @list (taken from dead_list) that are still dead; the
+ * others got a hook again.  With hooks_lock held, when no reachable
+ * translated code refers to them.
+ */
+static void sites_reclaim(GPtrArray *list)
+{
+    for (guint i = 0; i < list->len; i++) {
+        TCGHookSite *s = g_ptr_array_index(list, i);
+
+        s->on_dead_list = false;
+        if (s->dead) {
+            site_unlink(s);
+        }
+    }
+    g_ptr_array_set_size(list, 0);
+    nreclaims++;
+}
+
+void tcg_hooks_tb_flush(void)
+{
+    qemu_mutex_lock(&index_lock);
+    g_hash_table_remove_all(tb_index);
+    qemu_mutex_unlock(&index_lock);
+
+    /* no translated code refers to removed guarded hooks or to sites any more */
+    qemu_mutex_lock(&hooks_lock);
+    nflushes++;
+    graves_free(graveyard);
+    if (dead_list->len) {
+        sites_reclaim(dead_list);
+    }
+    /* nothing is translated: only the pages hooked now need indexing */
+    for (size_t i = 0; i < ARRAY_SIZE(index_pages); i++) {
+        qatomic_set(&index_pages[i], qatomic_read(&tcg_hooks_pages[i]));
+    }
+    g_array_set_size(newbits, 0);
+    qemu_mutex_unlock(&hooks_lock);
+}
+
+static void hooks_commit(CPUState *cpu, run_on_cpu_data unused);
+
+/* Run the commit soon on @cpu, in exclusive context.  With hooks_lock held. */
+static void queue_work(CPUState *cpu)
+{
+    if (commit_queued) {
         return;
     }
-    qht_iter(&chunks, collect_chunk, all);
-    for (guint i = 0; i < all->len; i++) {
-        TCGHookChunk *c = g_ptr_array_index(all, i);
-        TCGHookSiteArray *old = c->sites, *a;
-        unsigned kept = 0;
-
-        a = g_malloc(sizeof(*a) + old->n * sizeof(a->s[0]));
-        for (unsigned j = 0; j < old->n; j++) {
-            TCGHookSite *st = old->s[j];
-
-            if (st->dead) {
-                panda_events_call_rcu(&st->rcu, site_free_rcu);
-                nsites--;
-            } else {
-                a->s[kept++] = st;
-            }
-        }
-        a->n = kept;
-        if (kept == old->n) {
-            g_free(a);
-        } else if (kept) {
-            chunk_publish(c, a);
-        } else {
-            g_free(a);
-            qht_remove(&chunks, c, chunk_hash(c->chunk));
-            chunk_publish(c, NULL);
-            panda_events_call_rcu(&c->rcu, chunk_free_rcu);
-        }
-    }
-    ndead = 0;
-    nreclaims++;
-    if (target_page.decided) {
-        for (size_t i = 0; i < ARRAY_SIZE(tcg_hooks_pages); i++) {
-            qatomic_set(&tcg_hooks_pages[i], 0);
-        }
-        mark_all();
-    }
-    g_array_set_size(newbits, 0);       /* nothing is translated */
+    commit_queued = true;
+    async_safe_run_on_cpu(cpu, hooks_commit, RUN_ON_CPU_NULL);
 }
 
-static void reclaim_work(CPUState *cpu, run_on_cpu_data unused)
-{
-    /* tcg_hooks_tb_flush() reclaims */
-    tb_flush__exclusive_or_serial();
-}
-
-/* Too many dead sites or removed guarded hooks: flush.  With hooks_lock held. */
+/* Enough dead sites or removed guarded hooks: reclaim.  With hooks_lock held. */
 static void maybe_reclaim(void)
 {
     CPUState *cpu = current_cpu ? current_cpu : first_cpu;
 
-    if (reclaim_queued ||
-        !((ndead >= DEAD_SITES_FLUSH && ndead * 2 > nsites) ||
-          graveyard->len >= GRAVEYARD_FLUSH)) {
+    if (reclaim_wanted ||
+        (ndead < RECLAIM_DEAD && graveyard->len < RECLAIM_GRAVEYARD)) {
         return;
     }
     if (!cpu) {
-        reclaim();                      /* nothing translated yet */
+        /* nothing translated yet */
+        graves_free(graveyard);
+        sites_reclaim(dead_list);
         return;
     }
     if (!tcg_enabled()) {
         return;
     }
-    reclaim_queued = true;
-    async_safe_run_on_cpu(cpu, reclaim_work, RUN_ON_CPU_NULL);
+    reclaim_wanted = true;
+    queue_work(cpu);
 }
 
 /* @s lost or gained its last hook.  With hooks_lock held. */
@@ -492,6 +514,10 @@ static void site_update_dead(TCGHookSite *s)
     if (dead != s->dead) {
         s->dead = dead;
         ndead += dead ? 1 : -1;
+        if (dead && !s->on_dead_list) {
+            s->on_dead_list = true;
+            g_ptr_array_add(dead_list, s);
+        }
     }
 }
 
@@ -502,6 +528,8 @@ void tcg_hooks_stats(TCGHooksStats *st)
     st->dead_sites = ndead;
     st->graveyard = graveyard->len;
     st->reclaims = nreclaims;
+    st->flushes = nflushes;
+    st->hook_flushes = nhook_flushes;
     qemu_mutex_unlock(&hooks_lock);
 }
 
@@ -519,25 +547,53 @@ int tcg_hook_count(vaddr pc)
  * executing translated code.
  */
 
-/* Add the live blocks containing @pc to @tbs; drop dead ones from the index. */
-static unsigned collect(vaddr pc, GPtrArray *tbs)
+static int vaddr_cmp(gconstpointer a, gconstpointer b)
 {
-    uint64_t b = BUCKET(pc);
-    GPtrArray *a = g_hash_table_lookup(tb_index, &b);
+    vaddr x = *(const vaddr *)a, y = *(const vaddr *)b;
+
+    return x < y ? -1 : x > y;
+}
+
+/*
+ * Add the live indexed blocks containing a pc of @pcs (sorted) to @tbs;
+ * drop dead ones from the index.  Each bucket is scanned once.  With
+ * index_lock held.
+ */
+static unsigned collect(GArray *pcs, GPtrArray *tbs)
+{
+    const vaddr *pc = (const vaddr *)pcs->data;
     unsigned seen = 0;
 
-    for (guint i = 0; a && i < a->len;) {
-        TranslationBlock *tb = g_ptr_array_index(a, i);
+    for (guint i = 0, j; i < pcs->len; i = j) {
+        uint64_t b = BUCKET(pc[i]);
+        GPtrArray *a = g_hash_table_lookup(tb_index, &b);
 
-        seen++;
-        if (tb_cflags(tb) & CF_INVALID) {
-            g_ptr_array_remove_index_fast(a, i);
-            continue;
+        for (j = i + 1; j < pcs->len && BUCKET(pc[j]) == b; j++) {
         }
-        if (pc >= tb->pc && pc < tb->pc + tb->size) {
-            g_ptr_array_add(tbs, tb);
+        for (guint k = 0; a && k < a->len;) {
+            TranslationBlock *tb = g_ptr_array_index(a, k);
+            guint lo = i, hi = j;
+
+            seen++;
+            if (tb_cflags(tb) & CF_INVALID) {
+                g_ptr_array_remove_index_fast(a, k);
+                continue;
+            }
+            /* the first of these pcs at or after the block's start */
+            while (lo < hi) {
+                guint mid = (lo + hi) / 2;
+
+                if (pc[mid] < tb->pc) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if (lo < j && pc[lo] < tb->pc + tb->size) {
+                g_ptr_array_add(tbs, tb);
+            }
+            k++;
         }
-        i++;
     }
     return seen;
 }
@@ -577,6 +633,8 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
     CPUState *c;
     g_autoptr(GArray) pcs = NULL;
     g_autoptr(GArray) bits = NULL;
+    g_autoptr(GPtrArray) dead = NULL;
+    g_autoptr(GPtrArray) graves = NULL;
     bool flush, any_abs = false;
     int64_t t0 = get_clock();
     unsigned scanned = 0, invalidated = 0;
@@ -595,13 +653,39 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
          * unused.  panda_address_hook_insert() refuses hooks once the
          * accelerator is known.
          */
+        reclaim_wanted = false;
         qemu_mutex_unlock(&hooks_lock);
         warn_report_once("address hooks need TCG: the hooks inserted before the "
                          "accelerator was chosen will never be called");
         return;
     }
-    flush = !flushed || pcs->len > MAX_TARGETED;
+    flush = !flushed;
     flushed = true;
+    if (flush) {
+        nhook_flushes++;                /* the flush reclaims everything */
+    } else if (reclaim_wanted) {
+        /*
+         * Take the dead sites and removed guarded hooks, and invalidate the
+         * blocks at their pcs with the new ones.  A site that gets a hook
+         * again meanwhile stays on the dead list (on_dead_list), and is
+         * kept below.
+         */
+        dead = dead_list;
+        dead_list = g_ptr_array_new();
+        graves = graveyard;
+        graveyard = g_ptr_array_new();
+        for (guint i = 0; i < dead->len; i++) {
+            TCGHookSite *s = g_ptr_array_index(dead, i);
+            if (s->dead) {
+                g_array_append_val(pcs, s->pc);
+            }
+        }
+        for (guint i = 0; i < graves->len; i++) {
+            TCGHook *h = g_ptr_array_index(graves, i);
+            g_array_append_val(pcs, h->site->pc);
+        }
+    }
+    reclaim_wanted = false;
     qemu_mutex_unlock(&hooks_lock);
 
     CPU_FOREACH(c) {
@@ -618,20 +702,22 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
         g_autoptr(GPtrArray) tbs = g_ptr_array_new();
         g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
 
-        /* a jump-cache hit is not checked against the hooked pages */
+        /*
+         * A jump-cache hit is not checked against the hooked pages, and a
+         * block not linked into the hash table is found only there.
+         */
         CPU_FOREACH(c) {
             tcg_flush_jmp_cache(c);
         }
 
+        g_array_sort(pcs, vaddr_cmp);
         qemu_mutex_lock(&index_lock);
         if (bits->len && any_abs) {
             g_array_sort(bits, bit_cmp);
             tcg_tb_foreach(index_newly_marked, bits);
             scanned += tcg_nb_tbs();
         }
-        for (guint i = 0; i < pcs->len; i++) {
-            scanned += collect(g_array_index(pcs, vaddr, i), tbs);
-        }
+        scanned += collect(pcs, tbs);
         qemu_mutex_unlock(&index_lock);
         /* a block linked while its page bit was being set may be indexed twice */
         for (guint i = 0; i < tbs->len; i++) {
@@ -642,6 +728,13 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
                 invalidated++;
             }
         }
+    }
+    if (dead) {
+        /* no reachable translated code refers to these any more */
+        qemu_mutex_lock(&hooks_lock);
+        graves_free(graves);
+        sites_reclaim(dead);
+        qemu_mutex_unlock(&hooks_lock);
     }
     trace_tcg_hooks_commit(flush, pcs->len, scanned, invalidated,
                            get_clock() - t0);
@@ -661,23 +754,10 @@ static void queue_commit(vaddr pc)
     if (commit_queued) {
         return;
     }
-    commit_queued = true;
-    async_safe_run_on_cpu(cpu, hooks_commit, RUN_ON_CPU_NULL);
+    queue_work(cpu);
     if (current_cpu) {
         /* leave the current block soon, so the commit runs */
         cpu_exit(current_cpu);
-    }
-}
-
-/* Set @pc's page bit; remember it for the next commit if it was clear. */
-static void mark_page(vaddr pc)
-{
-    unsigned long b = tcg_hooks_page_bit(pc);
-    unsigned long old = qatomic_fetch_or(&tcg_hooks_pages[BIT_WORD(b)],
-                                         BIT_MASK(b));
-
-    if (!(old & BIT_MASK(b))) {
-        g_array_append_val(newbits, b);
     }
 }
 
@@ -713,19 +793,19 @@ static TCGHook *hook_insert(vaddr pc, TCGHookFn fn, void *opaque,
 
     qemu_mutex_lock(&hooks_lock);
     qatomic_set(&tcg_hooks_enabled, true);
-    WITH_RCU_READ_LOCK_GUARD() {
-        s = site_lookup(pc);
-    }
+    s = site_lookup(pc);
     if (!s) {
-        if (target_page.decided) {
-            mark_page(pc);
-        } else {
-            pages_pending = true;       /* marked in tcg_hooks_vcpu_init() */
-        }
         s = g_new0(TCGHookSite, 1);
         s->pc = pc;
         QLIST_INIT(&s->hooks);
         QLIST_INIT(&s->ghooks);
+        /* the page bit is set before the site is published */
+        if (target_page.decided) {
+            page_ref(pc);
+            s->paged = true;
+        } else {
+            pages_pending = true;       /* marked in tcg_hooks_vcpu_init() */
+        }
         site_add(s);
         nsites++;
         queue_commit(pc);
@@ -748,12 +828,13 @@ void tcg_hooks_mark_pc(vaddr pc)
 {
     qemu_mutex_lock(&hooks_lock);
     qatomic_set(&tcg_hooks_enabled, true);
-    g_hash_table_add(marks, g_memdup2(&pc, sizeof(pc)));
-    if (target_page.decided) {
-        mark_page(pc);
-    } else {
-        /* no vCPU yet, so nothing translated: mark it when the page size is known */
-        pages_pending = true;
+    if (g_hash_table_add(marks, g_memdup2(&pc, sizeof(pc)))) {
+        if (target_page.decided) {
+            page_ref(pc);
+        } else {
+            /* no vCPU yet, so nothing translated: marked when the page size is known */
+            pages_pending = true;
+        }
     }
     queue_commit(pc);
     qemu_mutex_unlock(&hooks_lock);
@@ -779,7 +860,7 @@ void tcg_hook_remove(TCGHook *h)
     qemu_mutex_lock(&hooks_lock);
     QLIST_REMOVE_RCU(h, next);
     if (h->nguards) {
-        /* translated code may still test its live flag: keep it until a flush */
+        /* translated code may still test its live flag: keep it until a reclaim */
         qatomic_set(&h->live, 0);
         g_ptr_array_add(graveyard, h);
         site_update_dead(h->site);
@@ -1154,7 +1235,7 @@ static TCGHelperInfo tcg_hook_info = {
 /*
  * A block starts or runs onto a new chunk: find its sites, if its page is
  * marked.  Translation runs inside an RCU read-side critical section
- * (cpu_exec, cpu_exec_step_atomic), which keeps the array alive while the
+ * (cpu_exec, cpu_exec_step_atomic), which keeps the sites alive while the
  * block is translated.  A site added meanwhile reaches this block through
  * the commit: its page bit is set before the site is published, and the
  * block is indexed when linked or found by the commit's walk.
@@ -1165,46 +1246,71 @@ void tcg_hooks_gen_chunk(DisasContextBase *db)
     TCGHookChunk *c = NULL;
 
     tcg_hooks_xl.chunk = pc >> TCG_HOOKS_CHUNK_BITS;
-    tcg_hooks_xl.prev = -1;
+    /*
+     * Running on from the previous chunk: the previous instruction ends at
+     * @pc, so this chunk's sites before @pc are inside it.
+     */
+    tcg_hooks_xl.prev = db->num_insns > 1 ? (tcg_hooks_xl.chunk << TCG_HOOKS_CHUNK_BITS) - 1
+                                          : (vaddr)-1;
+    tcg_hooks_xl.prev_exact = false;
     if (page_marked(pc)) {
         c = chunk_lookup(tcg_hooks_xl.chunk);
     }
-    tcg_hooks_xl.sites = c ? qatomic_rcu_read(&c->sites) : NULL;
+    tcg_hooks_xl.c = c;
+    tcg_hooks_xl.next = c ? qatomic_rcu_read(&c->head) : NULL;
 }
 
 /*
- * Sites strictly between the previous instruction of this block (in this
- * chunk) and @pc are inside that instruction: their hooks can never be
- * called.  Say so, once per site.
+ * @s is inside the instruction at @prev (@exact), or else the one before
+ * @pc: its hooks can never be called.  Say so, once.
  */
-static void warn_inside(const TCGHookSiteArray *a, vaddr prev, vaddr pc)
+static void warn_inside(TCGHookSite *s, vaddr prev, bool exact, vaddr pc)
 {
-    for (unsigned i = 0; i < a->n; i++) {
-        TCGHookSite *s = a->s[i];
-
-        if (s->pc > prev && s->pc < pc && !qatomic_xchg(&s->warned, true)) {
-            warn_report("address hook at 0x%" VADDR_PRIx " is inside the instruction at "
-                        "0x%" VADDR_PRIx ": it is not called when that instruction runs",
-                        s->pc, prev);
-        }
+    if (qatomic_xchg(&s->warned, true)) {
+        return;
+    }
+    if (exact) {
+        warn_report("address hook at 0x%" VADDR_PRIx " is inside the instruction at "
+                    "0x%" VADDR_PRIx ": it is not called when that instruction runs",
+                    s->pc, prev);
+    } else {
+        warn_report("address hook at 0x%" VADDR_PRIx " is inside the instruction before "
+                    "0x%" VADDR_PRIx ": it is not called when that instruction runs",
+                    s->pc, pc);
     }
 }
 
+/*
+ * The cursor (tcg_hooks_xl.next) is the chunk's first site after the
+ * block's previous instruction there.  Instructions go up in pc, so each
+ * site is passed once: the ones before @pc are inside the previous
+ * instruction (strictly after its start).  A pc that goes back starts over.
+ */
 void tcg_hooks_gen_insn(DisasContextBase *db)
 {
-    TCGHookSite *s = array_find(tcg_hooks_xl.sites, db->pc_next);
+    vaddr pc = db->pc_next, prev = tcg_hooks_xl.prev;
+    TCGHookSite *s = (TCGHookSite *)tcg_hooks_xl.next;
     TCGHook *h;
     TCGv_ptr site;
     TCGv_i32 n;
     TCGLabel *skip;
 
-    if (tcg_hooks_xl.prev != (vaddr)-1 && db->pc_next > tcg_hooks_xl.prev + 1) {
-        warn_inside(tcg_hooks_xl.sites, tcg_hooks_xl.prev, db->pc_next);
+    if (prev == (vaddr)-1 || pc <= prev) {
+        s = qatomic_rcu_read(&((TCGHookChunk *)tcg_hooks_xl.c)->head);
+        prev = -1;
     }
-    tcg_hooks_xl.prev = db->pc_next;
-    if (!s) {
+    for (; s && s->pc < pc; s = qatomic_rcu_read(&s->next)) {
+        if (prev != (vaddr)-1 && s->pc > prev) {
+            warn_inside(s, prev, tcg_hooks_xl.prev_exact, pc);
+        }
+    }
+    tcg_hooks_xl.prev = pc;
+    tcg_hooks_xl.prev_exact = true;
+    if (!s || s->pc != pc) {
+        tcg_hooks_xl.next = s;
         return;
     }
+    tcg_hooks_xl.next = qatomic_rcu_read(&s->next);
     WITH_RCU_READ_LOCK_GUARD() {
         QLIST_FOREACH_RCU(h, &s->ghooks, next) {
             gen_guarded(h, db->tb);

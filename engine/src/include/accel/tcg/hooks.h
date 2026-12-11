@@ -104,8 +104,8 @@ bool tcg_register_location(CPUState *cpu, int regno, ptrdiff_t *offset,
  * Remove a hook.  The callback is not called again once this returns
  * (from a callback, other hooks at the same address in the same pass may
  * still run).  The address keeps a cheap inactive check in translated
- * code until the next TB flush, which forgets it (a flush is requested
- * once many addresses are in that state).
+ * code until a reclaim retranslates the blocks containing it (once many
+ * addresses are in that state; no TB flush is needed).
  */
 void tcg_hook_remove(TCGHook *hook);
 
@@ -114,14 +114,17 @@ int tcg_hook_count(vaddr pc);
 
 /*
  * Bookkeeping, for tests and monitoring: sites (hooked addresses, live or
- * dead), dead sites (no hooks left, reclaimed at the next TB flush),
- * removed guarded hooks waiting for a flush, and reclaims done.
+ * dead), dead sites (no hooks left, not yet reclaimed), removed guarded
+ * hooks not yet freed, reclaims done, TB flushes seen and how many of
+ * those the hooks asked for (the first commit of a run).
  */
 typedef struct TCGHooksStats {
     uint64_t sites;
     uint64_t dead_sites;
     uint64_t graveyard;
     uint64_t reclaims;
+    uint64_t flushes;           /* TB flushes */
+    uint64_t hook_flushes;      /* of which the hooks asked for */
 } TCGHooksStats;
 void tcg_hooks_stats(TCGHooksStats *st);
 
