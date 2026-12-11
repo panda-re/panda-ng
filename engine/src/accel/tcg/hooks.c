@@ -1184,7 +1184,8 @@ static void warn_inside(const TCGHookSiteArray *a, vaddr prev, vaddr pc)
 
         if (s->pc > prev && s->pc < pc && !qatomic_xchg(&s->warned, true)) {
             warn_report("address hook at 0x%" VADDR_PRIx " is inside the instruction at "
-                        "0x%" VADDR_PRIx ": it will never be called", s->pc, prev);
+                        "0x%" VADDR_PRIx ": it is not called when that instruction runs",
+                        s->pc, prev);
         }
     }
 }
