@@ -82,6 +82,9 @@ static void rr_request_run(void *opaque)
     if (err) {
         error_reportf_err(err, "PANDA record/replay %s: ", r->name ? r->name : "end");
     }
+    if (r->what == RR_REQ_RECORD) {
+        panda_inject_record_settled();      /* started or failed: injection sessions may go on */
+    }
     g_free(r->name);
     g_free(r->snapshot);
     g_free(r);

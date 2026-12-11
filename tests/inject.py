@@ -12,6 +12,14 @@ in the generator). Checks:
 - the session's results: the pid is the sleep's, the bytes are the file's, ENOENT is -2;
 - the sleep then exits 0, and its stdout holds the bytes the injected write() wrote;
 - a fork-like call is refused inside the generator.
+Threads inside a long injected call (a nanosleep injected into other sleeps the same way):
+- killed (SIGKILL) inside it: the session times out, the saved registers are dropped once the
+  orphan time (PANDA_INJECT_ORPHAN_MS, 3 s here) has passed (stats: leaked), and nothing stays
+  held or queued;
+- cancelled inside it: done(ECANCELED) runs only once the thread is back with its registers, and
+  the sleep exits 0;
+- 40 sessions for an address space that never runs expire at once while the call returns: all
+  end InjectTimeout and the engine goes on.
 
 Sessions at a user-mode boundary (the arches with a tests/programs/inject_target.c build): the
 program spins in user mode with two copies of a value in registers (and, unless --no-signals, a
@@ -25,6 +33,7 @@ exits 0 with its memory intact, an address space that never runs times out, and 
 shows no oops, BUG or signal.
 """
 import argparse
+import os
 import base64
 import gzip
 import json
@@ -50,6 +59,8 @@ BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|s
 DEBUG = bool(__import__("os").environ.get("INJECT_TEST_DEBUG"))
 MARK = b"injected-read-%d\n" % random.Random().randrange(10**9)
 
+ORPHAN_MS = 3000
+os.environ["PANDA_INJECT_ORPHAN_MS"] = str(ORPHAN_MS)     # read at the first session
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
@@ -70,13 +81,13 @@ panda.load_plugin("syscalls2", {"load-info": False})
 
 from programs.inject_programs import PROGRAMS  # noqa: E402
 from pandare2.inject import (syscall, InjectFailed, InjectRefused, InjectTimeout,  # noqa: E402
-                             InjectAbandoned, EFORK)
+                             InjectAbandoned, InjectCancelled, EFORK)
 from pandare2.inject_numbers import NUMBERS  # noqa: E402
 
 st = dict(lock=threading.Lock(), sleeper=None,
           pt_asid=None, ready=threading.Event(), done=threading.Event(), done_args=None,
           counts={}, outstanding=0, alldone=threading.Event(), k_budget=0, kb_budget=0, pids=set(),
-          fork_refused=None)
+          fork_refused=None, arms={})
 
 
 def hyde(path, want_fork_refusal=False):
@@ -125,7 +136,7 @@ def sleep_ts(cpu, callno):
     return None
 
 
-def is_our_sleep(cpu, callno):
+def is_our_sleep(cpu, callno, secs=SLEEP):
     ts = sleep_ts(cpu, callno)
     if ts is None:
         return False
@@ -134,12 +145,16 @@ def is_our_sleep(cpu, callno):
     except ValueError:
         return False
     # tv_sec, 32- or 64-bit, either byte order
-    return SLEEP in (int.from_bytes(b[:4], "little"), int.from_bytes(b[:4], "big"),
-                     int.from_bytes(b[4:], "big"))
+    return secs in (int.from_bytes(b[:4], "little"), int.from_bytes(b[:4], "big"),
+                    int.from_bytes(b[4:], "big"))
 
 
 @panda.ppp("syscalls2", "on_all_sys_enter")
 def enter(cpu, pc, callno):
+    for secs, fn in list(st["arms"].items()):
+        if is_our_sleep(cpu, callno, secs):
+            del st["arms"][secs]
+            fn(cpu)
     h = st["sleeper"]
     if h is None or "session" in h or not is_our_sleep(cpu, callno):
         return
@@ -266,6 +281,107 @@ def sleeper():
     C.check("sleeper: the sleep exits 0", b"exit=0" in sout, repr(sout))
 
 
+def long_call(secs, inside, extra=None):
+    """A nanosleep of @secs injected into the task; @inside is set just before it goes out"""
+    def gen(ctx):
+        ts = yield from ctx.alloc(4096)
+        b = ctx.bits // 8
+        order = "big" if prog in ("mips", "mips64", "ppc", "ppc64") else "little"
+        yield from ctx.write(ts, secs.to_bytes(b, order) + bytes(b))
+        if extra:
+            extra()
+        inside.set()
+        r = yield syscall("nanosleep", ts, 0)
+        return r
+    return gen
+
+
+def guest_sleep(secs, pidfile):
+    agent.run(f"(sh -c 'echo $$ > {pidfile}; exec sleep {secs}' > {pidfile}.out 2>&1 "
+              f"< /dev/null; echo exit=$? >> {pidfile}.out) &")
+
+
+def wait_stats(pred, secs):
+    t = time.monotonic()
+    while time.monotonic() - t < secs:
+        s = panda.inject.stats()
+        if pred(s):
+            return s
+        time.sleep(0.1)
+    return panda.inject.stats()
+
+
+def long_calls():
+    """Threads inside a long injected call: killed, cancelled, and a burst of expiries"""
+    # killed inside the call
+    k = dict(inside=threading.Event(), ev=threading.Event())
+
+    def arm_kill(cpu):
+        # served once the sleep is back from its own 5 s: the timeout counts from now
+        s = panda.inject(long_call(20, k["inside"]), cpu=cpu, timeout=9)
+        s.done(lambda r, e: (k.update(r=r, e=e), k["ev"].set()))
+    leaked0 = panda.inject.stats()["leaked"]
+    st["arms"][5] = arm_kill
+    guest_sleep(5, "/tmp/kill.pid")
+    ok = k["inside"].wait(60)
+    C.check("killed: a thread is inside an injected 20 s nanosleep", ok)
+    if ok:
+        time.sleep(0.3)
+        agent.run("kill -9 $(cat /tmp/kill.pid)")
+        C.check("killed: the session times out", k["ev"].wait(60) and
+                isinstance(k.get("e"), InjectTimeout), repr(k.get("e")))
+        s = wait_stats(lambda s: s["held"] == 0 and s["queued"] == 0, 60)
+        C.check("killed: the dead thread's registers are dropped (nothing held or queued)",
+                s["held"] == 0 and s["queued"] == 0 and s["leaked"] == leaked0 + 1, str(s))
+    # cancelled inside the call
+    c = dict(inside=threading.Event(), ev=threading.Event())
+
+    def done_c(r, e):
+        c.update(r=r, e=e, held=panda.inject.stats()["held"], t=time.monotonic())
+        c["ev"].set()
+
+    def arm_cancel(cpu):
+        c["s"] = panda.inject(long_call(2, c["inside"]), cpu=cpu, timeout=60)
+        c["s"].done(done_c)
+    st["arms"][6] = arm_cancel
+    guest_sleep(6, "/tmp/cancel.pid")
+    ok = c["inside"].wait(60)
+    C.check("cancelled: a thread is inside an injected 2 s nanosleep", ok)
+    if ok:
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        c["s"].cancel()
+        got = c["ev"].wait(60)
+        C.check("cancelled: done(ECANCELED) once the thread is back with its registers",
+                got and isinstance(c.get("e"), InjectCancelled) and c.get("held") == 0,
+                f"{c.get('e')!r} held {c.get('held')} after {c.get('t', t0) - t0:.2f} s")
+        _, out = agent.run("sleep 7; cat /tmp/cancel.pid.out")
+        C.check("cancelled: the sleep exits 0", b"exit=0" in out, repr(out))
+    # 40 expiries at once while an injected call returns
+    b = dict(inside=threading.Event(), ev=threading.Event(), res=[])
+    lk = threading.Lock()
+
+    def burst():
+        for _ in range(40):
+            panda.inject(lambda ctx: (yield syscall("getpid")), asid=0x1230000 + 0x1000,
+                         timeout=1.0).done(lambda r, e: (lk.acquire(), b["res"].append(e),
+                                                         lk.release()))
+
+    def arm_burst(cpu):
+        panda.inject(long_call(1, b["inside"], burst), cpu=cpu, timeout=30).done(
+            lambda r, e: (b.update(r=r, e=e), b["ev"].set()))
+    st["arms"][8] = arm_burst
+    guest_sleep(8, "/tmp/burst.pid")
+    ok = b["ev"].wait(90)
+    t = time.monotonic()
+    while len(b["res"]) < 40 and time.monotonic() - t < 30:
+        time.sleep(0.1)
+    C.check("burst: 40 expiries and a returning call: all end",
+            ok and b.get("e") is None and len(b["res"]) == 40 and
+            all(isinstance(e, InjectTimeout) for e in b["res"]),
+            f"{b.get('e')!r}, {len(b['res'])} ended")
+
+
 def forks(asid):
     """fork-like calls by number: refused by the engine, through pandare2 and from C"""
     abi = None
@@ -381,6 +497,7 @@ def drive():
     try:
         m.revert(panda, agent)
         sleeper()
+        long_calls()
         if prog in PROGRAMS:
             boundary()
         else:

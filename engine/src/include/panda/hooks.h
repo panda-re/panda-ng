@@ -77,9 +77,11 @@ void panda_analysis_reset(void);
  * leave the loop (cpu_loop_exit) after changing the CPU state. */
 void panda_inject_service(CPUState *cpu);
 void panda_inject_cancel_all(void);
-/* Starting a recording: false while a thread is inside an injected system call; true stops new
- * sessions from starting until the recording has */
+/* Starting a recording: false while a thread is inside an injected system call or a session is
+ * choosing one; true stops new sessions from starting until panda_inject_record_settled() */
 bool panda_inject_record_safe(Error **errp);
+/* The recording that passed panda_inject_record_safe() started or failed */
+void panda_inject_record_settled(void);
 /* Set by the injector for the exception it raises: the system call is not the program's, so the
  * system-call entry sites do not report it. The exception's delivery takes it (and clears it). */
 extern __thread bool panda_inject_raising;
@@ -126,6 +128,7 @@ static inline void panda_analysis_reset(void) {}
 static inline void panda_inject_service(CPUState *cpu) {}
 static inline void panda_inject_cancel_all(void) {}
 static inline bool panda_inject_record_safe(Error **errp) { return true; }
+static inline void panda_inject_record_settled(void) {}
 static inline bool panda_inject_take_raising(void) { return false; }
 static inline bool panda_callbacks_asid_changed(CPUState *cpu, uint64_t oldval, uint64_t newval)
 {
