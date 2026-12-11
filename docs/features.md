@@ -462,11 +462,12 @@ when it isn't mapped yet, singly or batched, on TCG and x86_64 KVM.
 
 Write guest virtual memory only where the running task's own user-mode store could, without a
 fault: never a read-only page, a read-only file's page cache, the shared zero page or a
-copy-on-write page another process shares. All of it or nothing.
+copy-on-write page another process shares. All of it or nothing. A read the same way
+(panda_guest_read_virt_user) never returns a kernel page.
 
-**Limits.** TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Refused during record/replay.
+**Limits.** TCG; from the vCPU's own thread, in the address space current on it. A page the guest doesn't have present is refused, not faulted in. Writes are refused during record/replay; reads are not.
 
-**Use it:** `panda_guest_write_virt_user`, `Guest.write_virt_user`
+**Use it:** `panda_guest_write_virt_user`, `panda_guest_read_virt_user`, `Guest.write_virt_user`, `Guest.read_virt_user`
 
 **Tests:** `tests/guest_write_user.py`
 

@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 zig=$(nix build --no-link --print-out-paths --max-jobs 1 nixpkgs#zig)/bin/zig
-export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$(mktemp -d)} ZIG_LOCAL_CACHE_DIR=${ZIG_LOCAL_CACHE_DIR:-$ZIG_GLOBAL_CACHE_DIR}
+zc=$(mktemp -d); export ZIG_GLOBAL_CACHE_DIR=$zc ZIG_LOCAL_CACHE_DIR=$zc
 specs="x86_64:x86_64-linux-musl i386:x86-linux-musl aarch64:aarch64-linux-musl
 riscv64:riscv64-linux-musl arm:arm-linux-musleabi thumb:arm-linux-musleabi
 mipsel:mipsel-linux-musleabi mips:mips-linux-musleabi mips64el:mips64el-linux-muslabi64
@@ -27,4 +27,4 @@ for spec in $specs; do
 done
 echo '}' >> $out.tmp
 mv $out.tmp $out
-rm -rf $tmp
+rm -rf $tmp $zc

@@ -318,9 +318,6 @@ def other_thread(n):
 
 def sleeper():
     """A session in a busybox sleep's address space, queued from its nanosleep's entry"""
-    agent.run(f"printf '{MARK.decode().strip()}\\n' > /tmp/inj.txt")
-    agent.run(f"dd if=/dev/zero of=/tmp/inj2.bin bs={OFF} count=1 2>/dev/null; "
-              f"printf '{MARK2.decode().strip()}\\n' >> /tmp/inj2.bin")
     h = dict(event=threading.Event())
     st["sleeper"] = h
     agent.run(f"(sh -c 'echo $$ > /tmp/sleep.pid; exec sleep {SLEEP}' > /tmp/sleep.out 2>&1 "
@@ -574,6 +571,9 @@ def boundary():
 def drive():
     try:
         m.revert(panda, agent)
+        agent.run(f"printf '{MARK.decode().strip()}\\n' > /tmp/inj.txt")
+        agent.run(f"dd if=/dev/zero of=/tmp/inj2.bin bs={OFF} count=1 2>/dev/null; "
+                  f"printf '{MARK2.decode().strip()}\\n' >> /tmp/inj2.bin")
         if SC2:
             sleeper()
             long_calls()
