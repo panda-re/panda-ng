@@ -81,13 +81,16 @@ is the cut TB, so its size can be smaller; QEMU's own plugin TB events still see
 for a device access that the recording rewound (it came from an instruction that wasn't its TB's
 last) and the replay ran as the last instruction of a cut TB: no end event, as in the recording.
 `before_block_exec` and `after_block_exec` are
-compatibility spellings at those boundaries. The first registration of any block callback
-instruments every block for entry and end for the rest of the run (one flush; unregistering
-removes nothing); enabling, disabling, and later registering and unregistering only set a gate
-each block tests (in a run that never registers one, no helper or gate). A run that registers
-no block, instruction or memory callback, `block_translate` (syscalls2's Windows and FreeBSD
-profiles) or coverage translates as QEMU without plugins; the first one turns QEMU's plugin translation path
-on for the rest of the run. Block callbacks preserve
+compatibility spellings at those boundaries. The first registration of an entry-kind block callback
+(`start_block_exec`, `before_block_exec`, `before_block_exec_invalidate_opt`) instruments every
+block's entry, and the first of an end-kind one (`end_block_exec`, `after_block_exec`) every block's
+end, for the rest of the run (one flush each; unregistering removes nothing; record/replay's cut
+blocks always get both); enabling, disabling, and later registering and unregistering only set a
+gate each block tests (in a run that never registers one, no helper or gate). QEMU's translator
+emits the block instrumentation itself, as a gate test and a direct helper call. A run that registers
+no instruction or memory callback, `block_translate` (syscalls2's Windows and FreeBSD
+profiles) or coverage translates without QEMU's plugin translation path (block callbacks never
+need it); the first one turns it on for the rest of the run. Block callbacks preserve
 PC-relative sharing: a block stores the address it runs at when it starts, which `tb_pc` gives its
 end callbacks after the PC has moved on. A registered memory callback (`mmio_after_read` and `mmio_before_write`
 included) instruments every load or store even while disabled. While enabled, a physical one or
@@ -103,7 +106,7 @@ QEMU's own readers perform a device access except when RR policy refuses it.
 
 **Docs:** [docs/guides/python.md#callbacks](guides/python.md#callbacks), [docs/reference/callbacks.md](reference/callbacks.md)
 
-**Tests:** `tests/callbacks.py`, `tests/blocks.py`, `tests/block_activation.py`, `tests/block_toggle.py`, `tests/blocks_bare.py`, `tests/late.py`, `tests/tbtrans.py`, `tests/tbpc.py`, `tests/mem.py`, `tests/mmio.py`, `tests/physmem.py`, `tests/zeroing.py`
+**Tests:** `tests/callbacks.py`, `tests/blocks.py`, `tests/block_activation.py`, `tests/block_toggle.py`, `tests/blocks_bare.py`, `tests/late.py`, `tests/tbtrans.py`, `tests/block_kinds.py`, `tests/tbpc.py`, `tests/mem.py`, `tests/mmio.py`, `tests/physmem.py`, `tests/zeroing.py`
 
 **Engine patches:** 0030, 0034, 0041-0043, 0045-0048, 0052-0053, 0057-0058, 0064, 0081-0082, 0111, 0115, 0121 ([series](reference/patches.md))
 

@@ -3,7 +3,7 @@
 Run: panda-python tests/tbtrans.py <dir>/busybox-<arch>.json [--smp N] [--case NAME]
 (an image from tests/mkbusybox.py; the machine is tests/testmachine.py's)
 
-Until a block, instruction or memory callback, block_translate or coverage is registered, QEMU
+Until an instruction or memory callback, block_translate or coverage is registered, QEMU
 translates as it does without plugins. Whether a vCPU translates through QEMU's
 plugin path is the bit plugin_gen_tb_start tests (panda_bridge_tb_trans_on). Each case runs in a
 child process (the first registration happens once per process) and runs
@@ -12,11 +12,12 @@ times through the guest agent:
 - none: nothing registered: no vCPU ever translates through the plugin path;
 - block-init, insn-init, mem-init: a start_block_exec, insn_translate + insn_exec, or
   virt_mem_after_write callback registered (disabled) before the machine starts: every vCPU
-  translates through the plugin path, and the callback, enabled from hypercall 1 to hypercall 2
+  translates through the plugin path (never for the block callback: QEMU's translator emits block
+  instrumentation itself), and the callback, enabled from hypercall 1 to hypercall 2
   (a Python call for every block or store of the whole guest is slow), sees the program;
 - block, insn, mem: the same callback registered at the program's hypercall 1 in its second run,
   when its code is already translated without instrumentation: every vCPU translates through the
-  plugin path after that run, and the callback sees the whole run. It is disabled at hypercall 2
+  plugin path after that run (the block callback: none ever does), and the callback sees the whole run. It is disabled at hypercall 2
   (third run: nothing), enabled at hypercall 1 of the fourth run (the whole run), deleted at its
   hypercall 2 (fifth run: nothing, the plugin path stays on) and registered again at hypercall 1
   of the sixth run (the whole run);
@@ -228,15 +229,23 @@ C.check("hypercalls 1 and 2 in each run",
 if kind == "none":
     C.check("no vCPU translates through the plugin path", all(b == off for b in bits.values()), bits)
 elif init:
-    C.check("every vCPU translates through the plugin path after the revert", bits.get("revert") == on, bits)
+    if kind == "block":
+        C.check("no vCPU translates through the plugin path for a block callback",
+                all(b == off for b in bits.values()), bits)
+    else:
+        C.check("every vCPU translates through the plugin path after the revert", bits.get("revert") == on, bits)
     C.check(f"the callback sees the whole program each run ({'N loop entries' if kind != 'mem' else 'its 2 stores'})",
             all(st["calls"][r] == (2 if kind == "mem" else N) for r in range(1, RUNS + 1)), dict(st["calls"]))
 elif kind in ("block", "insn", "mem"):
     want = {r: (2 if kind == "mem" and n else n) for r, (_, _, n) in SCHEDULE.items()}
     C.check("no vCPU translates through the plugin path before the registration",
             bits.get("revert") == off and bits.get(1) == off, bits)
-    C.check("every vCPU translates through the plugin path after it, also after the callback is deleted",
-            all(bits.get(r) == on for r in range(2, RUNS + 1)), bits)
+    if kind == "block":
+        C.check("no vCPU translates through the plugin path after it either",
+                all(bits.get(r) == off for r in range(2, RUNS + 1)), bits)
+    else:
+        C.check("every vCPU translates through the plugin path after it, also after the callback is deleted",
+                all(bits.get(r) == on for r in range(2, RUNS + 1)), bits)
     C.check("registered late, disabled, enabled, deleted and registered again: the callback sees "
             "exactly the runs it is on for", {r: st["calls"][r] for r in want} == want,
             (dict(st["calls"]), want))
