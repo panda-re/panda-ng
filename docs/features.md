@@ -36,6 +36,7 @@ ubuntu-24.04 images (see
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
 | [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | x86_64, aarch64 |
+| [System calls injected into a task](#syscall-injection) | engine API | TCG | x86_64, aarch64 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | x86_64, aarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | x86_64, aarch64 |
 | [The embedding API](#embedding) | engine API | TCG, KVM | **untested** |
@@ -470,6 +471,25 @@ copy-on-write page another process shares. All of it or nothing.
 **Tests:** `tests/guest_write_user.py`
 
 **Engine patches:** 0013-0017 ([series](reference/patches.md))
+
+<a id="syscall-injection"></a>
+## System calls injected into a task
+
+A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
+boundary, and then goes on with its own registers. Python generators choose the calls
+(panda.inject), HyDE style.
+
+**Limits.** TCG only; refused during record/replay, and a recording does not start while a task is inside an
+injected call. The engine refuses fork, vfork, clone and clone3 (the child would return with the
+injected registers).
+
+**Use it:** `panda_inject_submit`, `panda_inject_cancel`, `Inject.__call__`
+
+**Docs:** [docs/guides/python.md#system-calls-injected-into-a-task](guides/python.md#system-calls-injected-into-a-task)
+
+**Tests:** `tests/inject.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
+
+**Engine patches:** 0122 ([series](reference/patches.md))
 
 <a id="engine-hooks"></a>
 ## Translation-time hooks and register pointers
