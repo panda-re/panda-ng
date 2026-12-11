@@ -238,12 +238,13 @@ def h(cpu, tb, hook):
     hook.enabled = False    # once
 ```
 
-`panda.hook(addr, enabled=True, kernel=None, asid=None, observe_only=False, proc_filter=None,
+`panda.hook(addr, enabled=True, kernel=None, asid=None, *, observe_only=False, proc_filter=None,
 procname=None, pid=None)`: `kernel=True` or `False` sets `km`, `asid` filters as above, and the
 last three set a process filter ("Process filters"). It returns a `Hook` handle ("Hooks by id"),
-which calls the function when called. It no longer takes `cb_type`. A hook the plugin does not
-add raises RuntimeError with the reason; under KVM `panda.hook` raises NotImplementedError before
-it gets there.
+which calls the function when called. It no longer takes `cb_type`, and the arguments from
+`observe_only` on are keyword-only, so an old call that passed `cb_type` fifth raises TypeError. A
+hook the plugin does not add raises RuntimeError with the reason; under KVM `panda.hook` raises
+NotImplementedError before it gets there.
 `python/examples/proc_start.py` hooks each program's entry point.
 
 From C, as `osi_linux` does:
