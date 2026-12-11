@@ -314,6 +314,9 @@ int main(int argc, char **argv)
                 mism++;
             }
 #endif
+#if defined(__loongarch64)
+            hc(3, 0, 0);    /* ALIVE: LoongArch's ASIDs change under a task; the test follows */
+#endif
             iters++;
         }
     } else {
