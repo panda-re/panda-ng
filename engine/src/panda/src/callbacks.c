@@ -1011,13 +1011,19 @@ static void panda_cb_retire(panda_cb_list *node)
 }
 
 /* What translated code is instrumented for (the translation shape) follows the registered
- * callbacks; a change requests a flush, so blocks cached before then get the new shape. For block
- * callbacks it changes once: the first registration of any block callback turns entry and end
+ * callbacks. When it gains something (the first instruction callback, a new kind of memory
+ * callback), blocks cached before then lack it: a flush, so they are translated again with it.
+ * When it loses something, cached blocks carry more than is wanted, which costs time but not
+ * correctness (the calls find no callback). Once no instruction callback, or no memory callback,
+ * is left, only the blocks that carry that instrumentation are dropped
+ * (panda_bridge_drop_instrumented), not the whole cache. For block callbacks it changes once: the first registration of any block callback turns entry and end
  * instrumentation on for the rest of the run (panda_bridge_wants), so later registrations,
  * unregistrations, enables and disables only set the block gates, which the instrumentation tests
  * at run time: toggling a callback (pandare2's procname filter at every context switch) costs no
  * retranslation. */
-static unsigned panda_tb_shape;
+static unsigned panda_tb_shape;     /* every cached block carries at least this */
+
+#define PANDA_SHAPE_MEM (0xffu << 8 | 0xffu << 16)
 
 static unsigned panda_translation_shape(void)
 {
@@ -1031,10 +1037,20 @@ static void panda_cb_list_changed(panda_cb_type type, bool was_registered)
 {
     panda_bridge_tb_trans_sync();       /* before any flush below */
     unsigned shape = panda_translation_shape();
-    if (shape != panda_tb_shape) {
-        panda_tb_shape = shape;
+    unsigned lost = panda_tb_shape & ~shape;
+    if (shape & ~panda_tb_shape) {
         panda_do_flush_tb();
+    } else if (lost) {
+        unsigned drop = 0;
+        if ((lost & PANDA_BRIDGE_INSN)) {
+            drop |= PANDA_INSTR_INSN;
+        }
+        if ((lost & PANDA_SHAPE_MEM) && !(shape & PANDA_SHAPE_MEM)) {
+            drop |= PANDA_INSTR_MEM;
+        }
+        panda_bridge_drop_instrumented(drop);
     }
+    panda_tb_shape = shape;
     if (panda_is_block_cb_type(type)) {
         panda_block_gates_update();
     }

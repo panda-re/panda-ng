@@ -154,6 +154,7 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
     panda_block_translate_begin(cpu);
     int mem_rw[2] = { panda_memcb_rw(false), panda_memcb_rw(true) };
     size_t n_insns = qemu_plugin_tb_n_insns(tb);
+    unsigned kinds = 0;     // what this block carries that can be turned off later
 
     if ((wants & PANDA_BRIDGE_INSN) || mem_rw[0] || mem_rw[1]) {
         for (size_t i = 0; i < n_insns; i++) {
@@ -162,11 +163,13 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
             if ((wants & PANDA_BRIDGE_INSN) && panda_callbacks_insn_translate(cpu, insn_pc)) {
                 qemu_plugin_register_vcpu_insn_exec_cb(insn, insn_exec, QEMU_PLUGIN_CB_RW_REGS,
                                                        (void *) insn_pc);
+                kinds |= PANDA_INSTR_INSN;
             }
             for (int s = 0; s < 2; s++) {
                 if (mem_rw[s]) {
                     qemu_plugin_register_vcpu_mem_cb(insn, vcpu_mem, QEMU_PLUGIN_CB_RW_REGS,
                                                      (enum qemu_plugin_mem_rw) mem_rw[s], (void *) insn_pc);
+                    kinds |= PANDA_INSTR_MEM;
                 }
             }
         }
@@ -176,6 +179,7 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
     if (panda_cov.on && panda_cov_block(&cov_cur)) {
         qemu_plugin_register_vcpu_tb_exec_cb(tb, cov_exec, QEMU_PLUGIN_CB_NO_REGS,
                                              (void *) (uintptr_t) cov_cur);
+        kinds |= PANDA_INSTR_COV;
     }
 
     // Block entry and end are not registered here: QEMU's translator emits them
@@ -190,6 +194,10 @@ static void vcpu_tb_trans(struct qemu_plugin_tb *tb, void *userdata)
             qemu_plugin_register_vcpu_tb_exec_cb(tb, panda_cov_blocks_exec, QEMU_PLUGIN_CB_NO_REGS,
                                                  (void *) (uintptr_t) cov_size);
         }
+        kinds |= PANDA_INSTR_COVBLK;
+    }
+    if (kinds) {
+        panda_bridge_note_instrumented(tb, kinds);
     }
 
     panda_callbacks_block_translate(cpu, tb);
