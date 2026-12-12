@@ -14,6 +14,12 @@ its shared (CF_PCREL) translations. TCG only: once the machine runs under KVM, t
 a new hooked address and `add_hook` returns `-ENOTSUP` (below). Hooks added before the
 accelerator is known are kept but never run under KVM.
 
+Loading the plugin makes the engine translate for hooks from then on (`panda_address_hooks_prepare`):
+a compare per translated instruction, nothing per executed one. In return the first hook added
+while the guest runs invalidates only the blocks that contain it, as every later one does, instead
+of flushing all translated code. Load it before the guest runs to get that; loaded later, it
+flushes the translated code once.
+
 Arguments
 ---------
 

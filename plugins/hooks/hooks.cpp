@@ -427,6 +427,9 @@ bool hook_live(int64_t id)
 bool init_plugin(void *_self) {
     self = _self;
     panda_enable_precise_pc();
+    // Hooks come later, mostly while the guest runs: translate for them from the start, so the
+    // first one is not a TB flush.
+    panda_address_hooks_prepare();
 
     panda_event_desc desc;
     memset(&desc, 0, sizeof(desc));

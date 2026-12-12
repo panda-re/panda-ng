@@ -46,7 +46,8 @@
  *
  * New sites are invalidated in batches, in exclusive context: the first
  * batch of a run flushes everything (blocks translated before hooks were
- * in use may cross pages), later ones invalidate only the blocks whose
+ * in use may cross pages) unless tcg_hooks_prepare() was called before
+ * any block was translated, later ones invalidate only the blocks whose
  * guest range contains them, bucket by bucket.  To find those without
  * scanning every block, blocks linked without CF_PCREL that touch a page
  * hooked since the last flush (index_pages) are indexed by guest virtual
@@ -694,7 +695,12 @@ static void hooks_commit(CPUState *cpu, run_on_cpu_data unused)
                          "accelerator was chosen will never be called");
         return;
     }
-    flush = !flushed;
+    /*
+     * Blocks translated before hooks were in use lack CF_HOOKS, may cross
+     * pages and are not indexed: the first commit flushes them, if there
+     * are any (tcg_hooks_prepare() makes that the commit it queues).
+     */
+    flush = !flushed && tcg_nb_tbs();
     flushed = true;
     if (flush) {
         nhook_flushes++;                /* the flush reclaims everything */
@@ -797,6 +803,30 @@ static void queue_commit(vaddr pc)
         /* leave the current block soon, so the commit runs */
         cpu_exit(current_cpu);
     }
+}
+
+/*
+ * Hooks will be used: from now on blocks are translated as while hooks are
+ * in use (CF_HOOKS, the page stop, indexing), so the first hook inserted
+ * later is invalidated like any other, without a TB flush.  Before the
+ * vCPUs exist that costs nothing more; with vCPUs, a commit sets CF_HOOKS
+ * and flushes the blocks translated until then, if any.
+ */
+void tcg_hooks_prepare(void)
+{
+    CPUState *cpu = current_cpu ? current_cpu : first_cpu;
+
+    if (cpu && !tcg_enabled()) {
+        return;                         /* KVM: hooks are refused */
+    }
+    qemu_mutex_lock(&hooks_lock);
+    qatomic_set(&tcg_hooks_enabled, true);
+    if (!cpu) {
+        flushed = true;                 /* tcg_hooks_vcpu_init() sets CF_HOOKS */
+    } else if (!flushed) {
+        queue_work(cpu);
+    }
+    qemu_mutex_unlock(&hooks_lock);
 }
 
 /*

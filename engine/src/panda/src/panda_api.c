@@ -69,6 +69,11 @@ PandaAddressHook *panda_address_hook_insert(uint64_t pc, panda_address_hook_fn f
     return (PandaAddressHook *)tcg_hook_insert(pc, (TCGHookFn)fn, opaque);
 }
 
+void panda_address_hooks_prepare(void)
+{
+    tcg_hooks_prepare();
+}
+
 void panda_address_hook_remove(PandaAddressHook *hook)
 {
     tcg_hook_remove((TCGHook *)hook);
