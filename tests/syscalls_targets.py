@@ -1,4 +1,4 @@
-"""syscalls2 on the targets the engine has no system-call form for (riscv32, loongarch64): no guest
+"""syscalls2 on the targets the engine has no system-call form for (riscv32): no guest
 needed, only the firmware runs. The check: syscalls2 loads and the firmware runs under it. Today
 it refuses to load ("not currently supported"), which aborts the process, so the load runs in a
 child process. A gap: GAP while it fails, XPASS once syscalls2 supports the
@@ -14,7 +14,7 @@ import sys
 from testlib import Checks
 
 PANDA_TEST = dict(area="syscalls", tier="harness", plugins=["syscalls2"], args=["{arch}"],
-                  arches=["riscv32", "loongarch64"], timeout=300)
+                  arches=["riscv32"], timeout=300)
 
 GAPS = {"syscalls2 loads": "no engine pairing site and no syscalls2 profile for the target"}
 

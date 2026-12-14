@@ -145,6 +145,27 @@ static long clone3_exit(void *args, long size)
                      : "+r"(a0) : "r"(a1) : "a7", "memory");
     return a0;
 }
+#elif defined(__loongarch64)
+#define LA_CLOBBER "$a7", "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7", "$t8", "memory"
+static long vfork_exit(void)
+{
+    register long a0 __asm__("$a0") = CLONE_VM | CLONE_VFORK | SIGCHLD;
+    __asm__ volatile("li.w $a7, 220\n move $a1, $zero\n move $a2, $zero\n move $a3, $zero\n"
+                     " move $a4, $zero\n syscall 0\n bnez $a0, 1f\n li.w $a0, 6\n li.w $a7, 94\n"
+                     " syscall 0\n1:"
+                     : "+r"(a0) : : "$a1", "$a2", "$a3", "$a4", LA_CLOBBER);
+    return a0;
+}
+
+static long clone3_exit(void *args, long size)
+{
+    register long a0 __asm__("$a0") = (long)args;
+    register long a1 __asm__("$a1") = size;
+    __asm__ volatile("li.w $a7, 435\n syscall 0\n bnez $a0, 1f\n li.w $a0, 9\n li.w $a7, 94\n"
+                     " syscall 0\n1:"
+                     : "+r"(a0) : "r"(a1) : LA_CLOBBER);
+    return a0;
+}
 #elif defined(__mips__)
 /* clone(CLONE_VM | CLONE_VFORK | SIGCHLD) (MIPS has no vfork); the child exit_group(6)s */
 static long vfork_exit(void)
@@ -227,9 +248,14 @@ __asm__(".text\n.arm\n.globl restorer_open\nrestorer_open:\n mov r7, #173\n svc 
 __asm__(".text\n.globl restorer_open\nrestorer_open:\n mov $173, %eax\n int $0x80\n"
         ".globl on_usr1_past\non_usr1_past:\n movl $1, usr1_seen\n ret\n");
 #elif defined(__riscv)
-/* (riscv, MIPS and PowerPC return from handlers through the vDSO: the handler alone) */
+/* (riscv, loongarch, MIPS and PowerPC return from handlers through the vDSO: the handler alone) */
 __asm__(".text\n.globl restorer_open\nrestorer_open:\n li a7, 139\n ecall\n"
         ".globl on_usr1_past\non_usr1_past:\n lla t0, usr1_seen\n li t1, 1\n sw t1, 0(t0)\n ret\n");
+#elif defined(__loongarch64)
+/* (as riscv: the handler returns through the vDSO) */
+__asm__(".text\n.globl restorer_open\nrestorer_open:\n li.w $a7, 139\n syscall 0\n"
+        ".globl on_usr1_past\non_usr1_past:\n la.pcrel $t0, usr1_seen\n li.w $t1, 1\n"
+        " st.w $t1, $t0, 0\n jirl $zero, $ra, 0\n");
 #elif defined(__mips__) && _MIPS_SIM == _ABIO32
 __asm__(".text\n.set push\n.set noreorder\n.globl restorer_open\nrestorer_open:\n"
         " li $2, 4193\n syscall\n.globl on_usr1_past\non_usr1_past:\n"

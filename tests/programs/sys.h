@@ -374,10 +374,11 @@ static inline long hc(long op, long a, long b, long c)
 
 static inline void hc_setup(void) {}
 
-/* loongarch clone: flags, stack, parent_tid, tls, child_tid; fn in $a5, which the call keeps */
+/* loongarch clone (no CLONE_BACKWARDS): flags, stack, parent_tid, child_tid, tls; fn in $a5,
+ * which the call keeps */
 long clone_fn(unsigned long flags, void *stack, volatile int *ctid, void (*fn)(void));
 __asm__(".text\n.globl clone_fn\nclone_fn:\n"
-        " move $a5, $a3\n move $a4, $a2\n move $a2, $zero\n move $a3, $zero\n li.w $a7, 220\n"
+        " move $a5, $a3\n move $a3, $a2\n move $a2, $zero\n move $a4, $zero\n li.w $a7, 220\n"
         " syscall 0\n bnez $a0, 1f\n jirl $ra, $a5, 0\n li.w $a0, 0\n li.w $a7, 93\n syscall 0\n"
         "1: jirl $zero, $ra, 0\n");
 
