@@ -1682,7 +1682,7 @@ vanilla_verified = false
 [[patch]]
 id = "0122"
 file = "engine/patches/11.1.2/0122-accel-tcg-target-arm-target-i386-serve-injection-ses.patch"
-sha256 = "65fad16871d397126d63ea15b3160df0407fe13d3928e06eede2ecba4ccfe135"
+sha256 = "14da2f55a0a23866938d9d896075b38c17fa6a0d5ed8d3b7eb0690e39599b67c"
 class = "runtime-gate"
 capability = "analysis-memory-access"
 paths = ["accel/tcg/cpu-exec.c", "target/arm/helper.c", "target/i386/tcg/seg_helper.c"]
