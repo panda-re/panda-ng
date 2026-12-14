@@ -4,12 +4,13 @@ Run: python3 tests/static/inject_driver.py
 
 The engine's next() is driven by hand: each step gives the previous call's value, as
 panda_inject_service() would. Checks the calls it produces (numbers by ABI, arguments, nargs),
-the values the generator sees (errno, 32-bit values), check=True, the fork refusal, Touch,
+the values the generator sees (errno, 32-bit values), check=True, the fork refusal, replace=True, Touch,
 ctx.alloc/ctx.read/ctx.write and the session's cleanup, and that the number table is current.
 """
 import importlib.util
 import subprocess
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -71,7 +72,7 @@ class Driver:
 
     def __init__(self, gen, abi="x86_64", panda=None):
         self.panda = panda or FakePanda()
-        self.s = inject.Session(SimpleNamespace(_panda=self.panda), gen)
+        self.s = inject.Session(SimpleNamespace(_panda=self.panda, _lock=threading.Lock()), gen)
         self.s.ctx = inject.Context(self.panda, self.s)
         self.abi = inject.ABIS.index(abi)
         self.calls = 0
@@ -141,6 +142,59 @@ class Driving(unittest.TestCase):
         d = Driver(gen)
         r, _, _ = d.step()
         self.assertEqual((r, d.s.value), (DONE, "refused"))
+
+    def test_noreturn_refused_without_replace(self):
+        def gen(ctx):
+            out = []
+            for name in ("exit_group", "execve", "rt_sigreturn"):
+                try:
+                    yield inject.syscall(name, 0)
+                    out.append("injected")
+                except inject.InjectRefused as e:
+                    out.append(e.status)
+            return out
+        d = Driver(gen)
+        r, _, _ = d.step()
+        self.assertEqual((r, d.s.value), (DONE, [inject.ENORETURN] * 3))
+
+    def test_replace(self):
+        """replace=True: exit/exit_group/execve(at) go out as REPLACE; sigreturn and calls that
+        return stay refused; a failed execve returns to the generator; EXECED ends it"""
+        REPLACE = inject._REPLACE
+        seen = {}
+
+        def gen(ctx):
+            for name in ("rt_sigreturn", "getpid"):
+                try:
+                    yield inject.syscall(name, replace=True)
+                except inject.InjectRefused as e:
+                    seen[name] = e.status
+            seen["fail"] = yield inject.syscall("execve", 0x1000, 0, 0, replace=True)
+            try:
+                yield inject.syscall("execve", 0x1000, 0, 0, replace=True)
+            finally:
+                seen["closed"] = True
+        for abi in ("x86_64", "aarch64", "mips_o32"):
+            seen.clear()
+            d = Driver(gen, abi)
+            r, c, _ = d.step()
+            self.assertEqual((r, c.nr), (REPLACE, N[abi]["execve"][0]), abi)
+            self.assertEqual((seen["rt_sigreturn"], seen["getpid"]),
+                             (inject.ENORETURN, inject.EINVAL), abi)
+            r, c, _ = d.step(-2)
+            self.assertEqual((r, seen["fail"]), (REPLACE, -2), abi)
+            d.s._finish(inject.EXECED)
+            self.assertEqual((d.s.replaced, d.s.error, seen.get("closed")), ("execed", None, True))
+            self.assertEqual(d.s.calls[-1].retval, 0)
+
+        def ex(ctx):
+            yield inject.syscall("exit_group", 3, replace=True)
+            return "resumed"
+        d = Driver(ex)
+        r, c, _ = d.step()
+        self.assertEqual((r, c.nr, c.args[0]), (REPLACE, N["x86_64"]["exit_group"][0], 3))
+        d.s._finish(inject.EXITED)
+        self.assertEqual((d.s.replaced, d.s.error, d.s.value), ("exited", None, None))
 
     def test_unknown_name(self):
         def gen(ctx):

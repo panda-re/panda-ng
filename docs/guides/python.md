@@ -194,8 +194,8 @@ no time64 variant, is under its plain name everywhere. `s.result(timeout)` waits
 Errors are `InjectError`s: `InjectRefused` (during record/replay, under KVM, a target or task
 without an injector; a `fork`, `vfork`, `clone` or `clone3`, whose child would come back with the
 injected registers; an `exit`, `exit_group`, `execve`, `execveat`, `sigreturn` or `rt_sigreturn`,
-which never return to the call: the engine refuses these by number however the number is
-encoded, for C callers too), `InjectTimeout` (5 s of guest time by default), `InjectCancelled`
+which never return to the call, unless `replace=True` (below): the engine refuses these by
+number however the number is encoded, for C callers too), `InjectTimeout` (5 s of guest time by default), `InjectCancelled`
 (a snapshot was loaded first, or `s.cancel()`: a session whose thread is inside a call ends once
 the thread is back with its registers), `InjectAbandoned` (the thread left the call another way:
 a signal handler that `longjmp`s, an rseq abort). A thread killed inside an injected call never
@@ -206,6 +206,43 @@ too). Not saved: SVE state above the 128-bit V registers on AArch64 and the RISC
 registers, which a system call discards. Starting a recording is refused while a task is inside
 an injected call or a session is choosing its call, and `panda.inject` during record/replay
 raises `InjectRefused` ("record/replay is active or starting").
+
+#### Replacing the task's continuation
+
+`exit`, `exit_group`, `execve` and `execveat` can be injected only with `replace=True`. **This
+changes the guest's execution flow**: the call replaces what the task was doing, and its saved
+registers are thrown away instead of put back.
+
+```python
+def run_instead(ctx):
+    buf = yield from ctx.alloc(4096)
+    yield from ctx.write(buf, b"/bin/true\0")
+    err = yield syscall("execve", buf, 0, 0, replace=True)
+    return err                              # only if the execve failed
+
+s = panda.inject(run_instead, task=key)     # s.replaced: "execed" or "exited", or None
+```
+
+- `exit` and `exit_group`: the session ends as the call goes out, with `s.replaced == "exited"`;
+  the thread (or, for `exit_group`, the process) is gone, and the generator is closed. After
+  `exit_group`, sessions still queued for that address space end `InjectCancelled` (not on MIPS
+  and LoongArch).
+- `execve` and `execveat` that succeed: the session ends when the task is first seen in user
+  mode in its new image, with `s.replaced == "execed"`, and the generator is closed. The old
+  image's other threads inside injected calls are dropped, and sessions queued for its address
+  space end `InjectCancelled` (not on MIPS and LoongArch). The task is recognized by its task key,
+  so `execve` with `replace=True` needs syscalls2 with a task locator; without one (LoongArch) it
+  is refused.
+- An `execve` that fails returns to the generator like any call (a negative `errno`, or
+  `InjectFailed` with `check=True`); the session goes on and puts the registers back at its end.
+- `sigreturn` and `rt_sigreturn` are refused even with `replace=True`: they load every register
+  from a signal frame at the task's own stack pointer, where there is none. Set the registers
+  yourself instead. `replace=True` on any other call is refused too.
+
+`ctx.alloc` ranges are not unmapped after a replacement (the image goes with them; after a plain
+`exit` of one thread of several, `ctx.free` them first). Record/replay rules are the same as for
+any session. From C: next() answers `PANDA_INJECT_REPLACE`, and done() gets
+`PANDA_INJECT_EXITED` or `PANDA_INJECT_EXECED` (`panda/inject.h`).
 
 Registers are in `panda.arch`: `get_reg(cpu, name)` and `set_reg(cpu, name, value)`, `get_pc`
 and `set_pc`, and `get_arg(cpu, n, convention=...)`, which reads the n-th argument of a call

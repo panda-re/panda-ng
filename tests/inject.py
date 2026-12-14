@@ -20,6 +20,13 @@ Threads inside a long injected call (a nanosleep injected into other sleeps the 
   the sleep exits 0;
 - 40 sessions for an address space that never runs expire at once while the call returns: all
   end InjectTimeout and the engine goes on.
+Replacing a task's continuation (replace=True), four sleeps at once:
+- exit_group without replace=True is refused, by name in the generator and by number by the
+  engine (ENORETURN), and the sleep exits 0;
+- exit_group(7) with it: the session ends 'exited' and the task exits 7;
+- an execve that fails (ENOENT) returns -2 to the generator, which goes on, and the sleep exits 0;
+- an execve of /bin/sh -c 'echo ...; exit 5': the session ends 'execed', the new image's output
+  is in the task's stdout and it exits 5; nothing stays held.
 
 Sessions at a user-mode boundary (the arches with a tests/programs/inject_target.c build): the
 program spins in user mode with two copies of a value in registers (and, unless --no-signals, a
@@ -91,7 +98,7 @@ if SC2:
 
 from programs.inject_programs import PROGRAMS  # noqa: E402
 from pandare2.inject import (syscall, InjectFailed, InjectRefused, InjectTimeout,  # noqa: E402
-                             InjectAbandoned, InjectCancelled, EFORK, ETIMEDOUT)
+                             InjectAbandoned, InjectCancelled, EFORK, ENORETURN, ETIMEDOUT)
 from pandare2.inject_numbers import NUMBERS  # noqa: E402
 
 # MIPS and LoongArch Linux give a running address space a new ASID when they flush a large range
@@ -498,6 +505,101 @@ def long_calls():
             f"{b.get('e')!r}, {len(b['res'])} ended")
 
 
+REPL = b"replaced-%d" % random.Random().randrange(10**9)
+
+
+def replacements():
+    """exit_group and execve under replace=True, and their refusal without it: four sleeps at
+    once, each armed from its nanosleep's entry"""
+    order = "big" if prog in ("mips", "mips64", "ppc", "ppc64") else "little"
+    box = {}
+
+    def refused(ctx):
+        try:
+            yield syscall("exit_group", 9)
+            box["named"] = "injected"
+        except InjectRefused as e:
+            box["named"] = e.status
+        yield syscall(ctx.number("exit_group"), 9)      # by number: the engine refuses it
+        return "injected"
+
+    def exits(ctx):
+        box["exit_pid"] = yield syscall("getpid")
+        yield syscall("exit_group", 7, replace=True)
+        box["exit_resumed"] = True
+
+    def exec_fails(ctx):
+        buf = yield from ctx.alloc(4096)
+        yield from ctx.write(buf, b"/nonexistent/inject\0")
+        r = yield syscall("execve", buf, 0, 0, replace=True)
+        box["after_fail"] = yield syscall("getpid")
+        return r
+
+    def execs(ctx):
+        buf = yield from ctx.alloc(4096)
+        w = ctx.bits // 8
+        yield from ctx.write(buf, b"/bin/sh\0")
+        yield from ctx.write(buf + 64, b"-c\0")
+        yield from ctx.write(buf + 128, b"echo " + REPL + b"; exit 5\0")
+        argv = b"".join(a.to_bytes(w, order) for a in (buf, buf + 64, buf + 128, 0))
+        yield from ctx.write(buf + 512, argv)
+        yield syscall("execve", buf, buf + 512, 0, replace=True)
+        box["exec_resumed"] = True
+
+    cases = {11: ("refused", refused), 12: ("exit", exits), 13: ("execfail", exec_fails),
+             14: ("exec", execs)}
+    ev = {name: threading.Event() for name, _ in cases.values()}
+    stats0 = panda.inject.stats()
+
+    def arm(name, gen):
+        def go(cpu):
+            try:
+                s = panda.inject(gen, cpu=cpu, timeout=30)
+            except Exception as e:
+                box[name] = (None, e, None)
+                ev[name].set()
+                return
+            s.done(lambda r, e: (box.__setitem__(name, (r, e, s.replaced)), ev[name].set()))
+        return go
+    for secs, (name, gen) in cases.items():
+        st["arms"][secs] = arm(name, gen)
+        guest_sleep(secs, f"/tmp/repl{secs}.pid")
+    for name in ev:
+        ev[name].wait(90)
+    _, out = agent.run("sleep 2; for f in 11 12 13 14; do echo \"== $f\"; cat /tmp/repl$f.pid.out; "
+                       "done")
+    outs = {int(k): v for k, v in re.findall(rb"== (\d+)\n(.*?)(?=== \d+\n|$)", out, re.S)}
+    progress(f"inject: replacements {box!r} outputs {outs!r}")
+
+    r, e, rep_ = box.get("refused", (None, None, None))
+    C.check("replace: exit_group without replace=True is refused in the generator (ENORETURN)",
+            box.get("named") == ENORETURN, str(box.get("named")))
+    C.check("replace: exit_group by number without replace=True: the engine refuses it",
+            isinstance(e, InjectRefused) and e.status == ENORETURN and rep_ is None, repr(e))
+    C.check("replace: after the refusal the sleep exits 0", b"exit=0" in outs.get(11, b""),
+            repr(outs.get(11)))
+    r, e, rep_ = box.get("exit", (None, None, None))
+    C.check("replace: exit_group(7) with replace=True ends the session 'exited'",
+            e is None and rep_ == "exited" and "exit_resumed" not in box, f"{e!r} {rep_}")
+    C.check("replace: the task exits with status 7", b"exit=7" in outs.get(12, b""),
+            repr(outs.get(12)))
+    r, e, rep_ = box.get("execfail", (None, None, None))
+    C.check("replace: a failing execve returns -ENOENT to the generator, which goes on",
+            e is None and r == -2 and rep_ is None and box.get("after_fail", 0) > 0,
+            f"{r} {e!r} {rep_} {box.get('after_fail')}")
+    C.check("replace: after the failed execve the registers are back: the sleep exits 0",
+            b"exit=0" in outs.get(13, b""), repr(outs.get(13)))
+    r, e, rep_ = box.get("exec", (None, None, None))
+    C.check("replace: execve with replace=True ends the session 'execed'",
+            e is None and rep_ == "execed" and "exec_resumed" not in box, f"{e!r} {rep_}")
+    C.check("replace: the new image runs (its output, exit status 5)",
+            REPL in outs.get(14, b"") and b"exit=5" in outs.get(14, b""), repr(outs.get(14)))
+    s = wait_stats(lambda s: s["held"] == 0 and s["queued"] == 0, 30)
+    C.check("replace: nothing held or queued; two replacements counted",
+            s["held"] == 0 and s["queued"] == 0 and s["replaced"] == stats0["replaced"] + 2,
+            str(s))
+
+
 def forks():
     """fork-like calls by number: refused by the engine, through pandare2 and from C"""
     abi = None
@@ -627,6 +729,7 @@ def drive():
         if SC2:
             sleeper()
             long_calls()
+            replacements()
         else:
             progress("inject: no syscalls2 on this arch: sleeper and long-call checks skipped")
         if prog in PROGRAMS:
