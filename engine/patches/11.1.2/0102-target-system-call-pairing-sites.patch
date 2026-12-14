@@ -9,17 +9,18 @@ number's want byte in translated code and call the engine's entry
 function when it is set, before the plain helper or exception: x86_64
 SYSCALL (64-bit code at CPL 3) and SYSCALL from compat mode, SYSENTER
 (CPL 3: a 32-bit task's vDSO entries; also on the i386 target), A64
-SVC (EL0), RISC-V ECALL (U-mode, riscv64), MIPS SYSCALL (user mode, not
-in a delay slot), PowerPC sc 0 (problem state; a 32-bit task's on
-ppc64 apart) and scv 0. INT 0x80 (x86, CPL 3) and the A32 SVC from
-AArch32 EL0 (under an AArch64 EL1, or the arm target's AArch32 EL1)
-report from interrupt delivery. While some return is wanted, the
-return sites check for a pending call after the plain helper: to user
-mode, the task key, its set's count, and a call of the pairing function
-only if the set holds calls. They are SYSRET, SYSEXIT and protected IRET
-(x86_64 and i386), ERET/ERETA (AArch64), the AArch32 exception returns
-of the arm target (RFE, MOVS PC and LDM with the PC and ^), SRET
-(riscv64), ERET/ERETNC (MIPS), and RFI, RFID and RFSCV (PowerPC).
+SVC (EL0), RISC-V ECALL (U-mode, riscv64), MIPS SYSCALL (user mode,
+not in a delay slot), PowerPC sc 0 (problem state; a 32-bit task's on
+ppc64 apart) and scv 0, and LoongArch SYSCALL (PLV 3, loongarch64).
+INT 0x80 (x86, CPL 3) and the A32 SVC from AArch32 EL0 (under an
+AArch64 EL1, or the arm target's AArch32 EL1) report from interrupt
+delivery. While some return is wanted, the return sites check for a
+pending call after the plain helper: to user mode, the task key, its
+set's count, and a call of the pairing function only if the set holds
+calls. They are SYSRET, SYSEXIT and protected IRET (x86_64 and i386),
+ERET/ERETA (AArch64), the AArch32 exception returns of the arm target
+(RFE, MOVS PC and LDM with the PC and ^), SRET (riscv64), ERET/ERETNC
+(MIPS), RFI, RFID and RFSCV (PowerPC), and ERTN (loongarch64).
 
 Without a declaration translated code is unchanged: every site tests a
 flag at translation time.
@@ -44,11 +45,14 @@ Origin: new
  target/i386/tcg/emit.c.inc                    | 32 +++++++++++++++++
  target/i386/tcg/seg_helper.c                  | 12 +++++++
  target/i386/tcg/translate.c                   |  3 ++
+ .../tcg/insn_trans/trans_extra.c.inc          |  9 +++++
+ .../tcg/insn_trans/trans_privileged.c.inc     |  5 +++
+ target/loongarch/tcg/translate.c              |  3 ++
  target/mips/tcg/translate.c                   | 18 ++++++++++
  target/ppc/translate.c                        | 34 +++++++++++++++++++
  .../tcg/insn_trans/trans_privileged.c.inc     | 13 +++++++
  target/riscv/tcg/translate.c                  |  3 ++
- 11 files changed, 166 insertions(+)
+ 14 files changed, 183 insertions(+)
 
 diff --git a/meson.build b/meson.build
 index bab301523caff3a68cae126b2eee83816def2dd5..7f9c3125c3b7fa20b4da7158bbb01c7dce1083bb 100644
@@ -301,6 +305,56 @@ index 678d350f078d418a1cde08627801ae4c2d389ad8..7a3a28439151cc170da4bf3a1a1760e0
  
  #include "exec/log.h"
  
+diff --git a/target/loongarch/tcg/insn_trans/trans_extra.c.inc b/target/loongarch/tcg/insn_trans/trans_extra.c.inc
+index a4c52ebbd1f190b1bbce798ef4c52987f82c72a5..e5ac700301917f86ef60e8cd4d32a615a9177ed1 100644
+--- a/target/loongarch/tcg/insn_trans/trans_extra.c.inc
++++ b/target/loongarch/tcg/insn_trans/trans_extra.c.inc
+@@ -12,6 +12,15 @@ static bool trans_break(DisasContext *ctx, arg_break *a)
+ 
+ static bool trans_syscall(DisasContext *ctx, arg_syscall *a)
+ {
++#if !defined(CONFIG_USER_ONLY) && defined(TARGET_LOONGARCH64)
++    if (ctx->plv == 3 &&
++        panda_sc_enter_inline(PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL)) {
++        /* a declared system-call ABI: the engine's entry, if the number is
++         * wanted (the PC saved: the SYSCALL's address) */
++        tcg_gen_movi_tl(cpu_pc, ctx->base.pc_next);
++        panda_sc_gen_enter(PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL, 4, cpu_gpr[11]);
++    }
++#endif
+     generate_exception(ctx, EXCCODE_SYS);
+     return true;
+ }
+diff --git a/target/loongarch/tcg/insn_trans/trans_privileged.c.inc b/target/loongarch/tcg/insn_trans/trans_privileged.c.inc
+index 6728ce5ec9387d1f66d68cf36abbe6e0997c639a..88b418612fb5865d8fafea5047e484d294b42c40 100644
+--- a/target/loongarch/tcg/insn_trans/trans_privileged.c.inc
++++ b/target/loongarch/tcg/insn_trans/trans_privileged.c.inc
+@@ -397,6 +397,11 @@ static bool trans_ertn(DisasContext *ctx, arg_ertn *a)
+         return false;
+     }
+     gen_helper_ertn(tcg_env);
++#if defined(TARGET_LOONGARCH64)
++    if (panda_sc_return_inline()) {
++        panda_sc_gen_return();      /* a pending system call's return? */
++    }
++#endif
+     ctx->base.is_jmp = DISAS_EXIT;
+     return true;
+ }
+diff --git a/target/loongarch/tcg/translate.c b/target/loongarch/tcg/translate.c
+index 124dce626954a85e5754de847ccba1796aebd8a6..1c3fe0e58b039496ea2af1aef63b9749ff2b43b0 100644
+--- a/target/loongarch/tcg/translate.c
++++ b/target/loongarch/tcg/translate.c
+@@ -21,6 +21,9 @@
+ #include "translate.h"
+ #include "internals.h"
+ #include "vec.h"
++#ifndef CONFIG_USER_ONLY
++#include "panda/syscall-pair-tcg.h"
++#endif
+ 
+ /* Global register indices */
+ TCGv cpu_gpr[32], cpu_pc;
 diff --git a/target/mips/tcg/translate.c b/target/mips/tcg/translate.c
 index 0d09236de483b7cba861af5eedc26b43e5f9cf84..4b046869ff070c29b4e19eb679c1e809e81fceff 100644
 --- a/target/mips/tcg/translate.c

@@ -74,6 +74,7 @@ enum {
                                          * ppc64: a 64-bit task, MSR[SF] set) */
     PANDA_SYSCALL_FORM_PPC_SC32,        /* sc 0 in problem state from a 32-bit task on ppc64 */
     PANDA_SYSCALL_FORM_PPC_SCV,         /* scv 0 in problem state (ppc64) */
+    PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL, /* SYSCALL at PLV 3 (loongarch64) */
     PANDA_SYSCALL_FORM_COUNT
 };
 
@@ -220,13 +221,13 @@ void panda_syscall_route(int abi, int64_t nr, PandaSyscallFn enter, PandaSyscall
 
 /*
  * The task key forms and PandaTaskKeyDecl are in panda/task-locator.h. When the consumer declares
- * its first ABI, the engine takes the key of the registered task locator (an OS plugin's), if
- * any; a locator registered later is not used by this consumer. Without a locator, or while its
- * resolver cannot locate the word (0), pairing uses the call key: the address-space root (x86
- * CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID) with the user stack pointer. It
- * pairs a call with its return, but it is not a task identity (a task has several). When the
- * locator is unregistered (its plugin unloaded, vCPUs stopped), the pending calls go and pairing
- * uses the call key.
+ * its first ABI, the engine takes the key of the registered task locator (an OS plugin's), if any;
+ * a locator registered later is not used by this consumer. Without a locator, or while its
+ * resolver cannot locate the word (0), pairing uses the call key: the address-space root (x86 CR3,
+ * ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID, LoongArch PGDL) with the user stack
+ * pointer. It pairs a call with its return, but it is not a task identity (a task has several).
+ * When the locator is unregistered (its plugin unloaded, vCPUs stopped), the pending calls go and
+ * pairing uses the call key.
  *
  * Keys are reused once a task exits; a key identifies a live task. A call pending when its
  * task is killed stays until its set evicts it.
@@ -240,8 +241,7 @@ void panda_syscall_route(int abi, int64_t nr, PandaSyscallFn enter, PandaSyscall
 
 bool panda_task_key_declare(void *owner, const PandaTaskKeyDecl *decl);
 
-/* The current task's key, valid at the boundary and in the callback: its type (0: none). */
-uint32_t panda_task_key(struct CPUState *cpu, uint64_t *key);
+/* panda_task_key(), the current task's key, is in panda/task-locator.h. */
 
 /* --- Counters ---------------------------------------------------------------------------- */
 
