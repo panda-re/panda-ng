@@ -81,6 +81,7 @@ typedef struct PandaSyscallAbi {
 | `PPC_SC` | `sc 0` in problem state from a task of the target's width | r0-r31 |
 | `PPC_SC32` | `sc 0` from a 32-bit task on ppc64 (MSR[SF] clear) | r0-r31; 32-bit values |
 | `PPC_SCV` | `scv 0` in problem state (ppc64) | r0-r31 |
+| `LOONGARCH_SYSCALL` | `syscall` at PLV 3 (loongarch64) | r0-r31 |
 
 Number sets are bitmaps of `nbits + 1` bits; every number not below `nbits` (and every negative
 one) shares the last bit and the last want byte. `nr_width` 32 takes the number as Linux does,
@@ -163,8 +164,8 @@ register: a key is where the OS keeps a per-task value.
 | Form | Key | Linux |
 |---|---|---|
 | `REG` | a register's value at the boundary | aarch64: `SP_EL1`, the task's kernel stack, banked while it runs at EL0 (for AArch32 tasks too); arm: `SP_svc`, the same for an AArch32 kernel; riscv64: `sscratch`, which holds `current` while the task is in U-mode (0 in the kernel); ppc: `SPRG3`, `&current->thread` |
-| `WORD` | a word in guest RAM that the locator's resolver locates for the current value of a base register | x86_64: the per-CPU word `entry_SYSCALL_64` loads RSP from, at an offset from `KERNEL_GS_BASE`; i386: the TSS's `sp1` (since 4.19; `sp0` before) at TR's base; ppc64: the PACA's `kstack`, at an offset from `SPRG1` that linux_task reads from the system call entry (`mr r10,r1; ld r1,PACAKSAVE(r13)`); MIPS: `kernelsp[cpu]`, base `EBase` (constant per CPU), whose address, index register (Context or XContext) and shift linux_task reads from the exception entry's `get_saved_sp` (a uniprocessor kernel's single `kernelsp`, without an index, when the same exception entry then sets `$28` with `_THREAD_MASK` within 64 instructions) |
-| call key | (address-space root, user stack pointer): x86 CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID | the fallback |
+| `WORD` | a word in guest RAM that the locator's resolver locates for the current value of a base register | x86_64: the per-CPU word `entry_SYSCALL_64` loads RSP from, at an offset from `KERNEL_GS_BASE`; i386: the TSS's `sp1` (since 4.19; `sp0` before) at TR's base; ppc64: the PACA's `kstack`, at an offset from `SPRG1` that linux_task reads from the system call entry (`mr r10,r1; ld r1,PACAKSAVE(r13)`); MIPS: `kernelsp[cpu]`, base `EBase` (constant per CPU), whose address, index register (Context or XContext) and shift linux_task reads from the exception entry's `get_saved_sp` (a uniprocessor kernel's single `kernelsp`, without an index, when the same exception entry then sets `$28` with `_THREAD_MASK` within 64 instructions); loongarch64: the per-CPU `kernelsp`, base `KS3` (`PERCPU_BASE_KS`, the CPU's per-CPU offset), whose address linux_task reads from `handle_syscall` and the exception entries' `get_saved_sp` (`csrrd KS3`, the address by `pcalau12i`/`addi.d` or `la.abs`, `add.d`, `ld.d $sp`) |
+| call key | (address-space root, user stack pointer): x86 CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID, LoongArch PGDL | the fallback |
 
 A word is 32 bits on the 32-bit targets with `WORD` keys (i386, mips, mipsel), else 64; it is
 read as it is in memory (a key is compared, not interpreted). No architecture has a per-task
@@ -216,7 +217,10 @@ panda_current_task_id(cpu);             /* the running task's object, else the A
 - **`current_task`** is the running task's kernel object in any mode, not only at the boundary;
   what object it is belongs to the locator. linux_task has it on MIPS (the task's `thread_info`,
   from `kernelsp[cpu]` masked with `_THREAD_MASK`; its first member is the `task_struct`), where
-  osi_linux uses it. Elsewhere it is 0 for now.
+  osi_linux uses it, and on loongarch64 (the task's `thread_info`: the `THREAD_SIZE` block below
+  the CPU's `kernelsp`, or, on a kernel with `THREAD_INFO_IN_TASK`, the per-CPU current task that
+  `handle_syscall` loads into `$tp`, whose first member is its `thread_info`). Elsewhere it is 0
+  for now.
 - **`panda_current_task_id`** is a task identifier for any OS and architecture:
   `panda_task_current` when a locator is registered and returns nonzero, else
   `panda_current_asid`. syscalls2 (`syscall_ctx_t.asid`), pandare2's `Panda.get_id` and
@@ -225,7 +229,7 @@ panda_current_task_id(cpu);             /* the running task's object, else the A
   ASID, which on MIPS is the hardware ASID the kernel recycles. `$28` holds the task only by
   Linux's convention (elsewhere it is the small-data `$gp`), so hw_proc_id was Linux-specific on
   MIPS; the locator keeps that knowledge in the OS plugin. Nothing runs per block.
-- **Cost.** Registering stores a pointer. The ppc64 and MIPS keys scan the kernel's text at
+- **Cost.** Registering stores a pointer. The ppc64, MIPS and loongarch64 keys scan the kernel's text at
   their first use, once per run whatever asks (a scan that found nothing is repeated on the 1st,
   2nd, 4th, ... later query); nothing runs per block.
 - **Not a process provider.** `panda/proc-provider.h` answers which process runs and what it
@@ -362,7 +366,8 @@ defined; `entries` is the vCPUs' call ids, and the rare cases are always counted
 | riscv64 | ECALL | — |
 | mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a 64-bit kernel that addresses `kernelsp` outside the 32-bit compatibility segment (without `KBUILD_64BIT_SYM32`: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
 | ppc, ppc64 | sc (64-bit tasks; 32-bit tasks on ppc64), scv | 32-bit PowerPC SMP is untested (the e500 machine boots one CPU) |
-| riscv32, loongarch64 | — | syscalls2 has no profile for them |
+| loongarch64 | `syscall` | — |
+| riscv32 | — | syscalls2 has no profile for it |
 | Windows and FreeBSD guests | — | syscalls2 tracks their returns with the hooks plugin, keyed by (return address, ASID) |
 
 The engine's pairing and the syscall trap that serves the QEMU plugin syscall API
@@ -371,7 +376,8 @@ The engine's pairing and the syscall trap that serves the QEMU plugin syscall AP
 ## Testing
 
 - `tests/syscall_truth.py`: the guest's ftrace (`raw_syscalls`) is the reference. On busybox
-  test machines (x86_64, i386, aarch64, arm, riscv64, the four MIPS and three PowerPC ones) at 1
+  test machines (x86_64, i386, aarch64, arm, riscv64, loongarch64, the four MIPS and three
+  PowerPC ones) at 1
   and 4 vCPUs where they boot SMP, workloads of pipelines, fork/exec, tasks blocked and moved
   between vCPUs, threads, signals (EINTR and SA_RESTART) and return paths (TF/IRET, restarts,
   `restart_syscall`, fork, vfork, threads, clone3, execve), a 32-bit program on x86_64 through
