@@ -37,13 +37,14 @@ struct CPUState;
  *   REG   the value of a register at the boundary (Linux: AArch64 SP_EL1 and AArch32 SP_svc,
  *         the task's kernel stack, banked while it runs in user mode; RISC-V sscratch, the task
  *         in user mode; 32-bit PowerPC SPRG3, &current->thread)
- *   WORD  a word in guest RAM that the locator's resolver locates for the current value of a
- *         base register (Linux: x86_64's per-CPU top-of-stack word, at an offset from
- *         KERNEL_GS_BASE; i386's TSS.sp1 at TR's base; ppc64's PACA kstack, at an offset from
- *         SPRG1; MIPS's kernelsp[cpu], for the CPU whose EBase it is). The engine maps the word
- *         once per vCPU and base value, and reads it through that mapping; a different base
- *         value, a reset or a snapshot load makes it resolve again. A word is 32 bits on the
- *         32-bit targets that have WORD keys (i386, mips, mipsel), else 64.
+ *   WORD  a word in guest RAM that the locator's resolver locates for the current value of a base
+ *         register (Linux: x86_64's per-CPU top-of-stack word, at an offset from KERNEL_GS_BASE;
+ *         i386's TSS.sp1 at TR's base; ppc64's PACA kstack, at an offset from SPRG1; MIPS's
+ *         kernelsp[cpu], for the CPU whose EBase it is; LoongArch's per-CPU kernelsp, at an offset
+ *         from KS3). The engine maps the word once per vCPU and base value, and reads it through
+ *         that mapping; a different base value, a reset or a snapshot load makes it resolve again.
+ *         A word is 32 bits on the 32-bit targets that have WORD keys (i386, mips, mipsel), else
+ *         64.
  */
 enum {
     PANDA_TASK_KEY_NONE,
@@ -62,7 +63,15 @@ enum {
     PANDA_TASK_REG_PPC_SPRG1,           /* WORD's base (ppc64): the PACA's address */
     PANDA_TASK_REG_MIPS_EBASE,          /* WORD's base (MIPS): CP0 EBase, constant per CPU (the
                                          * resolver reads the CPU's index itself) */
+    PANDA_TASK_REG_LOONGARCH_KS3,       /* WORD's base (loongarch64): CSR KS3, the CPU's per-CPU
+                                         * offset (Linux's PERCPU_BASE_KS) */
 };
+
+/*
+ * The current task's key, as system-call pairing reads it: its type (PANDA_TASK_KEY_*; 0: none)
+ * and value. Valid at the user/kernel boundary and in a system-call callback.
+ */
+uint32_t panda_task_key(struct CPUState *cpu, uint64_t *key);
 
 /* WORD: the guest physical address of the key word for base value @base on @cpu, or 0 if it
  * cannot be located yet (early boot). Called on the vCPU's thread, at the boundary. */

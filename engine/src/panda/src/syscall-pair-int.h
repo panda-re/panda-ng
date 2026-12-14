@@ -39,7 +39,7 @@
 #include "panda/syscall-pair-tcg.h"
 
 #if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_RISCV64) || \
-    defined(TARGET_MIPS) || defined(TARGET_PPC)
+    defined(TARGET_MIPS) || defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
 #define SC_TARGET 1
 #endif
 
@@ -623,6 +623,63 @@ static inline uint64_t sc_tcg_pc(CPUArchState *env, uint32_t len)
 {
     return env->nip;
 }
+
+#elif defined(TARGET_LOONGARCH64)
+/*
+ * SYSCALL at PLV 3: the number in $a7 (r11), arguments in $a0-$a5, the return in $a0. The kernel
+ * returns (ERTN) to ERA + 4. The task key is WORD: Linux's per-CPU kernelsp, at the per-CPU
+ * offset the kernel keeps in KS3 (PERCPU_BASE_KS).
+ */
+#define SC_STD_NR 11
+#define SC_STD_RET 4
+#define SC_HAS_STD 1
+#define SC_TCG_FORM PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL
+#define SC_FORMS (1u << PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL)
+#define SC_TASK_FORM PANDA_TASK_KEY_WORD
+#define SC_TASK_REG PANDA_TASK_REG_LOONGARCH_KS3
+#define SC_WORD_BASE_OFF offsetof(CPULoongArchState, sys_states[0].CSR_SAVE[3])
+#define SC_WORD_BASE_BITS 64
+
+static inline uint64_t sc_reg(CPUArchState *env, unsigned form, unsigned r)
+{
+    return env->gpr[r & 31];
+}
+
+static inline void sc_std_args_read(CPUArchState *env, uint64_t *a)
+{
+    memcpy(a, &env->gpr[4], 6 * sizeof(uint64_t));
+}
+
+static inline uint64_t sc_word_base(CPUArchState *env)
+{
+    return env->sys_states[0].CSR_SAVE[3];
+}
+
+static inline uint64_t sc_dest_pc(CPUArchState *env)
+{
+    return env->pc;
+}
+
+static inline bool sc_at_user(CPUArchState *env)
+{
+    return (env->sys_states[0].CSR_CRMD & R_CSR_CRMD_PLV_MASK) == 3;
+}
+
+static inline uint64_t sc_root(CPUArchState *env)
+{
+    return env->sys_states[0].CSR_PGDL & ~0xfffull;         /* the user page table */
+}
+
+static inline uint64_t sc_user_sp(CPUArchState *env)
+{
+    return env->gpr[3];
+}
+
+/* The trap site stores the SYSCALL's address in the PC first */
+static inline uint64_t sc_tcg_pc(CPUArchState *env, uint32_t len)
+{
+    return env->pc;
+}
 #endif
 
 /* The standard layout's arguments, and its register width: the target's word (a 32-bit
@@ -661,6 +718,9 @@ static inline size_t sc_reg_off(unsigned form, unsigned r, unsigned *size)
 #elif defined(TARGET_PPC)
     *size = sizeof(target_ulong);
     return offsetof(CPUPPCState, gpr[r & 31]);
+#elif defined(TARGET_LOONGARCH64)
+    *size = 8;
+    return offsetof(CPULoongArchState, gpr[r & 31]);
 #endif
 }
 
@@ -716,6 +776,7 @@ static inline bool sc_form_64(unsigned form)
     case PANDA_SYSCALL_FORM_A64_SVC:
     case PANDA_SYSCALL_FORM_RISCV_ECALL:
     case PANDA_SYSCALL_FORM_PPC_SCV:
+    case PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL:
         return true;
     case PANDA_SYSCALL_FORM_MIPS_SYSCALL:
     case PANDA_SYSCALL_FORM_PPC_SC:

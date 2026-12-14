@@ -949,6 +949,10 @@ static void sc_gen_call_key(TCGv_i64 ka, TCGv_i64 kb)
 #elif defined(TARGET_PPC)
     sc_gen_ld_tl(ka, offsetof(CPUPPCState, spr[SPR_BOOKE_PID]));
     sc_gen_ld_tl(kb, offsetof(CPUPPCState, gpr[1]));
+#elif defined(TARGET_LOONGARCH64)
+    tcg_gen_ld_i64(ka, tcg_env, offsetof(CPULoongArchState, sys_states[0].CSR_PGDL));
+    tcg_gen_andi_i64(ka, ka, ~0xfffull);
+    tcg_gen_ld_i64(kb, tcg_env, offsetof(CPULoongArchState, gpr[3]));
 #endif
 }
 
@@ -972,6 +976,10 @@ static void sc_gen_not_user(TCGLabel *done)
 #elif defined(TARGET_PPC)
     tcg_gen_ld_i32(m, tcg_env, offsetof(CPUPPCState, msr));     /* the low word: MSR[PR] */
     tcg_gen_brcondi_i32(TCG_COND_TSTEQ, m, 1u << MSR_PR, done);
+#elif defined(TARGET_LOONGARCH64)
+    tcg_gen_ld_i32(m, tcg_env, offsetof(CPULoongArchState, sys_states[0].CSR_CRMD));  /* PLV */
+    tcg_gen_andi_i32(m, m, R_CSR_CRMD_PLV_MASK);
+    tcg_gen_brcondi_i32(TCG_COND_NE, m, 3, done);
 #endif
 }
 #endif
@@ -1383,6 +1391,8 @@ int panda_syscall_abi_declare(void *owner, const PandaSyscallAbi *a)
         { 4, 5, 6, 7, 8, 9 };           /* $a0-$a5 (n64) */
 #elif defined(TARGET_PPC)
         { 3, 4, 5, 6, 7, 8 };
+#elif defined(TARGET_LOONGARCH64)
+        { 4, 5, 6, 7, 8, 9 };           /* $a0-$a5 */
 #else
         { 0, 1, 2, 3, 4, 5 };
 #endif
