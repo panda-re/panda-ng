@@ -46,7 +46,7 @@ index de52d0b29aef6efcba6cb7b03117a728f78eb58e..5a2a95cc4bd7bee942a6ccdfc51e9440
              s.cflags = cpu->cflags_next_tb;
  
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index a99e7ef27c2b28282911794bd9728c7f97511856..c77a4da54fda07eb4bae75c1d209c811cdbb7c75 100644
+index adeec5262bf0d84621ee61120dea9cbff819161f..8b1f3b7174d3d3f6bf005187fd5c56096fa6b88e 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
 @@ -9825,6 +9825,8 @@ void arm_cpu_do_interrupt(CPUState *cs)
@@ -77,7 +77,7 @@ index a99e7ef27c2b28282911794bd9728c7f97511856..c77a4da54fda07eb4bae75c1d209c811
          return;
      }
 diff --git a/target/i386/tcg/seg_helper.c b/target/i386/tcg/seg_helper.c
-index 320b5355e16267c1504312765178bc60fd56e917..c98d7a5c6ec9923404656e0c30912f25f6490ed8 100644
+index 918b6ebacd4931cb2d5e4699c94683064e611e94..0e58ccf60a0b37486de76eec2e83aafd46e1774b 100644
 --- a/target/i386/tcg/seg_helper.c
 +++ b/target/i386/tcg/seg_helper.c
 @@ -33,6 +33,7 @@
