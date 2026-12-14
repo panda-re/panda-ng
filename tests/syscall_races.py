@@ -31,7 +31,7 @@ import sys
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64"],
+                          "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2"], timeout=2400,
                   # aarch64 at 2 vCPUs too: there, timer signals that arrive while a handler runs
                   # chain its runs before a call's return (toggled return wants)

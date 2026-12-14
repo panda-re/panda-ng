@@ -3,7 +3,7 @@ reports, with the same number, arguments and return, on the same vCPU and in the
 
 Run: panda-python tests/syscall_truth.py <images>/busybox-<arch>.json [--smp N] [--intel]
 (tests/mkbusybox.py images: x86_64, aarch64, armel, riscv64, mipsel, mipseb, mips64el, mips64eb,
-powerpc, powerpc64, powerpc64le; an i386 one is a 32-bit Debian kernel with busybox, made the same
+powerpc, powerpc64, powerpc64le, loongarch64; an i386 one is a 32-bit Debian kernel with busybox, made the same
 way). It runs on a tests/testmachine.py machine (built and snapshotted the first time, 4-10 s) with
 N vCPUs (default 1; the MIPS malta and PowerPC e500 machines boot one CPU); --intel makes the x86
 CPU GenuineIntel, whose 32-bit vDSO on x86_64 enters through sysenter (the default, qemu64, is AMD:
@@ -13,7 +13,8 @@ and i386, a 32-bit program through int 0x80 and the vDSO.
 
 On these guests (Linux) syscalls2's returns come from the engine's pairing (panda/syscall-pair.h),
 keyed by task (x86_64: the per-CPU kernel stack word; i386: TSS.sp1; aarch64: SP_EL1; arm: SP_svc;
-riscv64: sscratch; MIPS: kernelsp[cpu]; ppc: SPRG3; ppc64: the PACA's kstack); on x86_64 its
+riscv64: sscratch; MIPS: kernelsp[cpu]; ppc: SPRG3; ppc64: the PACA's kstack; loongarch64: the
+per-CPU kernelsp at KS3's offset); on x86_64 its
 x86_64 ABI and the i386 ABIs (int 0x80, and a 32-bit task's vDSO
 entries: sysenter, and syscall from compat mode). on_all_sys_enter2 and on_all_sys_return2
 record every call, with the call's id from syscalls2_current_call() (the same at its entry and its
@@ -77,6 +78,7 @@ not after the entry instruction), vfork and clone3 (whose flags are in memory).
 import argparse
 import base64
 import importlib
+import json
 import os
 import re
 import subprocess
@@ -103,7 +105,7 @@ opt = ap.parse_args()
 RACE = opt.set == "races"
 
 ABI_X86_64, ABI_I386, ABI_AARCH64, ABI_ARM, ABI_RISCV64, ABI_O32, ABI_N64, ABI_PPC32, ABI_PPC64, \
-    ABI_N32 = range(10)
+    ABI_N32, ABI_LOONGARCH64 = range(11)
 ENTER, RETURN = 1, 2
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 T = "/sys/kernel/tracing"
@@ -113,30 +115,35 @@ EINTR = 4
 # (rt_sigreturn), calls that don't return when they succeed (execve), vfork, and clone.
 NO_EXIT = {ABI_X86_64: {60, 231}, ABI_I386: {1, 252}, ABI_AARCH64: {93, 94}, ABI_ARM: {1, 248},
            ABI_RISCV64: {93, 94}, ABI_O32: {4001, 4246}, ABI_N64: {5058, 5205},
-           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}, ABI_N32: {6058, 6205}}
+           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}, ABI_N32: {6058, 6205}, ABI_LOONGARCH64: {93, 94}}
 SIGRETURN = {ABI_X86_64: {15}, ABI_I386: {119, 173}, ABI_AARCH64: {139}, ABI_ARM: {119, 173},
              ABI_RISCV64: {139}, ABI_O32: {4119, 4193}, ABI_N64: {5211}, ABI_PPC32: {119, 172},
-             ABI_PPC64: {119, 172}, ABI_N32: {6211}}
+             ABI_PPC64: {119, 172}, ABI_N32: {6211}, ABI_LOONGARCH64: {139}}
 EXECVE = {ABI_X86_64: {59, 322}, ABI_I386: {11, 358}, ABI_AARCH64: {221, 281}, ABI_ARM: {11, 387},
           ABI_RISCV64: {221, 281}, ABI_O32: {4011, 4356}, ABI_N64: {5057, 5316},
-          ABI_PPC32: {11, 362}, ABI_PPC64: {11, 362}, ABI_N32: {6057, 6320}}
+          ABI_PPC32: {11, 362}, ABI_PPC64: {11, 362}, ABI_N32: {6057, 6320},
+          ABI_LOONGARCH64: {221, 281}}
 # Calls syscalls2's tables mark panda_noreturn: it reports no return for them, even a failed one
 SC2_NORETURN = {ABI_X86_64: {322}, ABI_I386: {11, 358}, ABI_AARCH64: set(), ABI_ARM: {11, 387},
                 ABI_RISCV64: set(), ABI_O32: {4356}, ABI_N64: set(), ABI_PPC32: set(),
-                ABI_PPC64: set(), ABI_N32: set()}
+                ABI_PPC64: set(), ABI_N32: set(), ABI_LOONGARCH64: set()}
 VFORK = {ABI_X86_64: {58}, ABI_I386: {190}, ABI_AARCH64: set(), ABI_ARM: {190}, ABI_RISCV64: set(),
-         ABI_O32: set(), ABI_N64: set(), ABI_PPC32: {189}, ABI_PPC64: {189}, ABI_N32: set()}
+         ABI_O32: set(), ABI_N64: set(), ABI_PPC32: {189}, ABI_PPC64: {189}, ABI_N32: set(),
+         ABI_LOONGARCH64: set()}
 CLONE = {ABI_X86_64: 56, ABI_I386: 120, ABI_AARCH64: 220, ABI_ARM: 120, ABI_RISCV64: 220,
-         ABI_O32: 4120, ABI_N64: 5055, ABI_PPC32: 120, ABI_PPC64: 120, ABI_N32: 6055}
+         ABI_O32: 4120, ABI_N64: 5055, ABI_PPC32: 120, ABI_PPC64: 120, ABI_N32: 6055,
+         ABI_LOONGARCH64: 220}
 CLONE3 = 435
 CLONE_VFORK = 0x4000
 ABI_GROUP = {ABI_X86_64: "x86_64 ABI", ABI_I386: "i386 ABI", ABI_AARCH64: "aarch64 ABI",
              ABI_ARM: "arm ABI", ABI_RISCV64: "riscv64 ABI", ABI_O32: "o32 ABI", ABI_N64: "n64 ABI",
-             ABI_PPC32: "ppc32 ABI", ABI_PPC64: "ppc64 ABI", ABI_N32: "n32 ABI"}
+             ABI_PPC32: "ppc32 ABI", ABI_PPC64: "ppc64 ABI", ABI_N32: "n32 ABI",
+             ABI_LOONGARCH64: "loongarch64 ABI"}
 # syscalls2's ProfileType (syscalls2.h) of each ABI it pairs through the engine; 0, its i386
 # profile for the vDSO's entries
 PROFILE_ABI = {12: ABI_X86_64, 1: ABI_I386, 0: ABI_I386, 3: ABI_AARCH64, 2: ABI_ARM,
-               14: ABI_RISCV64, 4: ABI_O32, 6: ABI_N64, 15: ABI_PPC32, 16: ABI_PPC64, 5: ABI_N32}
+               14: ABI_RISCV64, 4: ABI_O32, 6: ABI_N64, 15: ABI_PPC32, 16: ABI_PPC64, 5: ABI_N32,
+               17: ABI_LOONGARCH64}
 PROFILE_VDSO = 0
 MMAP2 = 192
 CHILD = 1 << 4                          # PANDA_SYSCALL_CHILD
@@ -203,6 +210,9 @@ RACES = lambda b: [
 TOGGLE_MS = int(os.environ.get("SC2_TOGGLE_MS", "20"))
 # Races the engine does not handle yet: not run
 RACES_NOT_RUN = set()
+# Per arch, workloads whose guest program fails on its own: on loongarch64 the siglongjmp loop's
+# scrace dies of SIGSEGV now and then (3 of 35 runs, at 1 and 4 vCPUs, also with no plugin loaded)
+RACES_NOT_RUN_ARCH = {"loongarch64": {"siglongjmp loop"}}
 
 # The 32-bit ABIs of the 64-bit kernels (the forms the engine declares, which no other test runs):
 # o32 and n32 programs on mips64 (MIPS32_O32, MIPS32_N32), 32-bit programs on big-endian ppc64
@@ -216,8 +226,7 @@ EXTRA = {"mips64el": COMPAT("o32", "mipsel") + COMPAT("n32", "mips64el-n32"),
          "ppc64le": [("scv program", [("sctruth", "ppc64le")], "/tmp/sctruth")]}
 # Arches the engine has no system-call form for: the shell workloads still run, and their checks
 # are one gap, which fails (GAP) until syscalls2 reports the kernel's calls there.
-UNDECLARED = {"loongarch64": "no engine pairing site and no syscalls2 profile for loongarch64: "
-                             "syscalls2 reports none of the kernel's calls"}
+UNDECLARED = {}
 # Not yet declared to the engine: GAP while they fail, XPASS (a failure) once fixed.
 GAPS = {}
 
@@ -225,8 +234,15 @@ GAPS = {}
 CLOSED = set()                                  # RACE: ids of calls the kernel ended in earlier
                                                 # workloads
 ENDED = 1 << 5                                  # PANDA_SYSCALL_ENDED
+# The reference is ftrace's sys_enter, which the kernel records after it enables interrupts: a
+# fully preemptible kernel (loongarch64's is built with CONFIG_PREEMPT) can switch tasks between a
+# task's trap and its sys_enter, and the reference's order is then not the traps'. Such a kernel
+# boots without preemption here, as the other test kernels are built.
+NO_PREEMPT = {"loongarch64": "preempt=none"}
+with open(opt.image) as f:
+    IMAGE_ARCH = json.load(f)["arch"]
 try:
-    machine = Machine(opt.image, smp=opt.smp, intel=opt.intel)
+    machine = Machine(opt.image, smp=opt.smp, intel=opt.intel, append=NO_PREEMPT.get(IMAGE_ARCH, ""))
 except NotImplementedError as e:
     # no test machine agent for this arch (loongarch64 in tests/busybox.sh's set)
     print(f"syscall_truth: {e}")
@@ -241,7 +257,8 @@ elif arch in UNDECLARED:
 elif arch not in WORKLOADS and arch in AGENT_ARCH:
     WORKLOADS[arch] = OTHER(agent_key(machine.image)) + EXTRA.get(agent_key(machine.image), [])
 if RACE and arch in AGENT_ARCH:
-    WORKLOADS[arch] = [w for w in RACES(agent_key(machine.image)) if w[0] not in RACES_NOT_RUN]
+    WORKLOADS[arch] = [w for w in RACES(agent_key(machine.image))
+                       if w[0] not in RACES_NOT_RUN | RACES_NOT_RUN_ARCH.get(arch, set())]
 BYTE_ORDER = "big" if agent_key(machine.image) in ("mips", "mips64", "ppc", "ppc64") else "little"
 C = Checks(arch, GAPS)
 if arch in UNDECLARED and not os.environ.get("SYSCALL_TRUTH_CHILD"):
@@ -278,6 +295,7 @@ TYPED = ["sys_read", "sys_write", "sys_close", "sys_openat", "sys_wait4", "sys_r
 PROTOTYPES = {ABI_X86_64: ("x64", 0), ABI_I386: ("x86", 0), ABI_AARCH64: ("arm64", 0),
               ABI_ARM: ("arm", 0), ABI_RISCV64: ("riscv64", 0), ABI_O32: ("mips", 4000),
               ABI_N64: ("mips64", 5000), ABI_PPC32: ("ppc", 0), ABI_PPC64: ("ppc64", 0),
+              ABI_LOONGARCH64: ("loongarch64", 0),
               ABI_N32: ("mips64n32", 6000)}
 MISSING = [0]                           # EVICT: calls with no return
 JUMPED = {}                             # RACE: calls with no return in the siglongjmp loop
@@ -416,6 +434,8 @@ class Sc2Trace:
             return ABI_ARM, False
         if arch == "riscv64":
             return ABI_RISCV64, False
+        if arch == "loongarch64":
+            return ABI_LOONGARCH64, False
         if arch.startswith("mips"):
             return (ABI_O32 if 4000 <= no < 5000 else ABI_N32 if 6000 <= no < 7000 else ABI_N64), False
         if arch.startswith("ppc"):
@@ -444,6 +464,8 @@ class Sc2Trace:
             return [env.xregs[i] for i in range(6)], env.xregs[0]
         if abi == ABI_RISCV64:
             return [env.gpr[10 + i] for i in range(6)], env.gpr[10]
+        if abi == ABI_LOONGARCH64:
+            return [env.gpr[4 + i] for i in range(6)], env.gpr[4]
         if abi in (ABI_O32, ABI_N64, ABI_N32):
             g, m = env.active_tc.gpr, mask_of(abi)
             a = [g[4 + i] & m for i in range(6)]

@@ -29,9 +29,9 @@ for name in $names; do
     agent) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64"
       src=${name}.c ;;
     # mips64el-n32 and mips64-n32: n32 programs, run on the mips64 kernels
-    scpaths | scwork) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le mips64el-n32 mips64-n32"
+    scpaths | scwork) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le mips64el-n32 mips64-n32 loongarch64"
       src=${name}.c ;;
-    scrace | scstress | rename) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le"
+    scrace | scstress | rename) archs="x86_64 aarch64 arm i386 riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64"
       src=${name}.c ;;
     sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
