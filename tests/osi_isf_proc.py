@@ -18,7 +18,7 @@ answers must agree with /proc:
 - mappings, mapping_files, mount_paths, heap_stack: the process's mappings are /proc's
   (the gate areas aside), with the same paths and [heap]/[stack];
 - modules: the names in /proc/modules;
-- current, asid, task_change: a task change into `cat /proc/self/stat` gives cat's pid, tid and
+- current, asid, task_change: a task change into `cat /proc/self/stat` (/tmp/cat) gives cat's pid, tid and
   parent, and the CPU's address space; so does the first user-mode block after it.
 
 A capability the report says is unavailable must answer "not available" (NULL, or -1 for a pid,
@@ -37,7 +37,9 @@ import tempfile
 from testlib import Checks, progress
 from testmachine import Agent, Machine
 
-PANDA_TEST = dict(area="osi", tier="guest", fixture="busybox", arches=["x86_64", "aarch64", "arm", "mips64"],
+PANDA_TEST = dict(area="osi", tier="guest", fixture="busybox",
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv64", "mipsel", "mips", "mips64el", "mips64",
+                          "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["osi", "osi_isf"], timeout=600)
 
 CAPS = ["tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "current", "mappings",
@@ -61,7 +63,9 @@ opt = ap.parse_args()
 m = Machine(opt.image, append="nokaslr" if opt.nokaslr else "")
 args = m.image["extra_args"]
 kernel = args[args.index("-kernel") + 1]
-isf = opt.isf or os.path.join(os.path.dirname(kernel), f"cosi.{os.path.basename(kernel).split('.', 1)[1]}.json.xz")
+# The ISF's name is the kernel's arch suffix: bzImage.x86_64 -> cosi.x86_64, vmlinuz.efi.loongarch64 ->
+# cosi.loongarch64.
+isf = opt.isf or os.path.join(os.path.dirname(kernel), f"cosi.{os.path.basename(kernel).rsplit('.', 1)[1]}.json.xz")
 if not os.path.isfile(isf):
     sys.exit(f"osi_isf_proc: no ISF at {isf} (--isf)")
 work = tempfile.mkdtemp(prefix="osi_isf_proc-")
@@ -184,7 +188,10 @@ def drive():
     try:
         m.revert(panda, agent)
         # A shell's background job opens /dev/null, which only devtmpfs (2.6.32+) makes.
-        agent.run("[ -e /dev/null ] || mknod /dev/null c 1 3; cp /bin/busybox /tmp/busybox")
+        # /tmp/cat: by its path, so that the shell execs it (a busybox that prefers its applets
+        # (Debian's) runs a bare "cat" through /proc/self/exe, named exe until it renames itself).
+        agent.run("[ -e /dev/null ] || mknod /dev/null c 1 3; cp /bin/busybox /tmp/busybox; "
+                  "ln -s busybox /tmp/cat")
         rc, o = agent.run("/tmp/busybox sleep 1000 > /tmp/sleep.out 2>&1 & echo $!")
         seen["pid"] = int([w for w in o.split() if w.isdigit()][-1])
         rc, o = agent.run(f"echo $$; uname -r; cat /proc/{seen['pid']}/maps; echo ====; cat /proc/modules; "
@@ -198,9 +205,11 @@ def drive():
         progress(f"/proc: {len(truth['procs'])} processes, {len(truth['maps'])} mappings of {seen['pid']}")
         panda.enable_callback("sample")
         agent.run("true")
-        rc, o = agent.run("exec cat /proc/self/stat")
+        rc, o = agent.run("exec /tmp/cat /proc/self/stat")
         truth["cat"] = parse_stat(o.decode(errors="replace"))
         agent.run("true")
+        # Before the run ends: after it, panda.plugins loads osi_isf afresh (pairing pending).
+        truth["report"] = report()
     except Exception as e:
         truth["error"] = repr(e)
     panda.end_analysis()
@@ -208,7 +217,7 @@ def drive():
 
 panda.run()
 
-rep = report()
+rep = truth.get("report") or report()
 caps = {c: rep["capabilities"][c]["status"] for c in CAPS}
 ok = {c: caps[c] != "unavailable" for c in CAPS}
 pr = rep["pairing"]
@@ -313,11 +322,14 @@ if ok["current"]:
         live = [x for x in recs if x[3]] if ok["asid"] else recs
         r = (live or recs or [None])[-1]
         if r and ok["name"]:
-            C.check("current process: named cat", any(x[0] == "cat" for x in recs), recs[:3])
+            C.check(f"current process: named {cat.get('name')!r}, as /proc names it",
+                    any(x[0] == cat.get("name") for x in recs), recs[:3] + recs[-3:])
         if r and ok["ppid"]:
             C.check("current process: cat's parent", r[2] == cat.get("ppid"), (r, cat))
-        # On MIPS the engine's current_asid is EntryHi's ASID, not the page directory's address.
-        same_asid = not panda.arch_name.startswith("mips")
+        # Where the engine's current_asid is the page directory's address, as OSI's asid is. On MIPS,
+        # PowerPC and LoongArch it is the hardware's context number (EntryHi, PID/PIDR, CSR.ASID):
+        # no register holds the page table (engine/src/panda/src/common.c).
+        same_asid = panda.arch_name in ("x86_64", "i386", "aarch64", "arm", "riscv64", "riscv32")
         if r and ok["asid"] and same_asid:
             C.check("current process: its asid is the CPU's", r[3] == r[4], recs[-4:])
         threads = [t for (r2, t) in seen["changes"] if r2 and r2[1] == cat.get("pid")]

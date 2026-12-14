@@ -19,7 +19,7 @@ ubuntu-24.04 images (see
 | [C and C++ plugins](#plugins) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Several Pandas in one process](#multi-engine) | experimental | TCG | x86_64, aarch64 |
 | [Rust plugins](#rust) | experimental | TCG | **untested** |
-| [Operating system introspection](#osi) | supported | TCG | x86_64, aarch64, riscv64, arm, mips64 |
+| [Operating system introspection](#osi) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [System calls](#syscalls) | supported | TCG | x86_64, aarch64, riscv64, arm, i386, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [Address hooks](#hooks) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, loongarch64, mips, mipsel, mips64, mips64el, ppc, ppc64 |
 | [Guest hypercalls](#hypercalls) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
@@ -31,7 +31,7 @@ ubuntu-24.04 images (see
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
 | [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [Process filters](#process-filter) | experimental | TCG | x86_64, aarch64, riscv64, mipsel, loongarch64 |
+| [Process filters](#process-filter) | experimental | TCG | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |

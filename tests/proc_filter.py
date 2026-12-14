@@ -26,7 +26,8 @@ a shell, while a shell loop runs on the other vCPU. Checks:
   proc_filter_changed, proc_filter_status is -ENODEV, and a filter added then is kept, pending,
   with pandare2's warning that osi_isf was unloaded; loaded again, status is 1, the filters match
   again, and so does the one added while it was unloaded.
---smp 1 for the machines that boot one CPU (mips).
+--smp 2 (tests/run's default) puts the shell loop on the other vCPU; the default is 1, as the MIPS
+and 32-bit PowerPC machines boot one CPU.
 
 --broken mismatch|nocurrent|noswitch: osi_isf gets a damaged ISF instead (linux_banner from
 another build; no current-task symbol; no finish_task_switch). A filter added before the ISF is
@@ -47,6 +48,12 @@ import itertools
 import os
 import sys
 
+PANDA_TEST = dict(area="proc", tier="guest", fixture="testmachine",
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv64", "mipsel", "mips", "mips64el",
+                          "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  plugins=["osi", "osi_isf"], variants=dict(smp=dict(values=[1, 2], default=2)),
+                  timeout=900)
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 import testlib  # noqa: E402
 import fastcov_programs  # noqa: E402
@@ -54,7 +61,7 @@ from testmachine import Agent, Machine, agent_key  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
-ap.add_argument("--smp", type=int, default=2)
+ap.add_argument("--smp", type=int, default=1)
 ap.add_argument("--runs", type=int, default=3)
 ap.add_argument("--broken", choices=["mismatch", "nocurrent", "noswitch"])
 ap.add_argument("--startup", choices=["unbound", "autoload"])
