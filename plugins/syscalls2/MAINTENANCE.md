@@ -22,7 +22,7 @@ It runs `scripts/regen.sh` on the flake's pinned kernel source (nixpkgs' `linux_
 version is in the first line of each table), which
 
 1. writes `generated-in/linux_<abi>_prototypes.txt` for x64, x86, arm (EABI and the ARM-private
-   calls), arm64, riscv64, mips (o32), mips64 (o32, n64 and n32 by number), mips64n32 and ppc/ppc64
+   calls), arm64, riscv64, loongarch64, mips (o32), mips64 (o32, n64 and n32 by number), mips64n32 and ppc/ppc64
    with `scripts/linux_prototypes.py`: numbers from the kernel's `*.tbl` for each ABI, prototypes
    from `include/linux/syscalls.h` (its `#if`s evaluated for the ABI) and the arch's own
    declarations (its docstring has the rules); known retired calls keep the historical

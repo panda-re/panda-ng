@@ -11,7 +11,7 @@ from what that produces (MAINTENANCE.md).
 
 Per ABI (ABIS below):
 - numbers: the ABI's rows of its *.tbl (arch/*/syscall*.tbl, or scripts/syscall.tbl's ABI list in
-  arch/<arch>/kernel/Makefile.syscalls for arm64 and riscv), plus the ABI's offset (mips: 4000,
+  arch/<arch>/kernel/Makefile.syscalls for arm64, riscv and loongarch), plus the ABI's offset (mips: 4000,
   5000, 6000). Known retired calls keep their historical prototypes even when the current
   table routes them to sys_ni_syscall; other unimplemented/reserved rows are omitted.
 - name: the entry point (sys_<x>, the name the kernel's own tables use and syscalls2's callbacks
@@ -65,6 +65,10 @@ ABIS = {
     "riscv64": dict(arch="riscv", tables=[(GENERIC, "common 64", 0)],
                     makefile_abis="arch/riscv/kernel/Makefile.syscalls",
                     config={"BITS_PER_LONG": 64, "CONFIG_CLONE_BACKWARDS": 1}),
+    # The generic table, as riscv64; clone's arguments in the generic order.
+    "loongarch64": dict(arch="loongarch", tables=[(GENERIC, "common 64", 0)],
+                        makefile_abis="arch/loongarch/kernel/Makefile.syscalls",
+                        config={"BITS_PER_LONG": 64}),
     "mips": dict(arch="mips", tables=[(MIPS.format("o32"), "o32", 4000)], config=MIPS32),
     # One table for a 64-bit kernel's three ABIs, told apart by number.
     "mips64": dict(arch="mips", tables=[(MIPS.format("o32"), "o32", 4000, MIPS32),
@@ -122,7 +126,7 @@ class Source:
     """The few files of a Linux tree this reads, from a directory or a .tar.xz (one pass)."""
 
     WANT = re.compile(r"(Makefile|.*\.tbl|arch/[^/]+/kernel/Makefile\.syscalls|include/linux/syscalls\.h"
-                      r"|arch/(x86|arm|arm64|riscv|mips|powerpc)/.*\.(c|h))$")
+                      r"|arch/(x86|arm|arm64|riscv|loongarch|mips|powerpc)/.*\.(c|h))$")
 
     def __init__(self, path):
         self.files = {}
