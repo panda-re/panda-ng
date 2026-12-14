@@ -48032,7 +48032,11 @@ pub const PANDA_TASK_REG_PPC_SPRG3: _bindgen_ty_626 = 4;
 pub const PANDA_TASK_REG_X86_TR_BASE: _bindgen_ty_626 = 5;
 pub const PANDA_TASK_REG_PPC_SPRG1: _bindgen_ty_626 = 6;
 pub const PANDA_TASK_REG_MIPS_EBASE: _bindgen_ty_626 = 7;
+pub const PANDA_TASK_REG_LOONGARCH_KS3: _bindgen_ty_626 = 8;
 pub type _bindgen_ty_626 = ::std::os::raw::c_uint;
+unsafe extern "C" {
+    pub fn panda_task_key(cpu: *mut CPUState, key: *mut u64) -> u32;
+}
 pub type PandaTaskKeyResolveFn = ::std::option::Option<
     unsafe extern "C" fn(ctx: *mut ::std::os::raw::c_void, cpu: *mut CPUState, base: u64) -> u64,
 >;
