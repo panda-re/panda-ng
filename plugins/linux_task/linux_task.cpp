@@ -8,8 +8,8 @@ PANDAENDCOMMENT */
  * linux_task: the engine's task locator (panda/task-locator.h) for Linux guests.
  *
  * It says where a Linux kernel keeps the running task, per target, without a kernel profile: the
- * task key system-call pairing reads at the user/kernel boundary, and on MIPS the running task's
- * thread_info in any mode (panda_task_current). It registers only when the OS (-os) is Linux.
+ * task key system-call pairing reads at the user/kernel boundary, and on MIPS and loongarch64 the
+ * running task's thread_info in any mode (panda_task_current). It registers only when the OS (-os) is Linux.
  * Registering stores a pointer: the scans below run at the first query, once, and nothing runs
  * per block.
  */
@@ -33,7 +33,7 @@ void uninit_plugin(void *);
 #include "linux_task_int_fns.h"
 }
 
-/* The kernel text scans run so far (ppc64 and MIPS; tests) */
+/* The kernel text scans run so far (ppc64, MIPS and loongarch64; tests) */
 static std::atomic<uint64_t> linux_task_nscans{0};
 
 uint64_t linux_task_scans(void)
@@ -395,6 +395,230 @@ static uint64_t mips_current_task(void *opaque, CPUState *cpu)
 }
 #endif
 
+#if defined(TARGET_LOONGARCH64)
+/*
+ * Linux LoongArch's task key: the per-CPU kernelsp, the running task's kernel stack top, which the
+ * system call entry and every exception entry load into sp:
+ *   handle_syscall (6.3+):  csrrd t0, KS3; pcalau12i t1, %pc_hi20(kernelsp); addi.d t1, t1, %lo;
+ *                           add.d t1, t1, t0; move t2, sp; ld.d sp, t1, 0
+ *   older kernels, and the exception entries' get_saved_sp: la.abs (lu12i.w, ori, lu32i.d,
+ *                           lu52i.d; patched in place by a relocatable kernel) for the address,
+ *                           then the same csrrd/add.d/ld.d
+ * KS3 (PERCPU_BASE_KS) holds the CPU's per-CPU offset, so this CPU's word is at &kernelsp + KS3.
+ * The address is read from those sequences in the kernel's text (scanned once, LA_SCAN below):
+ * the most frequent one that is indexed by KS3 (a uniprocessor kernel's unindexed load, if
+ * no entry indexes it). The kernel's text and kernelsp are in a direct-mapped window, whose
+ * physical addresses are the virtual ones' low 48 bits (LA_PALEN_MASK). handle_syscall then
+ * points $tp at the running task: at its thread_info, "lu12i.w tp, -THREAD_SIZE >> 12; and tp,
+ * tp, sp" (THREAD_SIZE, 16 KiB since LoongArch's first kernel, is read from there too), or, on a
+ * kernel with THREAD_INFO_IN_TASK (7.x), by loading the per-CPU current task, "la_abs t1, sym;
+ * add.d t1, t1, u0; ld.d tp, t1, 0" with u0 the KS3 value the entry copied: that word's address
+ * is read too.
+ */
+struct LaKsp {
+    uint64_t pa;                            /* kernelsp's physical address; 0: not found */
+    uint64_t tsize;                         /* THREAD_SIZE */
+    uint64_t cur;                           /* the per-CPU current task's physical address (a
+                                             * THREAD_INFO_IN_TASK kernel); 0: none */
+};
+static std::atomic<int> la_ksp_state{0};    /* 0 not scanned, 2 scanned */
+static std::atomic<bool> la_ksp_found{false};
+static LaKsp la_ksp;
+static std::mutex la_ksp_lock;
+static uint64_t la_ksp_misses, la_ksp_next_scan = 1;
+static constexpr uint64_t LA_PALEN_MASK = (1ull << 48) - 1;
+static constexpr uint64_t LA_WINDOW = 12;   /* instructions an address stays live */
+static constexpr uint64_t LA_KS3_WINDOW = 64;   /* and the KS3 value */
+static constexpr uint64_t LA_THREAD_SIZE = 16384;
+/* Where the kernel's text is looked for: the virt machine's low RAM (where the EFI stub puts the
+ * kernel, at a random offset when KASLR is on), then, if the kernel was not found there, its high
+ * RAM; a range ends at its first address outside RAM */
+static const std::pair<uint64_t, uint64_t> LA_SCAN[] = {
+    { 0, 256ull << 20 }, { 0x90000000ull, 0x90000000ull + (4ull << 30) } };
+
+static inline int64_t la_sext(uint64_t v, unsigned bits)
+{
+    return (int64_t)(v << (64 - bits)) >> (64 - bits);
+}
+
+static LaKsp la_find_kernelsp(void)
+{
+    /* per register: an address being built (stage 1: pcalau12i or lu12i.w; 2: complete), the
+     * KS3 value, or an address indexed by KS3; each with the position it was written at */
+    struct Reg { uint64_t v, pos; int stage; bool ks3, idx; };
+    std::vector<uint8_t> buf(1 << 16);
+    std::map<uint64_t, unsigned> indexed, plain, masks, cur;
+    Reg r[32] = {};
+    uint64_t pos = 0;
+    LaKsp best = {};
+
+    linux_task_nscans.fetch_add(1, std::memory_order_relaxed);
+    for (const auto &range : LA_SCAN) {
+      if (!indexed.empty()) {
+          break;
+      }
+      for (uint64_t pa = range.first; pa < range.second; pa += buf.size()) {
+        if (panda_physical_memory_read(pa, buf.data(), buf.size()) != 0) {
+            break;
+        }
+        for (size_t i = 0; i < buf.size(); i += 4, pos++) {
+            const uint8_t *b = &buf[i];
+            uint32_t w = (uint32_t)b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+            unsigned rd = w & 31, rj = (w >> 5) & 31, rk = (w >> 10) & 31;
+            /* the KS3 value stays live longer: the entry saves the registers between its csrrd
+             * and its copy to $r21 (u0) */
+            auto live = [&](unsigned n) {
+                return pos - r[n].pos <= (r[n].ks3 ? LA_KS3_WINDOW : LA_WINDOW);
+            };
+            auto set = [&](unsigned n, uint64_t v, int stage, bool ks3, bool idx) {
+                r[n] = { v, pos, stage, ks3, idx };
+            };
+
+            if ((w & 0xff0003e0) == 0x04000000) {                   /* csrrd rd, csr */
+                if (((w >> 10) & 0x3fff) == 0x33) {
+                    set(rd, 0, 0, true, false);
+                }
+            } else if ((w & 0xfffffc00) == 0x00150000) {            /* move rd, rj */
+                if (live(rj) && r[rj].ks3) {
+                    set(rd, 0, 0, true, false);
+                } else {
+                    r[rd] = {};
+                }
+            } else if ((w & 0xfe000000) == 0x1a000000) {            /* pcalau12i rd, si20 */
+                uint64_t page = (pa + i) & ~0xfffull;
+                set(rd, page + (uint64_t)(la_sext((w >> 5) & 0xfffff, 20) << 12), 1, false, false);
+                r[rd].stage = -1;                                   /* pc-relative: addi.d next */
+            } else if ((w & 0xfe000000) == 0x14000000) {            /* lu12i.w rd, si20 */
+                /* an address's high bits, or "lu12i.w tp, -n; and tp, tp, sp"'s mask */
+                set(rd, (uint64_t)(la_sext((w >> 5) & 0xfffff, 20) << 12), 1, false, false);
+            } else if ((w & 0xffc00000) == 0x02c00000 && rd == rj && live(rj) &&
+                       r[rj].stage == -1) {                         /* addi.d rd, rd, si12 */
+                set(rd, r[rj].v + (uint64_t)la_sext((w >> 10) & 0xfff, 12), 2, false, false);
+            } else if ((w & 0xffc00000) == 0x03800000 && rd == rj && live(rj) &&
+                       r[rj].stage == 1) {                          /* ori rd, rd, ui12 */
+                set(rd, r[rj].v | ((w >> 10) & 0xfff), 3, false, false);
+            } else if ((w & 0xfe000000) == 0x16000000 && live(rd) && r[rd].stage == 3) {
+                /* lu32i.d rd, si20 */
+                uint64_t v = (r[rd].v & 0xffffffffull) |
+                             ((uint64_t)la_sext((w >> 5) & 0xfffff, 20) << 32);
+                set(rd, v, 4, false, false);
+            } else if ((w & 0xffc00000) == 0x03000000 && rd == rj && live(rj) &&
+                       r[rj].stage == 4) {                          /* lu52i.d rd, rd, si12 */
+                uint64_t v = (r[rj].v & 0x000fffffffffffffull) | ((uint64_t)((w >> 10) & 0xfff) << 52);
+                set(rd, v & LA_PALEN_MASK, 2, false, false);
+            } else if ((w & 0xffff8000) == 0x00108000) {            /* add.d rd, rj, rk */
+                unsigned a = 32, k = 32;
+                if (live(rj) && r[rj].stage == 2 && live(rk) && r[rk].ks3) {
+                    a = rj, k = rk;
+                } else if (live(rk) && r[rk].stage == 2 && live(rj) && r[rj].ks3) {
+                    a = rk, k = rj;
+                }
+                if (a < 32) {
+                    set(rd, r[a].v, 2, false, true);
+                } else {
+                    r[rd] = {};
+                }
+            } else if ((w & 0xffff8000) == 0x00148000 && rd == 2 &&
+                       ((rj == 2 && rk == 3) || (rj == 3 && rk == 2)) && live(2) &&
+                       r[2].stage == 1) {                           /* and tp, tp, sp */
+                uint64_t m = r[2].v;
+                if (m >> 63 && ((~m + 1) & ~m) == 0) {
+                    masks[~m + 1]++;
+                }
+            } else if ((w & 0xffc00000) == 0x28c00000 && rd == 3 && ((w >> 10) & 0xfff) == 0 &&
+                       live(rj) && r[rj].stage == 2 && r[rj].v) {   /* ld.d sp, rj, 0 */
+                (r[rj].idx ? indexed : plain)[r[rj].v & LA_PALEN_MASK]++;
+            } else if ((w & 0xffc00000) == 0x28c00000 && rd == 2 && ((w >> 10) & 0xfff) == 0 &&
+                       live(rj) && r[rj].stage == 2 && r[rj].idx && r[rj].v) {
+                /* ld.d tp, rj, 0: a THREAD_INFO_IN_TASK kernel's entry loads the per-CPU current
+                 * task into $tp */
+                cur[r[rj].v & LA_PALEN_MASK]++;
+            }
+        }
+      }
+    }
+    std::map<uint64_t, unsigned> &from = indexed.empty() ? plain : indexed;
+    unsigned n = 0;
+    for (auto &kv : from) {
+        if (kv.second > n) {
+            n = kv.second;
+            best.pa = kv.first;
+        }
+    }
+    n = 0;
+    for (auto &kv : cur) {
+        if (kv.second > n) {
+            n = kv.second;
+            best.cur = kv.first;
+        }
+    }
+    n = 0;
+    best.tsize = LA_THREAD_SIZE;
+    for (auto &kv : masks) {
+        if (kv.second > n && kv.first >= 4096) {
+            n = kv.second;
+            best.tsize = kv.first;
+        }
+    }
+    return best;
+}
+
+/* The scan's result, as mips_ksp_get */
+static const LaKsp &la_ksp_get(void)
+{
+    if (la_ksp_state.load(std::memory_order_acquire) != 2 ||
+        !la_ksp_found.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> g(la_ksp_lock);
+        bool scan = la_ksp_state.load(std::memory_order_relaxed) != 2;
+        if (!scan && !la_ksp_found.load(std::memory_order_relaxed) &&
+            ++la_ksp_misses >= la_ksp_next_scan) {
+            la_ksp_misses = 0;
+            la_ksp_next_scan *= 2;
+            scan = true;
+        }
+        if (scan) {
+            la_ksp = la_find_kernelsp();
+            la_ksp_found.store(la_ksp.pa != 0, std::memory_order_release);
+            la_ksp_state.store(2, std::memory_order_release);
+        }
+    }
+    return la_ksp;
+}
+
+/* WORD: this CPU's kernelsp, at the per-CPU offset @base (KS3); 0 while kernelsp is not found */
+static uint64_t la_kernelsp_word(void *opaque, CPUState *cpu, uint64_t base)
+{
+    const LaKsp &k = la_ksp_get();
+
+    return k.pa ? (k.pa + base) & LA_PALEN_MASK : 0;
+}
+
+/* The running task's thread_info: the per-CPU current task (a THREAD_INFO_IN_TASK kernel, whose
+ * thread_info is the task_struct's first member), else the THREAD_SIZE block below kernelsp (its
+ * kernel stack's top), whose first member is the task_struct pointer. 0 while neither is found,
+ * or before the kernel has set this CPU's. */
+static uint64_t la_current_task(void *opaque, CPUState *cpu)
+{
+    CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
+    const LaKsp &k = la_ksp_get();
+    uint64_t base = env->sys_states[0].CSR_SAVE[3];
+    uint8_t b[8];
+    uint64_t pa, v = 0;
+
+    pa = k.cur ? (k.cur + base) & LA_PALEN_MASK : la_kernelsp_word(opaque, cpu, base);
+    if (!pa || panda_physical_memory_read(pa, b, sizeof(b)) != 0) {
+        return 0;
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        v |= (uint64_t)b[i] << (8 * i);
+    }
+    if (k.cur || !v) {
+        return v;
+    }
+    return (v - 1) & ~(k.tsize - 1);
+}
+#endif
+
 /* The task key, per target (docs/design/syscall-pairing.md) */
 static const PandaTaskKeyDecl LINUX_TASK_KEY = {
     sizeof(PandaTaskKeyDecl),
@@ -414,6 +638,8 @@ static const PandaTaskKeyDecl LINUX_TASK_KEY = {
     PANDA_TASK_KEY_REG, PANDA_TASK_REG_PPC_SPRG3, nullptr, nullptr,        /* &current->thread */
 #elif defined(TARGET_MIPS)
     PANDA_TASK_KEY_WORD, PANDA_TASK_REG_MIPS_EBASE, mips_kernelsp_word, nullptr,
+#elif defined(TARGET_LOONGARCH64)
+    PANDA_TASK_KEY_WORD, PANDA_TASK_REG_LOONGARCH_KS3, la_kernelsp_word, nullptr,
 #else
     PANDA_TASK_KEY_NONE, 0, nullptr, nullptr,
 #endif
@@ -425,6 +651,8 @@ static const PandaTaskLocator LINUX_TASK = {
     LINUX_TASK_KEY,
 #if defined(TARGET_MIPS)
     mips_current_task,
+#elif defined(TARGET_LOONGARCH64)
+    la_current_task,
 #else
     nullptr,
 #endif
