@@ -156,7 +156,8 @@ id = "osi"
 name = "Operating system introspection"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64", "arm", "mips64"]
+tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64",
+             "loongarch64"]
 summary = """
 Processes, threads, modules, memory mappings and files of a Linux guest, from its kernel's
 symbols (an ISF file, as the test images carry). Use the osi_linux and osi_isf plugins; from
@@ -408,7 +409,8 @@ id = "process-filter"
 name = "Process filters"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64", "mipsel", "loongarch64"]
+tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64",
+             "loongarch64"]
 summary = """
 Up to 64 filters by pid, name, name prefix or exact process (pid, start time). Per vCPU, a mask of
 the filters the current process satisfies, evaluated from the process provider (osi_isf) at task

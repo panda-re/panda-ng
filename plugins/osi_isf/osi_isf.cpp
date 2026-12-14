@@ -424,8 +424,11 @@ std::vector<uint64_t> read_words(CPUState *cpu, uint64_t addr, int64_t n) {
 
 bool mt_is_node(uint64_t entry) { return (entry & 3) == 2 && entry > 4096; }
 
+// The leaf entries under entry: (vma, first, last address of its range in the tree).
+struct MapleEntry { uint64_t vma, first, last; };
+
 void maple_walk(CPUState *cpu, uint64_t entry, uint64_t min, uint64_t max, int depth,
-                std::vector<uint64_t> &out) {
+                std::vector<MapleEntry> &out) {
     if (depth > 16 || out.size() >= MAX_VMAS) return;
     uint64_t node = entry & ~MAPLE_NODE_MASK;
     int type = (entry >> 3) & 15;
@@ -453,7 +456,7 @@ void maple_walk(CPUState *cpu, uint64_t entry, uint64_t min, uint64_t max, int d
         uint64_t slot = slots[i];
         if (slot) {
             if (type == maple_leaf_64) {
-                if ((slot & 3) != 2) out.push_back(slot);
+                if ((slot & 3) != 2) out.push_back({slot, lo, hi});
             } else {
                 // Children are encoded nodes without the root's internal-entry tag.
                 maple_walk(cpu, slot, lo, hi, depth + 1, out);
@@ -467,6 +470,7 @@ void maple_walk(CPUState *cpu, uint64_t entry, uint64_t min, uint64_t max, int d
 // The process's VMAs in address order.
 std::vector<uint64_t> process_vmas(CPUState *cpu, uint64_t ts) {
     std::vector<uint64_t> raw, out;
+    std::vector<MapleEntry> leaves;
     if (!cap.mappings) return out;
     uint64_t mm = field_ptr(cpu, ts, off.task_mm);
     if (mm == 0) return out;
@@ -474,7 +478,7 @@ std::vector<uint64_t> process_vmas(CPUState *cpu, uint64_t ts) {
         uint64_t root = field_ptr(cpu, mm + off.mm_mt, off.mt_root);
         uint64_t max = prof.pointer_size == 8 ? UINT64_MAX : UINT32_MAX;
         if (mt_is_node(root)) {
-            maple_walk(cpu, root, 0, max, 0, raw);
+            maple_walk(cpu, root, 0, max, 0, leaves);
         } else if (root && (root & 3) != 2) {
             raw.push_back(root);
         }
@@ -487,12 +491,20 @@ std::vector<uint64_t> process_vmas(CPUState *cpu, uint64_t ts) {
     // is read once for the sort; the walk gives them in order already, so the sort is a check.
     std::vector<std::pair<uint64_t, uint64_t>> keyed;   // (vm_start, vma)
     keyed.reserve(raw.size());
-    for (uint64_t v : raw) {
-        if (!is_kernel_ptr(v) || field_ptr(cpu, v, off.vma_mm) != mm) continue;
-        uint64_t start = field_ptr(cpu, v, off.vma_start);
-        if (start >= field_ptr(cpu, v, off.vma_end)) continue;
-        keyed.push_back({start, v});
-    }
+    auto keep = [&](uint64_t v, uint64_t *start, uint64_t *end) {
+        if (!is_kernel_ptr(v) || field_ptr(cpu, v, off.vma_mm) != mm) return false;
+        *start = field_ptr(cpu, v, off.vma_start);
+        *end = field_ptr(cpu, v, off.vma_end);
+        return *start < *end;
+    };
+    uint64_t start, end;
+    for (uint64_t v : raw)
+        if (keep(v, &start, &end)) keyed.push_back({start, v});
+    // A live VMA spans exactly its range in the tree ([vm_start, vm_end - 1]). A slot past the
+    // node's data, or a VMA freed by a merge or split that its slab still holds, does not.
+    for (auto &e : leaves)
+        if (keep(e.vma, &start, &end) && start == e.first && end - 1 == e.last)
+            keyed.push_back({start, e.vma});
     if (!std::is_sorted(keyed.begin(), keyed.end())) std::sort(keyed.begin(), keyed.end());
     keyed.erase(std::unique(keyed.begin(), keyed.end()), keyed.end());
     out.reserve(keyed.size());
