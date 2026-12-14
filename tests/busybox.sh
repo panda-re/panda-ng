@@ -26,6 +26,17 @@ BUSYBOX_REV=eeba468aa
 # rehosting/busybox has no 32-bit powerpc; Debian's port does
 PPC32_DEB=http://ftp.ports.debian.org/debian-ports/pool-powerpc/main/b/busybox/busybox-static_1.38.0-3_powerpc.deb
 PPC32_SHA256=a0326ff75b3aaa94b0a5e3edec8a7160230a622dab9723ec41cc4c49b6c60d3f
+# i386 (not in the default arches): neither linux_builder nor rehosting/busybox builds it. Debian 12's
+# 686 kernel (SMP, no PAE), the modules for the disk, its ISF (dwarf2json, from the 760 MB debug
+# package) and busybox-static, into $DL/kernels/debian-6.1 and $DL/busybox/i386.
+I386_POOL=https://deb.debian.org/debian/pool/main
+I386_KVER=6.1.0-50-686
+I386_KERNEL_DEB=l/linux/linux-image-6.1.0-50-686-unsigned_6.1.176-1_i386.deb
+I386_KERNEL_SHA256=66da497253e9515b8101b7c94cf06a44574e63891cb29a323cf597de069e81d0
+I386_DBG_DEB=l/linux/linux-image-6.1.0-50-686-dbg_6.1.176-1_i386.deb
+I386_DBG_SHA256=4625e3cd446ff2ade7776492bfdecd60b2fb6a72b8b99a97e04f0e472dfeeb84
+I386_BUSYBOX_DEB=b/busybox/busybox-static_1.35.0-4+deb12u1+b1_i386.deb
+I386_BUSYBOX_SHA256=725ef9e6fbac4ab79b353165b05005e8c140d6e42177ebbc202ff1e13ded8b7c
 
 PANDA_PYTHON=${PANDA_PYTHON:-panda-python}
 DL=${DL:-$HOME/.cache/panda-busybox}
@@ -36,6 +47,32 @@ ARCHES=${*:-x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc
 
 # A stalled download fails instead of hanging the run.
 CURL_LIMITS=(--connect-timeout 30 --max-time 900 --retry 3 --retry-delay 5)
+
+# fetch_deb <url> <sha256> <dir> <member>...: unpack members of a Debian package's data.tar into dir.
+# A .deb is an ar archive. Python unpacks it: the CI runners have no binutils.
+fetch_deb() {
+  local url=$1 sha=$2 dest=$3 t
+  shift 3
+  t=$(mktemp -d)
+  curl -fsSL "${CURL_LIMITS[@]}" -o "$t/pkg.deb" "$url"
+  echo "$sha  $t/pkg.deb" | sha256sum -c --quiet
+  "$PANDA_PYTHON" -I - "$t/pkg.deb" <<'PY'
+import os, sys
+deb = sys.argv[1]
+with open(deb, "rb") as f:
+    assert f.read(8) == b"!<arch>\n", f"{deb}: not an ar archive"
+    while header := f.read(60):
+        name = os.path.basename(header[:16].decode().strip().rstrip("/"))
+        size = int(header[48:58])
+        with open(os.path.join(os.path.dirname(deb), name), "wb") as out:
+            out.write(f.read(size))
+        f.read(size & 1)
+PY
+  rm "$t/pkg.deb"
+  mkdir -p "$dest"
+  tar -xf "$t"/data.tar.* -C "$dest" "$@"
+  rm -rf "$t"
+}
 
 mkdir -p "$DL" "$IMAGES"
 if [ ! -d "$DL/kernels/6.13" ]; then
@@ -64,35 +101,43 @@ if [ ! -x "$DL/busybox/x86_64/busybox" ] || [ -L "$DL/busybox/x86_64" ]; then
   mkdir -p "$DL/busybox.new"
   cp -rL "$dist"/. "$DL/busybox.new/"
   chmod -R u+w "$DL/busybox.new"
-  # Keep a powerpc busybox fetched earlier (it is not in the dist).
-  if [ -x "$DL/busybox/powerpc/busybox" ] && [ ! -L "$DL/busybox/powerpc" ]; then
-    cp -r "$DL/busybox/powerpc" "$DL/busybox.new/"
-  fi
+  # Keep a powerpc or i386 busybox fetched earlier (they are not in the dist).
+  for a in powerpc i386; do
+    if [ -x "$DL/busybox/$a/busybox" ] && [ ! -L "$DL/busybox/$a" ]; then
+      cp -r "$DL/busybox/$a" "$DL/busybox.new/"
+    fi
+  done
   rm -rf "$DL/busybox"
   mv "$DL/busybox.new" "$DL/busybox"
 fi
 if [[ " $ARCHES " == *" powerpc "* ]] && [ ! -x "$DL/busybox/powerpc/busybox" ]; then
   echo ">>> busybox: Debian powerpc busybox-static"
   t=$(mktemp -d)
-  curl -fsSL "${CURL_LIMITS[@]}" -o "$t/bb.deb" "$PPC32_DEB"
-  echo "$PPC32_SHA256  $t/bb.deb" | sha256sum -c --quiet
-  # A .deb is an ar archive. Python unpacks it: the CI runners have no binutils.
-  "$PANDA_PYTHON" -I - "$t/bb.deb" <<'PY'
-import os, sys
-deb = sys.argv[1]
-with open(deb, "rb") as f:
-    data = f.read()
-assert data[:8] == b"!<arch>\n", f"{deb}: not an ar archive"
-off = 8
-while off + 60 <= len(data):
-    name = os.path.basename(data[off:off + 16].decode().strip().rstrip("/"))
-    size = int(data[off + 48:off + 58])
-    with open(os.path.join(os.path.dirname(deb), name), "wb") as out:
-        out.write(data[off + 60:off + 60 + size])
-    off += 60 + size + (size & 1)
-PY
-  (cd "$t" && tar -xf data.tar.* ./usr/bin/busybox)
+  fetch_deb "$PPC32_DEB" "$PPC32_SHA256" "$t" ./usr/bin/busybox
   mkdir -p "$DL/busybox/powerpc" && cp "$t/usr/bin/busybox" "$DL/busybox/powerpc/"
+  rm -rf "$t"
+fi
+K386=$DL/kernels/debian-6.1
+if [[ " $ARCHES " == *" i386 "* ]] && [ ! -f "$K386/cosi.i386.json.xz" ]; then
+  echo ">>> i386: Debian 12's $I386_KVER kernel, its modules and ISF, and busybox-static"
+  t=$(mktemp -d)
+  fetch_deb "$I386_POOL/$I386_BUSYBOX_DEB" "$I386_BUSYBOX_SHA256" "$t" ./bin/busybox
+  mkdir -p "$DL/busybox/i386" && cp "$t/bin/busybox" "$DL/busybox/i386/"
+  # mkbusybox.py's MODULES: the virtio disk and ext4 (as ext2), which the 686 kernel builds as modules
+  mods=(drivers/virtio/virtio drivers/virtio/virtio_ring drivers/virtio/virtio_pci_legacy_dev
+        drivers/virtio/virtio_pci_modern_dev drivers/virtio/virtio_pci drivers/block/virtio_blk
+        lib/crc16 crypto/crc32c_generic fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4)
+  members=("./boot/vmlinuz-$I386_KVER")
+  for m in "${mods[@]}"; do members+=("./lib/modules/$I386_KVER/kernel/$m.ko"); done
+  fetch_deb "$I386_POOL/$I386_KERNEL_DEB" "$I386_KERNEL_SHA256" "$t" "${members[@]}"
+  rm -rf "$K386" && mkdir -p "$K386/modules"
+  cp "$t/boot/vmlinuz-$I386_KVER" "$K386/bzImage.i386"
+  for m in "${mods[@]}"; do cp "$t/lib/modules/$I386_KVER/kernel/$m.ko" "$K386/modules/"; done
+  fetch_deb "$I386_POOL/$I386_DBG_DEB" "$I386_DBG_SHA256" "$t" "./usr/lib/debug/boot/vmlinux-$I386_KVER"
+  if command -v dwarf2json >/dev/null; then d2j=(dwarf2json)
+  else d2j=(nix shell --inputs-from "$HERE/.." nixpkgs#dwarf2json -c dwarf2json); fi
+  "${d2j[@]}" linux --elf "$t/usr/lib/debug/boot/vmlinux-$I386_KVER" | xz -T0 > "$K386/cosi.i386.json.xz.new"
+  mv "$K386/cosi.i386.json.xz.new" "$K386/cosi.i386.json.xz"
   rm -rf "$t"
 fi
 
