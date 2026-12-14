@@ -115,7 +115,7 @@ def _content_id(json_path):
 
 def busybox(arch, engine):
     recipe = _sha(open(os.path.join(TESTS, "mkbusybox.py"), "rb").read(),
-                  *re.findall(r"^(?:LB_VERSION|BUSYBOX_REV|PPC32_\w+)=.*$",
+                  *re.findall(r"^(?:LB_VERSION|BUSYBOX_REV|PPC32_\w+|I386_\w+)=.*$",
                               open(os.path.join(TESTS, "busybox.sh")).read(), re.M))
     d = os.environ.get("PANDATEST_BUSYBOX") or os.path.join(cache_root(), "busybox", recipe)
     bb = BUSYBOX_ARCH.get(arch, arch)

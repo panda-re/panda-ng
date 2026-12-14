@@ -5,10 +5,13 @@ record/replay (taint, rr) can run on every arch.
 
 Run: panda-python tests/mkbusybox.py <arch>... -o <dir> --kernels <dir> --busybox <dir>
   arch       x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc64 powerpc64le
-             riscv64 loongarch64, or "all"
-  --kernels  linux_builder's kernels, extracted (contains 6.13/); default $KERNEL_DIR
+             riscv64 loongarch64 i386, or "all"
+  --kernels  linux_builder's kernels, extracted (contains 6.13/); default $KERNEL_DIR. i386 has
+             none: tests/busybox.sh i386 puts Debian 12's 686 kernel, the modules MODULES names and
+             its ISF in debian-6.1/.
   --busybox  rehosting/busybox #dist (<arch>/busybox); default $BUSYBOX_DIST. It has no 32-bit
-             powerpc: put Debian's (busybox-static, debian-ports powerpc) at powerpc/busybox.
+             powerpc or i386: put Debian's (busybox-static) at powerpc/busybox and i386/busybox
+             (tests/busybox.sh fetches them).
   --kernel   another kernel than linux_builder's 6.13 (one arch only), e.g. an older one with its
              own ISF for tests/osi_isf_proc.py
   --no-snapshot  write the image without its root snapshot: enough for tests/testmachine.py
@@ -43,16 +46,25 @@ ARCHES = {
     "powerpc": ("ppc", "vmlinux.powerpc", "ttyS0", ["-M", "ppce500", "-cpu", "e500mc"], 32),
     "loongarch64": ("loongarch64", "vmlinuz.efi.loongarch64", "ttyS0",
                     ["-M", "virt", "-cpu", "la464", "-bios", "{biospath}/edk2-loongarch64-code.fd"], 64),
+    "i386": ("i386", "bzImage.i386", "ttyS0", ["-M", "pc"], 32),
 }
+
+# The kernel's directory under --kernels, where it isn't linux_builder's 6.13.
+KERNEL_SUBDIR = {"i386": "debian-6.1"}
+KERNEL_DESC = {"i386": "Debian 12 6.1 686"}
+# Modules the initramfs loads, in order, from <kernel dir>/modules/<name>.ko: Debian's kernel builds
+# the disk and its file system as modules.
+MODULES = {"i386": ["virtio", "virtio_ring", "virtio_pci_legacy_dev", "virtio_pci_modern_dev", "virtio_pci",
+                    "virtio_blk", "crc16", "crc32c_generic", "mbcache", "jbd2", "ext4"]}
 
 # The disk device, where pandare2's default for the arch doesn't fit the kernel: linux_builder's
 # x86_64 kernel has no ATA driver.
-DISK = {"x86_64": "virtio-blk-pci", "powerpc": "virtio-blk-pci"}
+DISK = {"x86_64": "virtio-blk-pci", "powerpc": "virtio-blk-pci", "i386": "virtio-blk-pci"}
 
 INIT = """#!/bin/sh
 /bin/busybox --install -s /bin
 export PATH=/bin HOME=/root
-mount -t proc proc /proc
+{insmod}mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm
@@ -92,15 +104,20 @@ def empty_qcow2(file, size):
 def build(arch, out_dir, kernels, busybox, kernel=None):
     parch, kfile, console, machine, bits = ARCHES[arch]
     name = f"busybox-{arch}"
-    default = path.join(kernels or "", "6.13", kfile)
+    default = path.join(kernels or "", KERNEL_SUBDIR.get(arch, "6.13"), kfile)
     kernel = kernel or default
     bb = open(path.join(busybox, arch, "busybox"), "rb").read()
     dirs = ["bin", "dev", "proc", "sys", "tmp", "root", "var", "var/tmp"]
+    mods = MODULES.get(arch, []) if kernel == default else []
+    if mods:
+        dirs += ["lib", "lib/modules"]
     initrd = path.abspath(path.join(out_dir, name + ".initrd"))
     with open(initrd, "wb") as f:
         f.write(cpio_newc([(d, 0o40755, b"") for d in dirs] + [
             ("bin/busybox", 0o100755, bb), ("bin/sh", 0o120777, b"busybox"),
-            ("init", 0o100755, INIT.format(arch=arch).encode())]))
+            ("init", 0o100755, INIT.format(arch=arch, insmod=f"for m in {' '.join(mods)}; do insmod /lib/modules/$m.ko; done\n" if mods else "").encode())] + [
+            (f"lib/modules/{m}.ko", 0o100644, open(path.join(path.dirname(kernel), "modules", m + ".ko"), "rb").read())
+            for m in mods]))
     qcow = path.join(out_dir, name + ".qcow2")
     empty_qcow2(qcow, 64 << 20)
     desc = {
@@ -111,7 +128,8 @@ def build(arch, out_dir, kernels, busybox, kernel=None):
                                  "-append", f"console={console} rdinit=/init panic=-1 quiet",
                                  "-display", "none", "-net", "none", "-no-reboot"],
         "hashes": None, "source": None, "isf": None, "kconf_file": None, "disk_device": DISK.get(arch),
-        "description": f"{'linux_builder 6.13' if kernel == default else path.basename(kernel)} {arch} kernel, "
+        "description": f"{KERNEL_DESC.get(arch, 'linux_builder 6.13') if kernel == default else path.basename(kernel)} "
+                       f"{arch} kernel, "
                        "busybox initramfs, /root on ext2",
     }
     jpath = path.join(out_dir, name + ".json")
