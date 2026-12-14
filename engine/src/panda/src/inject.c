@@ -91,6 +91,10 @@ typedef struct Held {
     int abi;
     uint32_t calls;             /* calls of this round that returned */
     int64_t orphaned;           /* QEMU_CLOCK_VIRTUAL when its session ended (0: it hasn't) */
+    uint64_t seq;               /* creation order */
+    int replace;                /* INJ_K_EXEC: an execve under REPLACE is out */
+    uint64_t exec_seq;          /* then: held_seq and next_id when it went out */
+    uint64_t exec_id;
     Session *s;                 /* NULL once the session is gone (timeout, cancel) */
     PandaInjectCall call;       /* the call out, for a restart */
     InjRegs regs;
@@ -109,6 +113,7 @@ struct Session {
     bool timedout;              /* its deadline passed while next() ran */
     int refusal;                /* next() gave a call the engine refuses: its status */
     bool has_pending;           /* a call next() gave that could not go out yet */
+    int pending_kind;           /* its INJ_K_* under REPLACE, or 0 */
     PandaInjectCall pending;
     uint32_t calls;
     panda_inject_next_fn next_fn;
@@ -128,6 +133,7 @@ static QTAILQ_HEAD(, Session) sessions = QTAILQ_HEAD_INITIALIZER(sessions);
 static QTAILQ_HEAD(, Held) held = QTAILQ_HEAD_INITIALIZER(held);
 static unsigned nsessions, nheld;
 static uint64_t next_id = 1;
+static uint64_t held_seq;
 static bool record_pending;     /* a recording passed its check and has not started or failed */
 static int64_t record_pending_since;    /* QEMU_CLOCK_REALTIME */
 static PandaInjectStats st;
@@ -200,6 +206,8 @@ const char *panda_inject_strerror(int status)
     switch (status) {
     case PANDA_INJECT_OK: return "ok";
     case PANDA_INJECT_QUEUED: return "queued";
+    case PANDA_INJECT_EXITED: return "replaced: the thread exited (exit or exit_group)";
+    case PANDA_INJECT_EXECED: return "replaced: execve succeeded; the thread runs a new image";
     case PANDA_INJECT_ETIMEDOUT: return "the target did not run in user mode in time";
     case PANDA_INJECT_ECANCELED: return "cancelled (or a snapshot load or reset came first)";
     case PANDA_INJECT_ERECORD:
@@ -208,7 +216,7 @@ const char *panda_inject_strerror(int status)
     case PANDA_INJECT_EARCH: return "refused: no system-call injector for this target or task";
     case PANDA_INJECT_EINVAL:
         return "refused: bad target (an address-space target on a MIPS machine with several "
-               "CPUs: use a task target) or no next()";
+               "CPUs: use a task target), no next(), or a replacement by a call that returns";
     case PANDA_INJECT_EBUSY: return "refused: too many sessions outstanding";
     case PANDA_INJECT_EABANDONED:
         return "the thread left the call by another path (longjmp, rseq abort)";
@@ -217,7 +225,7 @@ const char *panda_inject_strerror(int status)
         return "refused: fork, vfork, clone, clone3 or MIPS o32 syscall (they return twice)";
     case PANDA_INJECT_ENORETURN:
         return "refused: exit, exit_group, execve, execveat, sigreturn or rt_sigreturn (they don't "
-               "return to the call)";
+               "return to the call; all but the sigreturns are allowed as a replacement)";
     }
     return "unknown";
 }
@@ -566,6 +574,7 @@ static G_NORETURN void go(CPUState *cs, Held *h, DoneList *d)
 /* What next() answered, with the call it gave */
 typedef struct Answer {
     int r;
+    int kind;                   /* REPLACE: INJ_K_EXIT, INJ_K_EXIT_GROUP or INJ_K_EXEC */
     PandaInjectCall c;
     uint64_t touch;
     bool touch_write;
@@ -584,9 +593,11 @@ static void ask(CPUState *cs, Session *s, int abi, uint32_t calls, int64_t ret, 
 
     a->touch = (uint64_t)-1;
     a->touch_write = false;
+    a->kind = 0;
     if (s->has_pending) {
         s->has_pending = false;
-        a->r = PANDA_INJECT_CALL;
+        a->r = s->pending_kind ? PANDA_INJECT_REPLACE : PANDA_INJECT_CALL;
+        a->kind = s->pending_kind;
         a->c = s->pending;
     } else {
         a->c = (PandaInjectCall) { .nargs = -1 };
@@ -597,19 +608,115 @@ static void ask(CPUState *cs, Session *s, int abi, uint32_t calls, int64_t ret, 
         s->busy = false;
         a->touch = step.touch;
         a->touch_write = step.touch_write;
-        if (a->r < PANDA_INJECT_DONE || a->r > PANDA_INJECT_FAIL) {
+        if (a->r < PANDA_INJECT_DONE || a->r > PANDA_INJECT_REPLACE) {
             a->r = PANDA_INJECT_FAIL;
         }
     }
-    if (s->cancelled && a->r == PANDA_INJECT_CALL) {
+    if (s->cancelled && (a->r == PANDA_INJECT_CALL || a->r == PANDA_INJECT_REPLACE)) {
         a->r = PANDA_INJECT_DONE;
     }
-    if (a->r == PANDA_INJECT_CALL && (why = inj_call_refused(abi, a->c.nr))) {
+    why = 0;
+    if (a->r == PANDA_INJECT_CALL) {
+        why = inj_call_refused(abi, a->c.nr);
+    } else if (a->r == PANDA_INJECT_REPLACE && !a->kind) {
+        uint64_t key;
+
+        why = inj_call_replace(abi, a->c.nr);
+        if (why == INJ_K_EXEC && !task_key(cs, &key)) {
+            why = PANDA_INJECT_EARCH;   /* the new image could not be told apart */
+        }
+        if (why > 0) {
+            a->kind = why;
+            why = 0;
+        }
+    }
+    if (why) {
         DBG("session %" PRIu64 " refused call %" PRId64 ": %s\n", s->id, a->c.nr,
             panda_inject_strerror(why));
         s->refusal = why;
         a->r = PANDA_INJECT_FAIL;
     }
+}
+
+/* Lock held: give up the calls an image's end leaves without a thread: sessions queued (not
+ * running) for address space @asid before session @id_mark; with @seq_mark, threads of @asid
+ * held up to @seq_mark (an execve kills them before it succeeds) */
+static void drop_image(uint64_t asid, uint64_t id_mark, uint64_t seq_mark, DoneList *d)
+{
+#ifndef INJ_ASID_PER_CPU
+    Session *s, *sn;
+    Held *h, *hn;
+
+    QTAILQ_FOREACH_SAFE(h, &held, next, hn) {
+        if (h->asid == asid && h->seq <= seq_mark) {
+            QTAILQ_REMOVE(&held, h, next);
+            nheld--;
+            st.leaked++;
+            if (h->s) {
+                finish(h->s, PANDA_INJECT_EABANDONED, d);
+            }
+            g_free(h);
+        }
+    }
+    QTAILQ_FOREACH_SAFE(s, &sessions, next, sn) {
+        if (!s->inflight && s->kind == PANDA_INJECT_TARGET_ASID && s->target == asid &&
+            s->id < id_mark) {
+            finish(s, PANDA_INJECT_ECANCELED, d);
+        }
+    }
+#endif
+}
+
+/*
+ * Inject @h's exit or exit_group (REPLACE): the thread does not come back. Its registers are
+ * dropped and its session ends EXITED now. @h is not in the held list. Drops the lock; does not
+ * return.
+ */
+static G_NORETURN void go_exit(CPUState *cs, Held *h, int kind, DoneList *d)
+{
+    PandaInjectCall c = h->call;
+    int abi = h->abi;
+    uint64_t ret_pc = h->ret_pc;
+
+    st.replaced++;
+    if (kind == INJ_K_EXIT_GROUP) {
+        drop_image(h->asid, next_id, 0, d);
+    }
+    if (h->s) {
+        finish(h->s, PANDA_INJECT_EXITED, d);
+    }
+#if defined(TARGET_MIPS)
+    cpu_env(cs)->active_tc.gpr[29] = h->csp;
+#endif
+    DBG("vcpu %d asid %#" PRIx64 " replaced by %s %" PRId64 "\n", cs->cpu_index, h->asid,
+        kind == INJ_K_EXIT ? "exit" : "exit_group", c.nr);
+    g_free(h);
+    update_loop_bit();
+    qemu_mutex_unlock(&lock);
+    complete(d);
+    inj_enter(cs, abi, ret_pc, &c);
+}
+
+/* Lock held: @h's execve (REPLACE) went out: mark it */
+static void exec_out(CPUState *cs, Held *h)
+{
+    h->replace = INJ_K_EXEC;
+    h->has_tkey = task_key(cs, &h->tkey);
+    h->exec_seq = held_seq;
+    h->exec_id = next_id;
+}
+
+/* Lock held: @x's thread is in its new image (its execve under REPLACE succeeded) */
+static void execed(Held *x, DoneList *d)
+{
+    QTAILQ_REMOVE(&held, x, next);
+    nheld--;
+    st.replaced++;
+    drop_image(x->asid, x->exec_id, x->exec_seq, d);
+    if (x->s) {
+        finish(x->s, PANDA_INJECT_EXECED, d);
+    }
+    g_free(x);
 }
 
 /* lock held: the session's state after its thread let go of it, with next()'s answer @r */
@@ -678,19 +785,29 @@ static G_NORETURN void back(CPUState *cs, Held *h, uint64_t pc, bool rec, DoneLi
     } else if (live) {
         int64_t ret = inj_retval(cs, h->abi);
 
+        h->replace = 0;         /* an execve that returned failed: an ordinary call */
         s->calls++;
         h->calls++;
         ask(cs, s, h->abi, h->calls, ret, &a);
-        if (a.r == PANDA_INJECT_CALL) {
+        if (a.r == PANDA_INJECT_CALL || a.r == PANDA_INJECT_REPLACE) {
             uint64_t touch = (uint64_t)-1;
 
             h->call = a.c;
             if (stack_put(h, &a.c, &touch)) {
                 st.calls++;
+                if (a.kind == INJ_K_EXIT || a.kind == INJ_K_EXIT_GROUP) {
+                    QTAILQ_REMOVE(&held, h, next);
+                    nheld--;
+                    go_exit(cs, h, a.kind, d);
+                }
+                if (a.kind == INJ_K_EXEC) {
+                    exec_out(cs, h);
+                }
                 go(cs, h, d);
             }
             /* the stack arguments are a fault away: end this part, the call waits */
             s->has_pending = true;
+            s->pending_kind = a.kind;
             s->pending = a.c;
             a.r = PANDA_INJECT_AGAIN;
             a.touch = touch;
@@ -828,6 +945,30 @@ void panda_inject_service(CPUState *cs)
         back(cs, h, pc, rec, &d);
     }
     if (user > 0) {
+        /*
+         * A thread whose execve under REPLACE succeeded: the same task (its task key) in user
+         * mode without the call's token, in another address space (where an ASID names one)
+         */
+        QTAILQ_FOREACH_SAFE(hn, &held, next, h) {
+            if (hn->replace != INJ_K_EXEC || !hn->has_tkey) {
+                continue;
+            }
+            if (keyed < 0) {
+                keyed = task_key(cs, &key);
+            }
+            if (!keyed || key != hn->tkey ||
+                (hn->token && inj_marker_get(cs, abi) == hn->token)) {
+                continue;
+            }
+#ifndef INJ_ASID_PER_CPU
+            if (asid == hn->asid) {
+                continue;       /* still the old image (a handler over the call) */
+            }
+#endif
+            DBG("vcpu %d session %" PRIu64 " execve succeeded: asid %#" PRIx64 " pc %#" PRIx64
+                "\n", cs->cpu_index, hn->s ? hn->s->id : 0, asid, pc);
+            execed(hn, &d);
+        }
         /* held sets this thread can no longer come back to: it is at their own frame without
          * the token (a handler longjmp'd there) */
         QTAILQ_FOREACH_SAFE(hn, &held, next, h) {
@@ -885,14 +1026,16 @@ void panda_inject_service(CPUState *cs)
     }
     s->inflight = true;
     ask(cs, s, abi, 0, 0, &a);
-    if (a.r == PANDA_INJECT_CALL && !may_start()) {
+    if ((a.r == PANDA_INJECT_CALL || a.r == PANDA_INJECT_REPLACE) && !may_start()) {
         /* a recording is starting: the call waits (the recording refuses it, or it failed) */
         s->has_pending = true;
+        s->pending_kind = a.kind;
         s->pending = a.c;
         a.r = PANDA_INJECT_AGAIN;
     }
-    if (a.r == PANDA_INJECT_CALL) {
+    if (a.r == PANDA_INJECT_CALL || a.r == PANDA_INJECT_REPLACE) {
         h = g_new0(Held, 1);
+        h->seq = ++held_seq;
         h->asid = asid;
         h->sp = sp;
         h->csp = call_sp(abi, sp);
@@ -905,13 +1048,20 @@ void panda_inject_service(CPUState *cs)
         h->call = a.c;
         inj_save(cs, &h->regs);
         if (stack_put(h, &a.c, &touch)) {
+            st.calls++;
+            if (a.kind == INJ_K_EXIT || a.kind == INJ_K_EXIT_GROUP) {
+                go_exit(cs, h, a.kind, &d);
+            }
+            if (a.kind == INJ_K_EXEC) {
+                exec_out(cs, h);
+            }
             QTAILQ_INSERT_TAIL(&held, h, next);
             nheld++;
-            st.calls++;
             go(cs, h, &d);
         }
         g_free(h);
         s->has_pending = true;
+        s->pending_kind = a.kind;
         s->pending = a.c;
         a.r = PANDA_INJECT_AGAIN;
         a.touch = touch;
