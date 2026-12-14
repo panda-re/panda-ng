@@ -25,6 +25,7 @@ class LinuxABIs(unittest.TestCase):
                     249: ("sys_lookup_dcookie", 3)},
             "arm64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
             "riscv64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
+            "loongarch64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
             "mips": {4134: ("sys_bdflush", 2), 4153: ("sys_sysctl", 1),
                      4189: ("sys_nfsservctl", 3), 4247: ("sys_lookup_dcookie", 3),
                      4127: ("sys_create_module", 2), 4130: ("sys_get_kernel_syms", 1),
@@ -50,6 +51,12 @@ class LinuxABIs(unittest.TestCase):
         for nr in (13, 25, 27, 30, 102, 117):
             self.assertNotIn(nr, self.tables["arm"])
         self.assertNotIn(38, self.tables["riscv64"])
+        # loongarch64 has the generic table alone: no renameat, no riscv_* calls.
+        self.assertNotIn(38, self.tables["loongarch64"])
+        self.assertNotIn(258, self.tables["loongarch64"])
+        # clone without CLONE_BACKWARDS: the child's TID pointer before tls.
+        self.assertIn("(unsigned long, unsigned long, int __user *, int __user *, unsigned long)",
+                      self.tables["loongarch64"][220])
         # HRW reports these numbered PPC64 slots, but the ABI never implemented these calls.
         for nr in (18, 22, 28, 59, 67, 72, 73, 76, 82, 84, 89, 109, 119, 126, 256):
             self.assertNotIn(nr, self.tables["ppc64"])

@@ -15,7 +15,7 @@ struct sc2_table;
  *     return address, keyed by (return address, ASID) in running_syscalls.
  */
 #if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_RISCV64) || \
-    defined(TARGET_MIPS) || defined(TARGET_PPC)
+    defined(TARGET_MIPS) || defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
 #define SYSCALLS2_ENGINE 1
 #else
 #define SYSCALLS2_ENGINE 0
@@ -77,6 +77,7 @@ enum ProfileType {
     PROFILE_LINUX_RISCV64,
     PROFILE_LINUX_PPC,
     PROFILE_LINUX_PPC64,
+    PROFILE_LINUX_LOONGARCH64,
     PROFILE_LAST
 };
 
@@ -115,5 +116,6 @@ struct Profile {
 extern const sc2_table sc2_table_freebsd_x64, sc2_table_linux_arm64, sc2_table_linux_riscv64,
     sc2_table_linux_arm, sc2_table_linux_mips, sc2_table_linux_mips64, sc2_table_linux_mips64n32,
     sc2_table_linux_x64, sc2_table_linux_x86, sc2_table_linux_ppc, sc2_table_linux_ppc64,
+    sc2_table_linux_loongarch64,
     sc2_table_windows_2000_x86, sc2_table_windows_7_x64, sc2_table_windows_7_x86,
     sc2_table_windows_xpsp2_x86, sc2_table_windows_xpsp3_x86;

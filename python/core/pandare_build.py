@@ -84,6 +84,7 @@ def handle_python(arch, total, plugin_dir):
 		"arm": "syscalls_ext_typedefs_arm.h",
 		"aarch64": "syscalls_ext_typedefs_arm64.h",
 		"riscv64": "syscalls_ext_typedefs_riscv64.h",
+		"loongarch64": "syscalls_ext_typedefs_loongarch64.h",
 		"mips": "syscalls_ext_typedefs_mips.h",
 		"mipsel": "syscalls_ext_typedefs_mips.h",
 		"mips64": "syscalls_ext_typedefs_mips64.h",

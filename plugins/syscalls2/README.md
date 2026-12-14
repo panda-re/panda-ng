@@ -12,7 +12,7 @@ For adding support for a new OS or updating the existing ones, see `MAINTENANCE.
 
 The profile is selected from the guest OS name and the target. The OS name is `Panda(os_version=...)`, or the `os` of an image description passed as `Panda(generic=...)` (images written by `pandare2.mkimage` have one); its format is in `plugins/osi/README.md`. Profiles:
 
-* Linux: x86, x86_64, arm, aarch64, mips, mipsel, mips64, mips64el, ppc, ppc64, riscv64. Not riscv32 or loongarch64: there the plugin refuses to load.
+* Linux: x86, x86_64, arm, aarch64, mips, mipsel, mips64, mips64el, ppc, ppc64, riscv64, loongarch64. Not riscv32: there the plugin refuses to load.
 * Windows (x86 and x86_64 only): `windows-32-xpsp2`, `windows-32-xpsp3`, `windows-32-2000`, `windows-32-7sp[01]`, `windows-64-7sp[01]`. No panda-ng test covers them.
 * FreeBSD: x86_64 only. No panda-ng test covers it.
 
@@ -51,6 +51,7 @@ How returns are paired
 | mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code (a uniprocessor kernel's single `kernelsp`, without an index, counted only where the same exception entry then sets `$28` with `_THREAD_MASK`) |
 | ppc | `sc` (errors flagged in CR0.SO) | `SPRG3` (`&current->thread`) |
 | ppc64 | `sc` from 64-bit and from 32-bit tasks, `scv` | the PACA's `kstack`, at an offset from `SPRG1` decoded from the system call entry |
+| loongarch64 | `syscall` (the generic numbers, as riscv64) | the per-CPU `kernelsp`, at the per-CPU offset in `KS3`, its address decoded from `handle_syscall` and the exception entries |
 - A call the kernel restarts (the task traps again) has no return callback; its new entry gets one.
 - An `execve` that succeeds has no return callback.
 - A signal handler that runs before a call returns doesn't end it: the call returns when the handler's `rt_sigreturn` brings the task back.
@@ -69,7 +70,7 @@ APIs and Callbacks
 ------------------
 
 ### Callbacks
-The `syscalls2` plugin defines one callback for each system call in each operating system (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv64`).
+The `syscalls2` plugin defines one callback for each system call in each operating system (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv64`, `loongarch64`).
 
 Each callback is named `on_${SYSCALLNAME}_enter` for calls and `on_${SYSCALLNAME}_return` for returns. The parameters are the CPU state pointer, program counter, and then the arguments to the system call.
 

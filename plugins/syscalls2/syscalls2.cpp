@@ -124,6 +124,10 @@ target_ulong calc_retaddr_linux_arm(CPUState *cpu, target_ulong pc);
 target_ulong calc_retaddr_linux_mips(CPUState *cpu, target_ulong pc); // TODO
 target_ulong calc_retaddr_linux_riscv(CPUState *cpu, target_ulong pc);
 target_long get_return_val_riscv(CPUState *cpu);
+target_ulong calc_retaddr_linux_loongarch(CPUState *cpu, target_ulong pc);
+target_long get_return_val_loongarch(CPUState *cpu);
+uint64_t get_64_linux_loongarch(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
+uint32_t get_32_linux_loongarch(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 target_ulong calc_retaddr_linux_ppc(CPUState *cpu, target_ulong pc);
 
 
@@ -419,6 +423,22 @@ Profile profiles[PROFILE_LAST] = {
         .windows_return_addr_register = -1,
         .windows_arg_offset = -1,
         .syscall_interrupt_number = 0x0,
+    },
+    {   /* PROFILE_LINUX_LOONGARCH64 */
+        .table = &sc2_table_linux_loongarch64,
+        .get_return_val = get_return_val_loongarch,
+        .calc_retaddr = calc_retaddr_linux_loongarch,
+        .get_32 = get_32_linux_loongarch,
+        .get_s32 = get_s32_generic,
+        .get_64 = get_64_linux_loongarch,
+        .get_s64 = get_s64_generic,
+        .get_return_32 = get_32_linux_loongarch,
+        .get_return_s32 = get_return_s32_generic,
+        .get_return_64 = get_64_linux_loongarch,
+        .get_return_s64 = get_return_s64_generic,
+        .windows_return_addr_register = -1,
+        .windows_arg_offset = -1,
+        .syscall_interrupt_number = -1,
     }
 };
 
@@ -472,6 +492,15 @@ target_long get_return_val_riscv(CPUState *cpu){
     // a0
     CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
     return static_cast<target_long>(env->gpr[10]);
+#endif
+    return 0;
+}
+
+target_long get_return_val_loongarch(CPUState *cpu){
+#if defined(TARGET_LOONGARCH64)
+    // a0 (r4)
+    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
+    return static_cast<target_long>(env->gpr[4]);
 #endif
     return 0;
 }
@@ -633,6 +662,11 @@ target_ulong calc_retaddr_linux_riscv(CPUState* cpu, target_ulong pc) {
     return pc + 4;
 }
 
+target_ulong calc_retaddr_linux_loongarch(CPUState* cpu, target_ulong pc) {
+    // syscall is 4 bytes; the kernel returns to ERA + 4
+    return pc + 4;
+}
+
 target_ulong calc_retaddr_linux_ppc(CPUState* cpu, target_ulong pc) {
 #if defined(TARGET_PPC)
     // We use PC+4 to grab the instruction after the syscall
@@ -762,6 +796,10 @@ uint32_t get_32_linux_riscv (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
     return (uint32_t) get_64_linux_riscv(cpu, ctx, argnum);
 }
 
+uint32_t get_32_linux_loongarch (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
+    return (uint32_t) get_64_linux_loongarch(cpu, ctx, argnum);
+}
+
 uint32_t get_32_linux_mips (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
 #ifdef TARGET_MIPS
     CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
@@ -856,6 +894,17 @@ uint64_t get_64_linux_riscv(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
     CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
     assert (argnum < 6);
     return (uint64_t) env->gpr[10 + argnum];
+#else
+    return 0;
+#endif
+}
+
+uint64_t get_64_linux_loongarch(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
+#ifdef TARGET_LOONGARCH64
+    // args in a0-a5 (r4-r9)
+    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
+    assert (argnum < 6);
+    return (uint64_t) env->gpr[4 + argnum];
 #else
     return 0;
 #endif
@@ -1069,6 +1118,9 @@ void sysinfo_load(int profile){
 #endif
 #elif defined(TARGET_RISCV64)
     arch = "riscv64";
+
+#elif defined(TARGET_LOONGARCH64)
+    arch = "loongarch64";
 
 #elif defined(TARGET_PPC)
     arch = "ppc";
@@ -1456,6 +1508,12 @@ target_ulong doesBlockContainSyscall(CPUState *cpu, struct qemu_plugin_tb *tb, i
         return pc;
     }
     return 0;
+#elif defined(TARGET_LOONGARCH64)
+    // syscall 0: 00 00 2b 00 (little endian)
+    if (size == 4 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0x2b && buf[3] == 0) {
+        return pc;
+    }
+    return 0;
 #elif defined(TARGET_PPC)
     // sc (0x44000002) or scv 0 (0x44000001, POWER9+; glibc uses it when the kernel offers it).
     // Both return to the next instruction. The bytes are in the guest's current byte order,
@@ -1662,6 +1720,13 @@ static const LinuxAbi linux_abis[SC2_NABI] = {
     { PANDA_SYSCALL_FORM_RISCV_ECALL, PROFILE_LINUX_RISCV64, 17, 10, { 10, 11, 12, 13, 14, 15 },
       0, { 93, 94, 139 }, { 221, 281 }, { 220, 435 } },
 };
+#elif defined(TARGET_LOONGARCH64)
+/* The generic numbers, as riscv64: the number in $a7 (r11), arguments in $a0-$a5, the return in
+ * $a0 */
+static const LinuxAbi linux_abis[SC2_NABI] = {
+    { PANDA_SYSCALL_FORM_LOONGARCH_SYSCALL, PROFILE_LINUX_LOONGARCH64, 11, 4, { 4, 5, 6, 7, 8, 9 },
+      0, { 93, 94, 139 }, { 221, 281 }, { 220, 435 } },
+};
 #elif defined(TARGET_MIPS)
 /*
  * One trap for every ABI: numbers 4000- are o32, 5000- n64, 6000- n32 (mips64 targets; the
@@ -1822,7 +1887,8 @@ static void syscalls2_reset_transient(void *)
 
 bool init_plugin(void *self) {
 // Don't bother if we're not on a supported target
-#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_MIPS) || defined(TARGET_RISCV64) || defined(TARGET_PPC)
+#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_MIPS) || defined(TARGET_RISCV64) || \
+    defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
     panda_arg_list *plugin_args = panda_get_args(PLUGIN_NAME);
 
     // Unused in some architectures
@@ -1867,6 +1933,10 @@ bool init_plugin(void *self) {
 #if defined(TARGET_RISCV64)
         std::cerr << PANDA_MSG "using profile for linux riscv64" << std::endl;
         default_profile = PROFILE_LINUX_RISCV64;
+#endif
+#if defined(TARGET_LOONGARCH64)
+        std::cerr << PANDA_MSG "using profile for linux loongarch64" << std::endl;
+        default_profile = PROFILE_LINUX_LOONGARCH64;
 #endif
 
 #if defined(TARGET_PPC)
@@ -1998,7 +2068,7 @@ bool init_plugin(void *self) {
         panda_unregister_callbacks(self);
         return false;
     }
-#elif defined(TARGET_RISCV32) || defined(TARGET_LOONGARCH)
+#elif defined(TARGET_RISCV32)
     fprintf(stderr,"The syscalls plugin is not currently supported on this platform.\n");
     return false;
 #else //not x86/arm/mips/ppc
