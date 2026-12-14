@@ -60,7 +60,39 @@
  * (truncated to 32 bits where it does, x32's, and on 64-bit MIPS every ABI's range), and MIPS
  * o32's indirect syscall: next() answering one ends the session, its registers back, with
  * PANDA_INJECT_EFORK. exit, exit_group, execve, execveat, sigreturn and rt_sigreturn never return
- * to the call: PANDA_INJECT_ENORETURN.
+ * to the call: as a PANDA_INJECT_CALL they are refused the same way, with PANDA_INJECT_ENORETURN.
+ *
+ * Replacing the thread's continuation (PANDA_INJECT_REPLACE). This changes the guest's execution
+ * flow: the thread does not go back to what it was doing. next() answers PANDA_INJECT_REPLACE
+ * instead of PANDA_INJECT_CALL to inject one of these as the thread's last act:
+ *   exit, exit_group   the saved registers are dropped and the session ends when the call goes
+ *                      out: done(PANDA_INJECT_EXITED); the thread (exit) or its whole process
+ *                      (exit_group) is gone. After exit_group, sessions still queued for that
+ *                      address space end with PANDA_INJECT_ECANCELED (not on MIPS and
+ *                      LoongArch, whose ASIDs name no address space across CPUs). Other threads
+ *                      of the process inside injected calls are killed there; their registers
+ *                      are dropped after the orphan time, as for any killed thread.
+ *   execve, execveat   on success the process image is replaced: when the thread is first seen
+ *                      in user mode in its new image, its saved registers are dropped and the
+ *                      session ends with done(PANDA_INJECT_EXECED). The old image's other
+ *                      threads inside injected calls are dropped (their sessions end
+ *                      PANDA_INJECT_EABANDONED) and sessions queued for the old address space
+ *                      end PANDA_INJECT_ECANCELED (not on MIPS and LoongArch). On failure execve
+ *                      returns to the call like any call: next() gets its -errno (calls counts
+ *                      it) and the session goes on; the registers go back at its end as usual.
+ *                      The thread in its new image is told by its task key: execve under
+ *                      REPLACE needs one (a syscall consumer's task locator), and is refused
+ *                      with PANDA_INJECT_EARCH at a boundary without one (LoongArch has none).
+ *                      On MIPS, whose ASIDs are per CPU, the new image is told by the token
+ *                      missing from the marker register (exec clears the registers).
+ * sigreturn and rt_sigreturn are refused under REPLACE too (PANDA_INJECT_ENORETURN): they load
+ * every register from a signal frame at the stack pointer, and the injected call runs on the
+ * thread's own stack, where no frame is (a bad one gets the thread a SIGSEGV); a host that wants
+ * the thread elsewhere sets its registers itself. fork-like calls stay PANDA_INJECT_EFORK, and
+ * a call that returns, or a number the kernel may read as two different calls, is refused with
+ * PANDA_INJECT_EINVAL. A refusal ends the session with the registers back. Without REPLACE
+ * nothing changes: these calls are refused with PANDA_INJECT_ENORETURN. Record/replay rules are
+ * the same as for any session.
  *
  * Refused at submission, with their own status: during record/replay (a recording would not
  * hold the calls; see docs/design/rr-guest-mutation-api.md), under KVM, on targets without an
@@ -82,6 +114,8 @@ struct CPUState;
 typedef enum PandaInjectStatus {
     PANDA_INJECT_OK = 0,
     PANDA_INJECT_QUEUED = 1,        /* submit: accepted; done() runs later */
+    PANDA_INJECT_EXITED = 2,        /* REPLACE: exit or exit_group went out; the thread is gone */
+    PANDA_INJECT_EXECED = 3,        /* REPLACE: execve(at) succeeded; the thread runs a new image */
     PANDA_INJECT_ETIMEDOUT = -2,    /* the target did not run in user mode in time */
     PANDA_INJECT_ECANCELED = -3,    /* cancelled, or a snapshot load, reset or shutdown came first */
     PANDA_INJECT_ERECORD = -4,      /* refused: record/replay is active */
@@ -92,7 +126,8 @@ typedef enum PandaInjectStatus {
     PANDA_INJECT_EABANDONED = -9,   /* the thread came back elsewhere (longjmp, rseq) */
     PANDA_INJECT_EFAILED = -10,     /* next() returned PANDA_INJECT_FAIL */
     PANDA_INJECT_EFORK = -11,       /* next() gave fork, vfork, clone or clone3 */
-    PANDA_INJECT_ENORETURN = -12,   /* next() gave exit, exit_group, execve(at) or sigreturn */
+    PANDA_INJECT_ENORETURN = -12,   /* next() gave exit, exit_group, execve(at) or sigreturn
+                                     * without REPLACE, or sigreturn with it */
 } PandaInjectStatus;
 
 #define PANDA_INJECT_MAX_OUTSTANDING 256
@@ -141,6 +176,9 @@ enum {
     PANDA_INJECT_AGAIN,             /* not now: the registers go back, and the session waits for
                                      * a later boundary of its target (calls stays as it is) */
     PANDA_INJECT_FAIL,              /* give up: the registers go back, done(EFAILED) */
+    PANDA_INJECT_REPLACE,           /* inject *call as the thread's last act, replacing its
+                                     * continuation: exit, exit_group, execve or execveat only.
+                                     * The registers are not put back (see above). */
 };
 
 /*
@@ -151,8 +189,8 @@ enum {
  */
 typedef int (*panda_inject_next_fn)(void *opaque, struct CPUState *cpu, PandaInjectStep *step,
                                     PandaInjectCall *call);
-/* Exactly once per accepted session: on the vCPU thread after the registers went back, or on
- * the thread that cancelled it. */
+/* Exactly once per accepted session: on the vCPU thread after the registers went back (or,
+ * under REPLACE, were dropped), or on the thread that cancelled it. */
 typedef void (*panda_inject_done_fn)(void *opaque, uint64_t id, int status);
 
 /*
@@ -191,6 +229,7 @@ typedef struct PandaInjectStats {
     uint64_t leaked;                /* threads that never came back: their registers dropped */
     uint64_t held;                  /* threads inside an injected call now */
     uint64_t queued;                /* sessions waiting now */
+    uint64_t replaced;              /* threads that exited, or exec'd, under REPLACE */
 } PandaInjectStats;
 
 void panda_inject_stats(PandaInjectStats *out);

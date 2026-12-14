@@ -39,6 +39,23 @@ is running), KVM, targets without an injector, ``fork``/``vfork``/``clone``/``cl
 would come back with the injected registers), and ``exit``/``exit_group``/``execve``/``execveat``/
 ``sigreturn``/``rt_sigreturn`` (they don't return to the call). The engine refuses those by number,
 however encoded; the generator gets :class:`InjectRefused` when it names one.
+
+Replacing the task's continuation: ``yield syscall("exit_group", 3, replace=True)`` (or
+``exit``, ``execve``, ``execveat``) changes the guest's execution flow. The task does not go back
+to what it was doing, and its saved registers are dropped:
+
+- ``exit``/``exit_group``: the session ends as the call goes out; ``session.replaced`` is
+  ``"exited"`` and the generator is closed (it never resumes).
+- ``execve``/``execveat`` that succeed: the session ends when the task is first seen in its new
+  image; ``session.replaced`` is ``"execed"``. One that fails returns to the generator like any
+  call (its -errno, or :class:`InjectFailed` with ``check=True``), and the session goes on with
+  the registers put back at its end. ``execve`` needs the task's key (syscalls2 loaded with a task
+  locator): otherwise it is refused.
+- ``sigreturn``/``rt_sigreturn`` stay refused: they would load every register from a signal frame
+  at the task's own stack pointer, where none is.
+
+``ctx.alloc`` ranges are not unmapped after a replacement: the image goes with them, except after
+a plain ``exit`` of one thread of several (``ctx.free`` them first).
 '''
 
 import threading
@@ -48,8 +65,9 @@ from .inject_numbers import ABIS, NUMBERS
 # PandaInjectStatus
 OK, QUEUED, ETIMEDOUT, ECANCELED, ERECORD, EACCEL, EARCH, EINVAL, EBUSY, EABANDONED, EFAILED, \
     EFORK, ENORETURN = 0, 1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12
+EXITED, EXECED = 2, 3       # replace=True: the thread exited, or runs a new image
 # next()'s answers
-_DONE, _CALL, _AGAIN, _FAIL = 0, 1, 2, 3
+_DONE, _CALL, _AGAIN, _FAIL, _REPLACE = 0, 1, 2, 3, 4
 TARGET_ASID, TARGET_TASK = 0, 1
 
 # 32-bit ABIs: values come back as their low 32 bits
@@ -59,6 +77,8 @@ _BITS = {"i386": 32, "arm": 32, "mips_o32": 32, "ppc": 32}
 _FORKS = {"fork", "vfork", "clone", "clone3"}
 # calls that don't return to the session
 _NORETURN = {"exit", "exit_group", "execve", "execveat", "sigreturn", "rt_sigreturn"}
+# of those, the calls replace=True allows
+_REPLACEABLE = {"exit", "exit_group", "execve", "execveat"}
 # ABIs whose kernel refills the TLB (or hash table) itself: a page table entry can be present
 # while the debug walk misses it, until the task touches the page
 _SOFT_TLB = {"mips_o32", "mips_n64", "loongarch64", "ppc", "ppc64"}
@@ -108,11 +128,12 @@ _CLASS = {ETIMEDOUT: InjectTimeout, ECANCELED: InjectCancelled, EABANDONED: Inje
 class Syscall:
     '''A call to inject: ``yield Syscall("getpid")``; HyDE's class, ``retval`` set when it is back'''
 
-    def __init__(self, name, args=None, signed=False, check=False):
+    def __init__(self, name, args=None, signed=False, check=False, replace=False):
         self.name = name
         self.args = list(args or [])
         self.signed = signed
         self.check = check
+        self.replace = replace
         self.retval = None
 
     def __repr__(self):
@@ -120,9 +141,12 @@ class Syscall:
         return r if self.retval is None else f"{r} = {self.retval}"
 
 
-def syscall(name, *args, check=False):
-    '''``yield syscall("openat", -100, path, 0)``: the call's value (``check``: raise on failure)'''
-    return Syscall(name, args, check=check)
+def syscall(name, *args, check=False, replace=False):
+    '''``yield syscall("openat", -100, path, 0)``: the call's value (``check``: raise on failure).
+
+    ``replace=True``: exit, exit_group, execve or execveat as the task's last act, replacing what
+    it was doing (its registers are not put back; see the module's documentation).'''
+    return Syscall(name, args, check=check, replace=replace)
 
 
 class Touch:
@@ -258,6 +282,7 @@ class Session:
         self.error = None
         self.calls = []             # the Syscall objects that went out, with their values
         self.ctx = None
+        self.replaced = None        # "exited" or "execed": a replace=True call took the task
         self._over = False          # the generator returned: only the cleanup's calls remain
 
     def done(self, cb):
@@ -331,9 +356,16 @@ class Session:
                                                   "injected: the child would come back with "
                                                   "the injected registers")
                 continue
-            if isinstance(name, str) and name in _NORETURN:
+            replace = getattr(y, "replace", False)
+            if isinstance(name, str) and name in _NORETURN and not replace:
                 send, throw = None, InjectRefused(f"{name}()", ENORETURN, "this call doesn't "
-                                                  "return to the session")
+                                                  "return to the session (replace=True "
+                                                  "replaces the task's continuation with it)")
+                continue
+            if isinstance(name, str) and replace and name not in _REPLACEABLE:
+                st = ENORETURN if name in _NORETURN else EINVAL
+                send, throw = None, InjectRefused(f"{name}()", st, "replace=True is for exit, "
+                                                  "exit_group, execve and execveat")
                 continue
             if isinstance(name, int):
                 nr, nargs = name, -1
@@ -356,7 +388,7 @@ class Session:
             call.nargs = nargs
             self._pending = y
             self.calls.append(y)
-            return _CALL
+            return _REPLACE if replace else _CALL
 
     def _cleanup(self, call):
         '''After the generator: unmap what ctx.alloc mapped, a call at a time, then finish'''
@@ -371,7 +403,19 @@ class Session:
 
     def _finish(self, status):
         p = self._inject._panda
-        if status != OK and self.error is None:
+        if status in (EXITED, EXECED):
+            self.replaced = "exited" if status == EXITED else "execed"
+            if status == EXECED and isinstance(self._pending, Syscall):
+                self._pending.retval = 0
+            if self._gen is not None:
+                try:
+                    self._gen.close()       # it never resumes: the task is gone
+                except Exception as e:
+                    self.error = e
+            status_ok = True
+        else:
+            status_ok = status == OK
+        if not status_ok and self.error is None:
             reason = p.ffi.string(p.libpanda.panda_inject_strerror(status)).decode()
             self.error = _CLASS.get(status, InjectRefused)("panda.inject", status, reason)
         with self._inject._lock:
@@ -486,4 +530,4 @@ class Inject:
         self._panda.libpanda.panda_inject_stats(st)
         return {k: getattr(st, k) for k in ("submitted", "calls", "restarts", "completed",
                                              "abandoned", "stale", "overframes", "leaked", "held",
-                                             "queued")}
+                                             "queued", "replaced")}
