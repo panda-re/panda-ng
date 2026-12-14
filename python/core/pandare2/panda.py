@@ -2724,8 +2724,9 @@ class Panda(TaintMixin):
         the registered task locator's current task when the locator has one, else the current
         address-space identifier (`current_asid`). It does not load the hw_proc_id plugin.
 
-        On mips Linux, with the `linux_task` locator loaded (syscalls2 and osi_linux load it,
-        or load it yourself), this is the running task's thread_info, as hw_proc_id returned.
+        On mips and loongarch64 Linux, with the `linux_task` locator loaded (syscalls2 and
+        osi_linux load it, or load it yourself), this is the running task's thread_info (on
+        mips, as hw_proc_id returned).
         Without a locator, and on the other architectures for now, it is the ASID; on mips that
         is the hardware ASID (EntryHi), which the kernel recycles, so it does not identify a
         process there. Which kind it is depends on what is loaded: compare values within one
@@ -2739,6 +2740,26 @@ class Panda(TaintMixin):
             integer: the running task's identifier (`panda_current_task_id`)
         '''
         return self.libpanda.panda_current_task_id(cpu)
+
+    def task_key(self, cpu):
+        '''
+        The current task's key, as the engine's system-call pairing reads it
+        (`panda_task_key`): the same for every system call one thread makes, different between
+        live threads. Valid at the user/kernel boundary, e.g. in a syscalls2 callback. With the
+        `linux_task` locator (syscalls2 loads it), the key is a register or a kernel word, per
+        architecture (docs/design/syscall-pairing.md); without one, the call key (address-space
+        root and user stack pointer, combined).  Outside user mode it is ("none", 0).
+
+        Args:
+            cpu (CPUState): CPUState structure
+
+        Returns:
+            tuple: (kind, key): kind is "none", "call", "reg" or "word", key an integer (0 for
+            "none")
+        '''
+        key = self.ffi.new("uint64_t *")
+        kind = self.libpanda.panda_task_key(cpu, key)
+        return ({0: "none", 1: "call", 2: "reg", 3: "word"}.get(kind, str(kind)), int(key[0]))
 
     def disas2(self, code, size):
         '''
