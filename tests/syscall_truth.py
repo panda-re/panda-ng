@@ -667,6 +667,13 @@ def run(name, progs, cmd, ncpu):
                             kind=kind, nr=int(nr), args=[int(a, 16) for a in args.split(", ")] if args else None,
                             ret=int(ret) if ret is not None else None, i=len(evs)))
         ftrace[VCPU[c]] = evs
+    if arch == "aarch64":
+        # Before syscall_get_return_value sign-extended a compat task's x0, an arm64 kernel's
+        # sys_exit reported a 32-bit task's error zero-extended (Linux 4.19, for one).
+        for evs in ftrace.values():
+            for f in evs:
+                if f["kind"] == "exit" and (1 << 32) - 4096 <= f["ret"] < (1 << 32):
+                    f["ret"] -= 1 << 32
     if arch.startswith("mips"):
         rets = [f["ret"] for evs in ftrace.values() for f in evs if f["kind"] == "exit"]
         if any(-1133 <= r < 0 for r in rets):
