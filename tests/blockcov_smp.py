@@ -10,7 +10,7 @@ blocks (a global filter, set by whichever vCPU switched last, drops some of them
 
 Arches without the expected offsets below (fastcov_<arch>.S there is the loop alone, without the
 hypercalls) check that every run has the same blocks, the entry among them, and a loop edge pair.
---smp 1 for the machines that boot one CPU (mips, ppc).
+--smp 1 for the machines that boot one CPU (MIPS without an MT SMP kernel).
 """
 import argparse
 import base64
