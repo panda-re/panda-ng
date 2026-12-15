@@ -156,7 +156,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.XDG_CACHE_HOME }}/panda-busybox
-          key: panda-busybox-${{ hashFiles('tests/busybox.sh') }}
+          key: panda-busybox-${{ hashFiles('tests/busybox.sh', 'nix/guest-riscv32.nix') }}
       # syscall_truth: syscalls2 against the guest kernel's own trace of every system call.
       # hooks: the hooks plugin (x86_64 and aarch64).
       - name: Taint, record/replay, system calls and hooks on 12 arches

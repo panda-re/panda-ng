@@ -5,7 +5,7 @@ record/replay (taint, rr) can run on every arch.
 
 Run: panda-python tests/mkbusybox.py <arch>... -o <dir> --kernels <dir> --busybox <dir>
   arch       x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc64 powerpc64le
-             riscv64 loongarch64 i386, or "all"
+             riscv32 riscv64 loongarch64 i386, or "all"
   --kernels  linux_builder's kernels, extracted (contains 6.13/); default $KERNEL_DIR. i386 has
              none: tests/busybox.sh i386 puts Debian 12's 686 kernel, the modules MODULES names and
              its ISF in debian-6.1/.
@@ -42,6 +42,7 @@ ARCHES = {
     "mips64eb": ("mips64", "vmlinux.mips64eb", "ttyS0", ["-M", "malta", "-cpu", "MIPS64R2-generic"], 64),
     "powerpc64": ("ppc64", "vmlinux.powerpc64", "hvc0", ["-M", "pseries", "-cpu", "power9"], 64),
     "powerpc64le": ("ppc64", "vmlinux.powerpc64le", "hvc0", ["-M", "pseries", "-cpu", "power9"], 64),
+    "riscv32": ("riscv32", "Image.riscv32", "ttyS0", ["-M", "virt"], 32),
     "riscv64": ("riscv64", "Image.riscv64", "ttyS0", ["-M", "virt"], 64),
     "powerpc": ("ppc", "vmlinux.powerpc", "ttyS0", ["-M", "ppce500", "-cpu", "e500mc"], 32),
     "loongarch64": ("loongarch64", "vmlinuz.efi.loongarch64", "ttyS0",

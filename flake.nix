@@ -987,6 +987,8 @@
           qemu-stock-irgate = p.qemuStockIrGate;
           python = p.pandaPython;
           default = p.plugins;
+          # tests/busybox.sh's riscv32 guest (kernel, ISF, busybox), which linux_builder doesn't ship
+          guest-riscv32 = import ./nix/guest-riscv32.nix { pkgs = nixpkgs.legacyPackages.${system}; };
           # --8<-- [start:board-example]
           # mkBoard's own check: engine/tests/modules/ext-devices.c (two devices) as a module.
           board-example = p.mkBoard {
