@@ -221,8 +221,8 @@ uint64_t current_task(CPUState *cpu) {
         // riscv keeps current in tp while in the kernel and in sscratch while in user mode (the
         // trap entry swaps them); a user tp, or a kernel tp before the swap, isn't a kernel pointer.
         CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
-        uint64_t tp = env->gpr[4];
-        ts = (env->priv != 0 /* PRV_U */ && is_kernel_ptr(tp)) ? tp : env->sscratch;
+        uint64_t tp = (target_ulong)env->gpr[4];   /* riscv32: the high half is stale */
+        ts = (env->priv != 0 /* PRV_U */ && is_kernel_ptr(tp)) ? tp : (target_ulong)env->sscratch;
         break;
     }
 #endif

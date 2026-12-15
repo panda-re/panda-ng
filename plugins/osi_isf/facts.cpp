@@ -615,7 +615,7 @@ uint64_t entry_arg(CPUState *cpu, int n) {
 #elif defined(TARGET_MIPS)
     return env->active_tc.gpr[4 + n];
 #elif defined(TARGET_RISCV)
-    return env->gpr[10 + n];
+    return (target_ulong)env->gpr[10 + n];
 #elif defined(TARGET_PPC)
     return env->gpr[3 + n];
 #elif defined(TARGET_LOONGARCH64)
