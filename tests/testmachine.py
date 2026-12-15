@@ -263,6 +263,7 @@ class Agent:
         self.size = 0
         self.hello = None
         self.order = None                   # the guest's byte order, at its first hypercall
+        self.xfer = None                    # a transfer that missed pages: [key, data, left, tries]
         panda.hypercall(MAGIC_AGENT, mutates=True)(self._hypercall)
 
     def _byte_order(self, cpu):
@@ -282,18 +283,59 @@ class Agent:
         elif op == HC_POLL:
             self.size = b
             self.ready.set()
-            if self.pending is not None:
-                req, self.pending = self.pending, None
-                self.panda.guest.write_virt(cpu, a, req)
-                ret = len(req)
+            if self.pending is not None and self._move(cpu, a, self.pending) is not None:
+                ret = len(self.pending)
+                self.pending = None
         elif op == HC_REPLY:
-            data = bytes(self.panda.virtual_memory_read(cpu, a, b)) if b else b""
+            data = self._move(cpu, a, b) if b else b""
+            if data is None:
+                self.panda.guest.set_retval(cpu, 1)     # the agent touches its buffer and asks again
+                return
             bits = self.panda.bits
             c &= (1 << bits) - 1
             status = c - (1 << bits) if c >> (bits - 1) else c
             self.result = (status, data)
             self.done.set()
         self.panda.guest.set_retval(cpu, ret)
+
+    def _move(self, cpu, addr, what):
+        """Write the bytes what to the agent's buffer at addr, or read int what bytes from it: the
+        bytes (or True), or None when a page did not translate. The host reaches user memory only
+        through the TLB on MIPS, 32-bit PowerPC and LoongArch, and a buffer of many pages may not
+        all be in it at once: the pages moved are kept, and the agent touches its buffer and makes
+        the hypercall again for the rest."""
+        write = not isinstance(what, int)
+        n = len(what) if write else what
+        key = (write, addr, n)
+        if self.xfer is None or self.xfer[0] != key:
+            try:            # all at once: the common case
+                if write:
+                    self.panda.guest.write_virt(cpu, addr, what)
+                    return True
+                return bytes(self.panda.virtual_memory_read(cpu, addr, n))
+            except ValueError:
+                pass
+            pages = range(addr & ~0xfff, addr + n, 0x1000)
+            self.xfer = [key, bytearray(what if write else n), set(pages), 0]
+        _, data, left, misses = self.xfer
+        for page in sorted(left):
+            lo, hi = max(page, addr), min(page + 0x1000, addr + n)
+            try:
+                if write:
+                    self.panda.guest.write_virt(cpu, lo, bytes(data[lo - addr:hi - addr]))
+                else:
+                    data[lo - addr:hi - addr] = self.panda.virtual_memory_read(cpu, lo, hi - lo)
+                left.discard(page)
+            except ValueError:
+                pass
+        if left:
+            self.xfer[3] = misses + 1
+            if self.xfer[3] > 1000:
+                self.xfer = None
+                raise ValueError(f"the agent's buffer at {addr:#x}: {len(left)} pages never translate")
+            return None
+        self.xfer = None
+        return True if write else bytes(data)
 
     def request(self, op, path, data=b"", mode=0o755, flags=0, offset=0, timeout=600):
         path = path.encode() if isinstance(path, str) else path

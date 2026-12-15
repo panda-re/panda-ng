@@ -8,7 +8,9 @@
  *   HELLO(buf, size, pid)    once, when ready
  *   POLL(buf, size)          the host writes a request to buf and answers its length, or 0 (the
  *                            agent sleeps 1 ms and asks again, reaping orphans)
- *   REPLY(buf, len, status)  the request's result: len bytes in buf, and a status
+ *   REPLY(buf, len, status)  the request's result: len bytes in buf, and a status; the host
+ *                            answers 1 when it could not read all of buf yet (the agent touches
+ *                            buf and asks again; the host keeps the pages it read), else 0
  * A request is struct req, then the path (or command), then the data. Ops:
  *   PUT:  write data to path with mode (append if flags & 1, else truncate); status 0 or -errno
  *   RUN:  /bin/sh -c command, stdin /dev/null, stdout and stderr to OUT; status the wait status;
@@ -186,6 +188,9 @@ void _start_c(void *sp)
             status = -22;
         }
         touch_tlb();
-        hc(HC_REPLY, (long)buf, len, status);
+        /* 1: the host could not read every page of buf (a software-refilled TLB evicted some) */
+        while (hc(HC_REPLY, (long)buf, len, status) == 1) {
+            touch_tlb();
+        }
     }
 }
