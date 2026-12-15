@@ -28,6 +28,7 @@
  *                the same handler while the program spins (the rt_sigreturn returns to the
  *                loop), then kill(getpid(), SIGUSR1) twice (it returns past the kill); each kill
  *                returns 0 once, and no rt_sigreturn returns
+ *                (8 and 9: the marker alone where clone3 is -ENOSYS, before Linux 5.3)
  *  12 execve -ENOENT: execve("/nonexistent-panda-scpaths")
  *  13 execve:    execve("/bin/true"): no return
  * Exit status (only if execve("/bin/true") fails): 100 + case.
@@ -369,17 +370,19 @@ void _start_c(void *sp)
     wait_thread();
 
     marker(8);                                      /* clone3 as fork */
+    int clone3 = 1;
     {
         u64 ca[11] = { 0, 0, 0, 0, SIGCHLD };       /* flags, pidfd, child_tid, parent_tid, exit_signal */
         r = sc(NR_clone3, (long)ca, sizeof(ca), 0, 0, 0, 0);
         if (r == 0) {
             for (;;) sc(NR_exit_group, 8, 0, 0, 0, 0, 0);
         }
-        if (r < 0 || sc(NR_wait4, r, 0, 0, 0, 0, 0) != r) die(8);
+        if (r == -ENOSYS) clone3 = 0;               /* before Linux 5.3 */
+        else if (r < 0 || sc(NR_wait4, r, 0, 0, 0, 0, 0) != r) die(8);
     }
 
     marker(9);                                      /* clone3 vfork, on the parent's stack */
-    {
+    if (clone3) {
         static u64 ca[11] = { CLONE_VM | CLONE_VFORK, 0, 0, 0, SIGCHLD };
         r = clone3_exit(ca, sizeof(ca));
         if (r < 0 || sc(NR_wait4, r, 0, 0, 0, 0, 0) != r) die(9);
