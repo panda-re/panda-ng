@@ -102,8 +102,10 @@ def empty_qcow2(file, size):
         f.truncate(4 * c)                            # L1 at cluster 3: all zero
 
 
-def build(arch, out_dir, kernels, busybox, kernel=None):
+def build(arch, out_dir, kernels, busybox, kernel=None, dtb_randomness=True):
     parch, kfile, console, machine, bits = ARCHES[arch]
+    if not dtb_randomness:
+        machine = [m + ",dtb-randomness=off" if m == "virt" else m for m in machine]
     name = f"busybox-{arch}"
     default = path.join(kernels or "", KERNEL_SUBDIR.get(arch, "6.13"), kfile)
     kernel = kernel or default
@@ -170,6 +172,11 @@ def main():
     p.add_argument("--busybox", default=os.environ.get("BUSYBOX_DIST"))
     p.add_argument("--kernel")
     p.add_argument("--no-snapshot", action="store_true")
+    # An arm64 kernel that reads /chosen/rng-seed but maps the early FDT read-only (Debian's
+    # 4.19.249, for one) faults clearing the seed, before the console is up, and panics. Without
+    # the seeds an arm64 kernel boots without KASLR.
+    p.add_argument("--no-dtb-randomness", action="store_true",
+                   help="virt machines: no rng-seed or kaslr-seed in the device tree")
     p.add_argument("--snapshot-only", help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.snapshot_only:
@@ -184,7 +191,8 @@ def main():
     import subprocess
     failed = []
     for arch in arches:
-        jpath = build(arch, a.out, a.kernels, a.busybox, a.kernel and path.abspath(a.kernel))
+        jpath = build(arch, a.out, a.kernels, a.busybox, a.kernel and path.abspath(a.kernel),
+                      dtb_randomness=not a.no_dtb_randomness)
         if a.no_snapshot:
             continue
         rc = subprocess.run([sys.executable, __file__, "x", "-o", a.out, "--snapshot-only", jpath]).returncode
