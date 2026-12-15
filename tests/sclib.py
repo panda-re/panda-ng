@@ -2,7 +2,8 @@
 syscall_unload, syscall_rr, syscall_skip): syscalls2's calls with the engine's call ids, the
 engine's pairing counters, the guest's ftrace raw_syscalls, the test programs.
 
-Only the x86_64, aarch64 (and its 32-bit tasks), arm and riscv64 register conventions are read.
+Only the x86_64, aarch64 (and its 32-bit tasks), arm, riscv64 and riscv32 register conventions are
+read.
 """
 import base64
 import importlib
@@ -25,6 +26,7 @@ CDEF = ("bool syscalls2_current_call(void *cpu, uint64_t *id, uint32_t *flags);"
 NR = {"x86_64": dict(getpid=39, getppid=110, futex=202, sleeps={35, 230}),
       "aarch64": dict(getpid=172, getppid=173, futex=98, sleeps={101, 115}),
       "riscv64": dict(getpid=172, getppid=173, futex=98, sleeps={101, 115}),
+      "riscv32": dict(getpid=172, getppid=173, futex=422, sleeps={407}),
       "arm": dict(getpid=20, getppid=64, futex=240, sleeps={162, 265, 407})}
 
 Call = namedtuple("Call", "kind cpu id flags nr args ret")
@@ -63,7 +65,7 @@ def regs(panda, cpu, abi):
         return [r[7], r[6], r[2], r[10], r[8], r[9]], r[0]
     if abi == "aarch64":
         return [env.xregs[i] for i in range(6)], env.xregs[0]
-    if abi == "riscv64":
+    if abi in ("riscv64", "riscv32"):
         return [env.gpr[10 + i] for i in range(6)], env.gpr[10]
     if abi == "arm":
         # also a 32-bit task on aarch64: AArch32 state lives in env.regs
@@ -72,7 +74,7 @@ def regs(panda, cpu, abi):
 
 
 def signed(v, abi):
-    bits = 32 if abi == "arm" else 64
+    bits = 32 if abi in ("arm", "riscv32") else 64
     v &= (1 << bits) - 1
     return v - (1 << bits) if v >> (bits - 1) else v
 

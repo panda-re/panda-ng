@@ -15,7 +15,7 @@ from testlib import Checks
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "arm", "riscv64", "mipsel", "mips", "mips64el",
+                  arches=["x86_64", "aarch64", "arm", "riscv32", "riscv64", "mipsel", "mips", "mips64el",
                           "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2", "linux_task"], variants=dict(smp=[1, 4]), timeout=900)
 

@@ -2,7 +2,7 @@
 reports, with the same number, arguments and return, on the same vCPU and in the same order.
 
 Run: panda-python tests/syscall_truth.py <images>/busybox-<arch>.json [--smp N] [--intel]
-(tests/mkbusybox.py images: x86_64, aarch64, armel, riscv64, mipsel, mipseb, mips64el, mips64eb,
+(tests/mkbusybox.py images: x86_64, aarch64, armel, riscv32, riscv64, mipsel, mipseb, mips64el, mips64eb,
 powerpc, powerpc64, powerpc64le, loongarch64; an i386 one is a 32-bit Debian kernel with busybox, made the same
 way). It runs on a tests/testmachine.py machine (built and snapshotted the first time, 4-10 s) with
 N vCPUs (default 1; the MIPS malta and PowerPC e500 machines boot one CPU); --intel makes the x86
@@ -13,7 +13,7 @@ and i386, a 32-bit program through int 0x80 and the vDSO.
 
 On these guests (Linux) syscalls2's returns come from the engine's pairing (panda/syscall-pair.h),
 keyed by task (x86_64: the per-CPU kernel stack word; i386: TSS.sp1; aarch64: SP_EL1; arm: SP_svc;
-riscv64: sscratch; MIPS: kernelsp[cpu]; ppc: SPRG3; ppc64: the PACA's kstack; loongarch64: the
+riscv64 and riscv32: sscratch; MIPS: kernelsp[cpu]; ppc: SPRG3; ppc64: the PACA's kstack; loongarch64: the
 per-CPU kernelsp at KS3's offset); on x86_64 its
 x86_64 ABI and the i386 ABIs (int 0x80, and a 32-bit task's vDSO
 entries: sysenter, and syscall from compat mode). on_all_sys_enter2 and on_all_sys_return2
@@ -91,8 +91,8 @@ from testlib import Checks, progress
 from testmachine import AGENT_ARCH, Agent, Machine, agent_key
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  arches=["x86_64", "aarch64", "arm", "i386", "riscv32", "riscv64", "mipsel", "mips",
+                          "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2"], variants=dict(smp=[1, 4], intel=[False, True]), timeout=1800)
 
 ap = argparse.ArgumentParser()
@@ -105,7 +105,7 @@ opt = ap.parse_args()
 RACE = opt.set == "races"
 
 ABI_X86_64, ABI_I386, ABI_AARCH64, ABI_ARM, ABI_RISCV64, ABI_O32, ABI_N64, ABI_PPC32, ABI_PPC64, \
-    ABI_N32, ABI_LOONGARCH64 = range(11)
+    ABI_N32, ABI_LOONGARCH64, ABI_RISCV32 = range(12)
 ENTER, RETURN = 1, 2
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 T = "/sys/kernel/tracing"
@@ -115,35 +115,36 @@ EINTR = 4
 # (rt_sigreturn), calls that don't return when they succeed (execve), vfork, and clone.
 NO_EXIT = {ABI_X86_64: {60, 231}, ABI_I386: {1, 252}, ABI_AARCH64: {93, 94}, ABI_ARM: {1, 248},
            ABI_RISCV64: {93, 94}, ABI_O32: {4001, 4246}, ABI_N64: {5058, 5205},
-           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}, ABI_N32: {6058, 6205}, ABI_LOONGARCH64: {93, 94}}
+           ABI_PPC32: {1, 234}, ABI_PPC64: {1, 234}, ABI_N32: {6058, 6205}, ABI_LOONGARCH64: {93, 94},
+           ABI_RISCV32: {93, 94}}
 SIGRETURN = {ABI_X86_64: {15}, ABI_I386: {119, 173}, ABI_AARCH64: {139}, ABI_ARM: {119, 173},
              ABI_RISCV64: {139}, ABI_O32: {4119, 4193}, ABI_N64: {5211}, ABI_PPC32: {119, 172},
-             ABI_PPC64: {119, 172}, ABI_N32: {6211}, ABI_LOONGARCH64: {139}}
+             ABI_PPC64: {119, 172}, ABI_N32: {6211}, ABI_LOONGARCH64: {139}, ABI_RISCV32: {139}}
 EXECVE = {ABI_X86_64: {59, 322}, ABI_I386: {11, 358}, ABI_AARCH64: {221, 281}, ABI_ARM: {11, 387},
           ABI_RISCV64: {221, 281}, ABI_O32: {4011, 4356}, ABI_N64: {5057, 5316},
           ABI_PPC32: {11, 362}, ABI_PPC64: {11, 362}, ABI_N32: {6057, 6320},
-          ABI_LOONGARCH64: {221, 281}}
+          ABI_LOONGARCH64: {221, 281}, ABI_RISCV32: {221, 281}}
 # Calls syscalls2's tables mark panda_noreturn: it reports no return for them, even a failed one
 SC2_NORETURN = {ABI_X86_64: {322}, ABI_I386: {11, 358}, ABI_AARCH64: set(), ABI_ARM: {11, 387},
                 ABI_RISCV64: set(), ABI_O32: {4356}, ABI_N64: set(), ABI_PPC32: set(),
-                ABI_PPC64: set(), ABI_N32: set(), ABI_LOONGARCH64: set()}
+                ABI_PPC64: set(), ABI_N32: set(), ABI_LOONGARCH64: set(), ABI_RISCV32: set()}
 VFORK = {ABI_X86_64: {58}, ABI_I386: {190}, ABI_AARCH64: set(), ABI_ARM: {190}, ABI_RISCV64: set(),
          ABI_O32: set(), ABI_N64: set(), ABI_PPC32: {189}, ABI_PPC64: {189}, ABI_N32: set(),
-         ABI_LOONGARCH64: set()}
+         ABI_LOONGARCH64: set(), ABI_RISCV32: set()}
 CLONE = {ABI_X86_64: 56, ABI_I386: 120, ABI_AARCH64: 220, ABI_ARM: 120, ABI_RISCV64: 220,
          ABI_O32: 4120, ABI_N64: 5055, ABI_PPC32: 120, ABI_PPC64: 120, ABI_N32: 6055,
-         ABI_LOONGARCH64: 220}
+         ABI_LOONGARCH64: 220, ABI_RISCV32: 220}
 CLONE3 = 435
 CLONE_VFORK = 0x4000
 ABI_GROUP = {ABI_X86_64: "x86_64 ABI", ABI_I386: "i386 ABI", ABI_AARCH64: "aarch64 ABI",
              ABI_ARM: "arm ABI", ABI_RISCV64: "riscv64 ABI", ABI_O32: "o32 ABI", ABI_N64: "n64 ABI",
              ABI_PPC32: "ppc32 ABI", ABI_PPC64: "ppc64 ABI", ABI_N32: "n32 ABI",
-             ABI_LOONGARCH64: "loongarch64 ABI"}
+             ABI_LOONGARCH64: "loongarch64 ABI", ABI_RISCV32: "riscv32 ABI"}
 # syscalls2's ProfileType (syscalls2.h) of each ABI it pairs through the engine; 0, its i386
 # profile for the vDSO's entries
 PROFILE_ABI = {12: ABI_X86_64, 1: ABI_I386, 0: ABI_I386, 3: ABI_AARCH64, 2: ABI_ARM,
                14: ABI_RISCV64, 4: ABI_O32, 6: ABI_N64, 15: ABI_PPC32, 16: ABI_PPC64, 5: ABI_N32,
-               17: ABI_LOONGARCH64}
+               17: ABI_LOONGARCH64, 18: ABI_RISCV32}
 PROFILE_VDSO = 0
 MMAP2 = 192
 CHILD = 1 << 4                          # PANDA_SYSCALL_CHILD
@@ -295,7 +296,7 @@ TYPED = ["sys_read", "sys_write", "sys_close", "sys_openat", "sys_wait4", "sys_r
 PROTOTYPES = {ABI_X86_64: ("x64", 0), ABI_I386: ("x86", 0), ABI_AARCH64: ("arm64", 0),
               ABI_ARM: ("arm", 0), ABI_RISCV64: ("riscv64", 0), ABI_O32: ("mips", 4000),
               ABI_N64: ("mips64", 5000), ABI_PPC32: ("ppc", 0), ABI_PPC64: ("ppc64", 0),
-              ABI_LOONGARCH64: ("loongarch64", 0),
+              ABI_LOONGARCH64: ("loongarch64", 0), ABI_RISCV32: ("riscv32", 0),
               ABI_N32: ("mips64n32", 6000)}
 MISSING = [0]                           # EVICT: calls with no return
 JUMPED = {}                             # RACE: calls with no return in the siglongjmp loop
@@ -434,6 +435,8 @@ class Sc2Trace:
             return ABI_ARM, False
         if arch == "riscv64":
             return ABI_RISCV64, False
+        if arch == "riscv32":
+            return ABI_RISCV32, False
         if arch == "loongarch64":
             return ABI_LOONGARCH64, False
         if arch.startswith("mips"):
@@ -462,7 +465,7 @@ class Sc2Trace:
             return a, r[0] & M32
         if abi == ABI_AARCH64:
             return [env.xregs[i] for i in range(6)], env.xregs[0]
-        if abi == ABI_RISCV64:
+        if abi in (ABI_RISCV64, ABI_RISCV32):
             return [env.gpr[10 + i] for i in range(6)], env.gpr[10]
         if abi == ABI_LOONGARCH64:
             return [env.gpr[4 + i] for i in range(6)], env.gpr[4]
@@ -629,7 +632,7 @@ def program(name, build):
 
 
 def mask_of(abi):
-    return M32 if abi in (ABI_I386, ABI_ARM, ABI_O32, ABI_PPC32, ABI_N32) else M64
+    return M32 if abi in (ABI_I386, ABI_ARM, ABI_O32, ABI_PPC32, ABI_N32, ABI_RISCV32) else M64
 
 
 def run(name, progs, cmd, ncpu):
@@ -976,10 +979,10 @@ def drive():
     R["cpu"] = agent.run("grep -m1 vendor_id /proc/cpuinfo; uname -m")[1].decode()
     ncpu = int(agent.run("nproc")[1])
     R["ncpu"] = ncpu
-    # Linux numbers its CPUs from the one it booted on. On riscv64 that is the hart OpenSBI's
+    # Linux numbers its CPUs from the one it booted on. On riscv that is the hart OpenSBI's
     # boot-hart lottery picked, so CPU 0 can be any hart; a vCPU's index is its hart id.
     VCPU.update((c, c) for c in range(ncpu))
-    if arch == "riscv64":
+    if arch in ("riscv64", "riscv32"):
         info = agent.run("cat /proc/cpuinfo")[1].decode()
         VCPU.update((int(c), int(h)) for c, h in
                     re.findall(r"^processor\s*:\s*(\d+)\s*\nhart\s*:\s*(\d+)", info, re.M))

@@ -12,7 +12,7 @@ a shell, while a shell loop runs on the other vCPU. Checks:
   a vCPU's process changes only there), the vCPU's mask (panda.proc_filter_mask) is exactly the
   filters osi's current process (pid, start time, name) satisfies, so the mask a program's first
   user instruction runs with, also after an exec into a matching name, is exact; and in user mode,
-  at fastcov's own hypercalls (x86_64, aarch64, riscv64); proc_filter_match agrees with it. A
+  at fastcov's own hypercalls (x86_64, aarch64, riscv32, riscv64); proc_filter_match agrees with it. A
   switch into a process in the middle of its exec (new name, program start not reported yet) may
   still have the old program's mask if that process's program start makes it exact;
 - proc_filter_changed runs only for a change, its old mask is the previous new mask of that vCPU,
@@ -364,7 +364,7 @@ def task_change(cpu):
 
 
 @panda.hypercall(testlib.MAGIC)
-def hypercall(cpu):     # fastcov's own hypercalls (x86_64, aarch64, riscv64): user mode, in the program
+def hypercall(cpu):     # fastcov's own hypercalls (x86_64, aarch64, riscv32, riscv64): user mode, in the program
     check(cpu, "user")
 
 

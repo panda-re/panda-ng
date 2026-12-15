@@ -27,7 +27,7 @@ starts in about a second, and tests can run in parallel.
 
 The guest console goes to console.log in the machine's private directory (Machine.tmp).
 
-Machines exist for x86_64, i386, aarch64, arm (busybox-armel), riscv64, mipsel, mips, mips64el,
+Machines exist for x86_64, i386, aarch64, arm (busybox-armel), riscv32, riscv64, mipsel, mips, mips64el,
 mips64, ppc, ppc64 (big- and little-endian) and loongarch64. An arch needs (tests/README.md, "Test machines"):
 the agent built for it (AGENT_ARCH, from tests/programs/sys.h's system layer and build.sh), and a
 mkbusybox image. The hypercall is penguin's per-arch instruction, which the
@@ -49,8 +49,8 @@ import threading
 import time
 
 PANDA_TEST = dict(area="testmachine", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "aarch64", "arm", "i386", "riscv32", "riscv64", "mipsel", "mips",
+                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
                   variants=dict(smp=[1, 4], intel=[False, True]), timeout=600)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,8 +65,8 @@ REQ = "IIIIQQ"                          # op, mode, flags, pathlen, datalen, off
 REQ_SIZE = struct.calcsize("<" + REQ)
 SNAPSHOT = "agent"
 # pandare2 arch: the agent's key in agent_programs.PROGRAMS
-AGENT_ARCH = {"x86_64": "x86_64", "aarch64": "aarch64", "arm": "arm", "i386": "i386", "riscv64": "riscv64",
-              "mipsel": "mipsel", "mips": "mips", "mips64el": "mips64el", "mips64": "mips64",
+AGENT_ARCH = {"x86_64": "x86_64", "aarch64": "aarch64", "arm": "arm", "i386": "i386", "riscv32": "riscv32",
+              "riscv64": "riscv64", "mipsel": "mipsel", "mips": "mips", "mips64el": "mips64el", "mips64": "mips64",
               "ppc": "ppc", "ppc64": "ppc64", "loongarch64": "loongarch64"}
 
 
