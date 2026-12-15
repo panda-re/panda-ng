@@ -630,7 +630,7 @@ static const PandaTaskKeyDecl LINUX_TASK_KEY = {
     PANDA_TASK_KEY_REG, PANDA_TASK_REG_ARM_SP_EL1, nullptr, nullptr,
 #elif defined(TARGET_ARM)
     PANDA_TASK_KEY_REG, PANDA_TASK_REG_ARM_SP_SVC, nullptr, nullptr,       /* SP_svc */
-#elif defined(TARGET_RISCV64)
+#elif defined(TARGET_RISCV)
     PANDA_TASK_KEY_REG, PANDA_TASK_REG_RISCV_SSCRATCH, nullptr, nullptr,   /* current */
 #elif defined(TARGET_PPC64)
     PANDA_TASK_KEY_WORD, PANDA_TASK_REG_PPC_SPRG1, ppc64_paca_word, nullptr,
