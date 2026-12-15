@@ -627,7 +627,7 @@ class Sc2Trace:
 
 trace = Sc2Trace()
 
-LINE = re.compile(r"^\s*(.*)-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+\.\d+): sys_(enter|exit): NR (-?\d+) "
+LINE = re.compile(r"^\s*(.*)-(\d+)\s+\[(\d+)\]\s+\S+\s+(\d+): sys_(enter|exit): NR (-?\d+) "
                   r"(?:\(([0-9a-f, ]*)\)|= (-?\d+))$")
 
 
@@ -663,7 +663,7 @@ def run(name, progs, cmd, ncpu):
             if not m:
                 continue
             comm, pid, cpu, ts, kind, nr, args, ret = m.groups()
-            evs.append(dict(comm=comm.strip(), pid=int(pid), cpu=VCPU[int(cpu)], ts=float(ts),
+            evs.append(dict(comm=comm.strip(), pid=int(pid), cpu=VCPU[int(cpu)], ts=int(ts),
                             kind=kind, nr=int(nr), args=[int(a, 16) for a in args.split(", ")] if args else None,
                             ret=int(ret) if ret is not None else None, i=len(evs)))
         ftrace[VCPU[c]] = evs
@@ -797,7 +797,7 @@ def check(name, ftrace, trap, lost, overrun):
         else:
             by_id[e.id].append(e)
 
-    # Each task's events in time order.
+    # Each task's events in the order they happened (the counter clock).
     tasks = defaultdict(list)
     for c, evs in ftrace.items():
         for f in evs:
@@ -1014,8 +1014,11 @@ def drive():
         VCPU.update((int(c), int(h)) for c, h in
                     re.findall(r"^processor\s*:\s*(\d+)\s*\nhart\s*:\s*(\d+)", info, re.M))
         R["harts"] = dict(VCPU)
+    # The counter clock orders the events of all CPUs. A clock can tick too coarsely for that: a
+    # 32-bit MIPS SMP kernel's sched_clock counts jiffies (4 ms), and a task that moves to another
+    # CPU within one tick would have its events merged out of order.
     agent.run(f"echo 0 > {T}/tracing_on; echo {32768 // ncpu} > {T}/buffer_size_kb; "
-              f"echo global > {T}/trace_clock; echo 8192 > {T}/saved_cmdlines_size; "
+              f"echo counter > {T}/trace_clock; echo 8192 > {T}/saved_cmdlines_size; "
               f"echo 1 > {T}/events/raw_syscalls/enable")
     for name, progs, cmd in WORKLOADS[arch]:
         st0 = trace.stats()
