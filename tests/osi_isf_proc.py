@@ -45,6 +45,7 @@ PANDA_TEST = dict(area="osi", tier="guest", fixture="busybox",
 CAPS = ["tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "current", "mappings",
         "mapping_files", "mount_paths", "heap_stack", "modules", "task_change"]
 GATES = {"[vectors]", "[vsyscall]"}     # /proc shows them, but they are no VMA of the process
+GUARD_PAGE = 4096                       # the test images' page size
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
@@ -285,7 +286,13 @@ if ok["tasks"] and ok["pid"]:
     if ok["mappings"]:
         want = sorted((lo, hi, p) for lo, hi, p in truth.get("maps", []) if p not in GATES)
         got = sorted(om or [])
-        C.check(f"mappings: /proc's ranges ({len(want)})", [w[:2] for w in want] == [g[:2] for g in got],
+        # Kernels without the stack guard gap (before 4.12, and stable kernels before its backport)
+        # keep the guard page in the stack's VMA, and /proc/<pid>/maps leaves it out
+        # (show_map_vma's stack_guard_page_start): the VMA starts one page below /proc's [stack].
+        def guard(w, g):
+            return w[2] == "[stack]" and g[1] == w[1] and w[0] - g[0] == GUARD_PAGE
+        C.check(f"mappings: /proc's ranges ({len(want)})",
+                len(want) == len(got) and all(w[:2] == g[:2] or guard(w, g) for w, g in zip(want, got)),
                 (want, got))
         pairs = list(zip(want, got))
         if ok["mapping_files"]:
