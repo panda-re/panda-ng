@@ -439,6 +439,22 @@ Profile profiles[PROFILE_LAST] = {
         .windows_return_addr_register = -1,
         .windows_arg_offset = -1,
         .syscall_interrupt_number = -1,
+    },
+    {   /* PROFILE_LINUX_RISCV32 */
+        .table = &sc2_table_linux_riscv32,
+        .get_return_val = get_return_val_riscv,
+        .calc_retaddr = calc_retaddr_linux_riscv,
+        .get_32 = get_32_linux_riscv,
+        .get_s32 = get_s32_generic,
+        .get_64 = get_64_linux_riscv,
+        .get_s64 = get_s64_generic,
+        .get_return_32 = get_32_linux_riscv,
+        .get_return_s32 = get_return_s32_generic,
+        .get_return_64 = get_64_linux_riscv,
+        .get_return_s64 = get_return_s64_generic,
+        .windows_return_addr_register = -1,
+        .windows_arg_offset = -1,
+        .syscall_interrupt_number = -1,
     }
 };
 
@@ -893,7 +909,7 @@ uint64_t get_64_linux_riscv(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
     // args in a0-a5 (x10-x15)
     CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
     assert (argnum < 6);
-    return (uint64_t) env->gpr[10 + argnum];
+    return (uint64_t)(target_ulong)env->gpr[10 + argnum];
 #else
     return 0;
 #endif
@@ -1118,6 +1134,9 @@ void sysinfo_load(int profile){
 #endif
 #elif defined(TARGET_RISCV64)
     arch = "riscv64";
+
+#elif defined(TARGET_RISCV32)
+    arch = "riscv32";
 
 #elif defined(TARGET_LOONGARCH64)
     arch = "loongarch64";
@@ -1502,7 +1521,7 @@ target_ulong doesBlockContainSyscall(CPUState *cpu, struct qemu_plugin_tb *tb, i
 
     return 0;
 
-#elif defined(TARGET_RISCV64)
+#elif defined(TARGET_RISCV)
     // ecall: 73 00 00 00 (no compressed form)
     if (size == 4 && buf[0] == 0x73 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0) {
         return pc;
@@ -1720,6 +1739,13 @@ static const LinuxAbi linux_abis[SC2_NABI] = {
     { PANDA_SYSCALL_FORM_RISCV_ECALL, PROFILE_LINUX_RISCV64, 17, 10, { 10, 11, 12, 13, 14, 15 },
       0, { 93, 94, 139 }, { 221, 281 }, { 220, 435 } },
 };
+#elif defined(TARGET_RISCV32)
+/* The generic numbers of a 32-bit kernel (no time32 calls); a 64-bit argument is two consecutive
+ * registers, the low half first */
+static const LinuxAbi linux_abis[SC2_NABI] = {
+    { PANDA_SYSCALL_FORM_RISCV_ECALL, PROFILE_LINUX_RISCV32, 17, 10, { 10, 11, 12, 13, 14, 15 },
+      0, { 93, 94, 139 }, { 221, 281 }, { 220, 435 } },
+};
 #elif defined(TARGET_LOONGARCH64)
 /* The generic numbers, as riscv64: the number in $a7 (r11), arguments in $a0-$a5, the return in
  * $a0 */
@@ -1887,7 +1913,7 @@ static void syscalls2_reset_transient(void *)
 
 bool init_plugin(void *self) {
 // Don't bother if we're not on a supported target
-#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_MIPS) || defined(TARGET_RISCV64) || \
+#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_MIPS) || defined(TARGET_RISCV) || \
     defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
     panda_arg_list *plugin_args = panda_get_args(PLUGIN_NAME);
 
@@ -1933,6 +1959,10 @@ bool init_plugin(void *self) {
 #if defined(TARGET_RISCV64)
         std::cerr << PANDA_MSG "using profile for linux riscv64" << std::endl;
         default_profile = PROFILE_LINUX_RISCV64;
+#endif
+#if defined(TARGET_RISCV32)
+        std::cerr << PANDA_MSG "using profile for linux riscv32" << std::endl;
+        default_profile = PROFILE_LINUX_RISCV32;
 #endif
 #if defined(TARGET_LOONGARCH64)
         std::cerr << PANDA_MSG "using profile for linux loongarch64" << std::endl;
@@ -2068,9 +2098,6 @@ bool init_plugin(void *self) {
         panda_unregister_callbacks(self);
         return false;
     }
-#elif defined(TARGET_RISCV32)
-    fprintf(stderr,"The syscalls plugin is not currently supported on this platform.\n");
-    return false;
 #else //not x86/arm/mips/ppc
     #error
     fprintf(stderr,"The syscalls plugin is not currently supported on this platform.\n");

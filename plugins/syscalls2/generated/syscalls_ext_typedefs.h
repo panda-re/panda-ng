@@ -63,6 +63,9 @@ void sysinfo_load_profile(int profile, syscall_info_t **syscall_info, syscall_me
 #if defined(TARGET_RISCV64)
 #include "syscalls_ext_typedefs_riscv64.h"
 #endif
+#if defined(TARGET_RISCV32)
+#include "syscalls_ext_typedefs_riscv32.h"
+#endif
 #if defined(TARGET_LOONGARCH64)
 #include "syscalls_ext_typedefs_loongarch64.h"
 #endif

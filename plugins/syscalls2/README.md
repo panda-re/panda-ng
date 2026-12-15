@@ -12,7 +12,7 @@ For adding support for a new OS or updating the existing ones, see `MAINTENANCE.
 
 The profile is selected from the guest OS name and the target. The OS name is `Panda(os_version=...)`, or the `os` of an image description passed as `Panda(generic=...)` (images written by `pandare2.mkimage` have one); its format is in `plugins/osi/README.md`. Profiles:
 
-* Linux: x86, x86_64, arm, aarch64, mips, mipsel, mips64, mips64el, ppc, ppc64, riscv64, loongarch64. Not riscv32: there the plugin refuses to load.
+* Linux: x86, x86_64, arm, aarch64, mips, mipsel, mips64, mips64el, ppc, ppc64, riscv32, riscv64, loongarch64.
 * Windows (x86 and x86_64 only): `windows-32-xpsp2`, `windows-32-xpsp3`, `windows-32-2000`, `windows-32-7sp[01]`, `windows-64-7sp[01]`. No panda-ng test covers them.
 * FreeBSD: x86_64 only. No panda-ng test covers it.
 
@@ -47,7 +47,7 @@ How returns are paired
 | i386 | `int 0x80`; `sysenter` through the vDSO | the TSS's `sp1` (4.19 and later; `sp0` before), at TR's base |
 | aarch64 | AArch64 `svc`; AArch32 `svc` (EABI) | `SP_EL1` |
 | arm | `svc` (EABI, ARM and Thumb) | `SP_svc` (r13 of SVC mode) |
-| riscv64 | `ecall` | `sscratch` (`current` while in U-mode) |
+| riscv64, riscv32 | `ecall` (riscv32: the generic numbers without the time32 calls; a 64-bit argument in two registers, the low half first) | `sscratch` (`current` while in U-mode) |
 | mips, mipsel, mips64, mips64el | `syscall`: o32 (4000-), n64 (5000-), n32 (6000-) by number; errors flagged in `$a3` | `kernelsp[cpu]`, its address, register and shift decoded from the exception entry code (a uniprocessor kernel's single `kernelsp`, without an index, counted only where the same exception entry then sets `$28` with `_THREAD_MASK`) |
 | ppc | `sc` (errors flagged in CR0.SO) | `SPRG3` (`&current->thread`) |
 | ppc64 | `sc` from 64-bit and from 32-bit tasks, `scv` | the PACA's `kstack`, at an offset from `SPRG1` decoded from the system call entry |
@@ -70,7 +70,7 @@ APIs and Callbacks
 ------------------
 
 ### Callbacks
-The `syscalls2` plugin defines one callback for each system call in each operating system (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv64`, `loongarch64`).
+The `syscalls2` plugin defines one callback for each system call in each operating system (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv32`, `riscv64`, `loongarch64`).
 
 Each callback is named `on_${SYSCALLNAME}_enter` for calls and `on_${SYSCALLNAME}_return` for returns. The parameters are the CPU state pointer, program counter, and then the arguments to the system call.
 

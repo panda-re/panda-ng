@@ -10761,6 +10761,1276 @@ SC2_SHIM(on_sys_write_return, SC2_N_sys_write, SC2_RETURN)
 SC2_SHIM(on_sys_writev_return, SC2_N_sys_writev, SC2_RETURN)
 #endif
 #endif
+#if defined(TARGET_RISCV32)
+#ifndef SC2_SHIM_ON_SYS_ACCEPT_RETURN
+#define SC2_SHIM_ON_SYS_ACCEPT_RETURN
+SC2_SHIM(on_sys_accept_return, SC2_N_sys_accept, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ACCEPT4_RETURN
+#define SC2_SHIM_ON_SYS_ACCEPT4_RETURN
+SC2_SHIM(on_sys_accept4_return, SC2_N_sys_accept4, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ACCT_RETURN
+#define SC2_SHIM_ON_SYS_ACCT_RETURN
+SC2_SHIM(on_sys_acct_return, SC2_N_sys_acct, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ADD_KEY_RETURN
+#define SC2_SHIM_ON_SYS_ADD_KEY_RETURN
+SC2_SHIM(on_sys_add_key_return, SC2_N_sys_add_key, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BIND_RETURN
+#define SC2_SHIM_ON_SYS_BIND_RETURN
+SC2_SHIM(on_sys_bind_return, SC2_N_sys_bind, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BPF_RETURN
+#define SC2_SHIM_ON_SYS_BPF_RETURN
+SC2_SHIM(on_sys_bpf_return, SC2_N_sys_bpf, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BRK_RETURN
+#define SC2_SHIM_ON_SYS_BRK_RETURN
+SC2_SHIM(on_sys_brk_return, SC2_N_sys_brk, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CACHESTAT_RETURN
+#define SC2_SHIM_ON_SYS_CACHESTAT_RETURN
+SC2_SHIM(on_sys_cachestat_return, SC2_N_sys_cachestat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CAPGET_RETURN
+#define SC2_SHIM_ON_SYS_CAPGET_RETURN
+SC2_SHIM(on_sys_capget_return, SC2_N_sys_capget, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CAPSET_RETURN
+#define SC2_SHIM_ON_SYS_CAPSET_RETURN
+SC2_SHIM(on_sys_capset_return, SC2_N_sys_capset, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CHDIR_RETURN
+#define SC2_SHIM_ON_SYS_CHDIR_RETURN
+SC2_SHIM(on_sys_chdir_return, SC2_N_sys_chdir, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CHROOT_RETURN
+#define SC2_SHIM_ON_SYS_CHROOT_RETURN
+SC2_SHIM(on_sys_chroot_return, SC2_N_sys_chroot, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_ADJTIME_RETURN
+#define SC2_SHIM_ON_SYS_CLOCK_ADJTIME_RETURN
+SC2_SHIM(on_sys_clock_adjtime_return, SC2_N_sys_clock_adjtime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_GETRES_RETURN
+#define SC2_SHIM_ON_SYS_CLOCK_GETRES_RETURN
+SC2_SHIM(on_sys_clock_getres_return, SC2_N_sys_clock_getres, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_GETTIME_RETURN
+#define SC2_SHIM_ON_SYS_CLOCK_GETTIME_RETURN
+SC2_SHIM(on_sys_clock_gettime_return, SC2_N_sys_clock_gettime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_NANOSLEEP_RETURN
+#define SC2_SHIM_ON_SYS_CLOCK_NANOSLEEP_RETURN
+SC2_SHIM(on_sys_clock_nanosleep_return, SC2_N_sys_clock_nanosleep, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_SETTIME_RETURN
+#define SC2_SHIM_ON_SYS_CLOCK_SETTIME_RETURN
+SC2_SHIM(on_sys_clock_settime_return, SC2_N_sys_clock_settime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLONE_RETURN
+#define SC2_SHIM_ON_SYS_CLONE_RETURN
+SC2_SHIM(on_sys_clone_return, SC2_N_sys_clone, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLONE3_RETURN
+#define SC2_SHIM_ON_SYS_CLONE3_RETURN
+SC2_SHIM(on_sys_clone3_return, SC2_N_sys_clone3, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOSE_RETURN
+#define SC2_SHIM_ON_SYS_CLOSE_RETURN
+SC2_SHIM(on_sys_close_return, SC2_N_sys_close, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOSE_RANGE_RETURN
+#define SC2_SHIM_ON_SYS_CLOSE_RANGE_RETURN
+SC2_SHIM(on_sys_close_range_return, SC2_N_sys_close_range, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CONNECT_RETURN
+#define SC2_SHIM_ON_SYS_CONNECT_RETURN
+SC2_SHIM(on_sys_connect_return, SC2_N_sys_connect, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_COPY_FILE_RANGE_RETURN
+#define SC2_SHIM_ON_SYS_COPY_FILE_RANGE_RETURN
+SC2_SHIM(on_sys_copy_file_range_return, SC2_N_sys_copy_file_range, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DELETE_MODULE_RETURN
+#define SC2_SHIM_ON_SYS_DELETE_MODULE_RETURN
+SC2_SHIM(on_sys_delete_module_return, SC2_N_sys_delete_module, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DUP_RETURN
+#define SC2_SHIM_ON_SYS_DUP_RETURN
+SC2_SHIM(on_sys_dup_return, SC2_N_sys_dup, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DUP3_RETURN
+#define SC2_SHIM_ON_SYS_DUP3_RETURN
+SC2_SHIM(on_sys_dup3_return, SC2_N_sys_dup3, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_CREATE1_RETURN
+#define SC2_SHIM_ON_SYS_EPOLL_CREATE1_RETURN
+SC2_SHIM(on_sys_epoll_create1_return, SC2_N_sys_epoll_create1, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_CTL_RETURN
+#define SC2_SHIM_ON_SYS_EPOLL_CTL_RETURN
+SC2_SHIM(on_sys_epoll_ctl_return, SC2_N_sys_epoll_ctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_PWAIT_RETURN
+#define SC2_SHIM_ON_SYS_EPOLL_PWAIT_RETURN
+SC2_SHIM(on_sys_epoll_pwait_return, SC2_N_sys_epoll_pwait, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_PWAIT2_RETURN
+#define SC2_SHIM_ON_SYS_EPOLL_PWAIT2_RETURN
+SC2_SHIM(on_sys_epoll_pwait2_return, SC2_N_sys_epoll_pwait2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EVENTFD2_RETURN
+#define SC2_SHIM_ON_SYS_EVENTFD2_RETURN
+SC2_SHIM(on_sys_eventfd2_return, SC2_N_sys_eventfd2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXECVE_RETURN
+#define SC2_SHIM_ON_SYS_EXECVE_RETURN
+SC2_SHIM(on_sys_execve_return, SC2_N_sys_execve, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXECVEAT_RETURN
+#define SC2_SHIM_ON_SYS_EXECVEAT_RETURN
+SC2_SHIM(on_sys_execveat_return, SC2_N_sys_execveat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXIT_RETURN
+#define SC2_SHIM_ON_SYS_EXIT_RETURN
+SC2_SHIM(on_sys_exit_return, SC2_N_sys_exit, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXIT_GROUP_RETURN
+#define SC2_SHIM_ON_SYS_EXIT_GROUP_RETURN
+SC2_SHIM(on_sys_exit_group_return, SC2_N_sys_exit_group, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FACCESSAT_RETURN
+#define SC2_SHIM_ON_SYS_FACCESSAT_RETURN
+SC2_SHIM(on_sys_faccessat_return, SC2_N_sys_faccessat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FACCESSAT2_RETURN
+#define SC2_SHIM_ON_SYS_FACCESSAT2_RETURN
+SC2_SHIM(on_sys_faccessat2_return, SC2_N_sys_faccessat2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FADVISE64_64_RETURN
+#define SC2_SHIM_ON_SYS_FADVISE64_64_RETURN
+SC2_SHIM(on_sys_fadvise64_64_return, SC2_N_sys_fadvise64_64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FALLOCATE_RETURN
+#define SC2_SHIM_ON_SYS_FALLOCATE_RETURN
+SC2_SHIM(on_sys_fallocate_return, SC2_N_sys_fallocate, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FANOTIFY_INIT_RETURN
+#define SC2_SHIM_ON_SYS_FANOTIFY_INIT_RETURN
+SC2_SHIM(on_sys_fanotify_init_return, SC2_N_sys_fanotify_init, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FANOTIFY_MARK_RETURN
+#define SC2_SHIM_ON_SYS_FANOTIFY_MARK_RETURN
+SC2_SHIM(on_sys_fanotify_mark_return, SC2_N_sys_fanotify_mark, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHDIR_RETURN
+#define SC2_SHIM_ON_SYS_FCHDIR_RETURN
+SC2_SHIM(on_sys_fchdir_return, SC2_N_sys_fchdir, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMOD_RETURN
+#define SC2_SHIM_ON_SYS_FCHMOD_RETURN
+SC2_SHIM(on_sys_fchmod_return, SC2_N_sys_fchmod, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMODAT_RETURN
+#define SC2_SHIM_ON_SYS_FCHMODAT_RETURN
+SC2_SHIM(on_sys_fchmodat_return, SC2_N_sys_fchmodat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMODAT2_RETURN
+#define SC2_SHIM_ON_SYS_FCHMODAT2_RETURN
+SC2_SHIM(on_sys_fchmodat2_return, SC2_N_sys_fchmodat2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHOWN_RETURN
+#define SC2_SHIM_ON_SYS_FCHOWN_RETURN
+SC2_SHIM(on_sys_fchown_return, SC2_N_sys_fchown, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHOWNAT_RETURN
+#define SC2_SHIM_ON_SYS_FCHOWNAT_RETURN
+SC2_SHIM(on_sys_fchownat_return, SC2_N_sys_fchownat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCNTL64_RETURN
+#define SC2_SHIM_ON_SYS_FCNTL64_RETURN
+SC2_SHIM(on_sys_fcntl64_return, SC2_N_sys_fcntl64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FDATASYNC_RETURN
+#define SC2_SHIM_ON_SYS_FDATASYNC_RETURN
+SC2_SHIM(on_sys_fdatasync_return, SC2_N_sys_fdatasync, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FGETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_FGETXATTR_RETURN
+SC2_SHIM(on_sys_fgetxattr_return, SC2_N_sys_fgetxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FILE_GETATTR_RETURN
+#define SC2_SHIM_ON_SYS_FILE_GETATTR_RETURN
+SC2_SHIM(on_sys_file_getattr_return, SC2_N_sys_file_getattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FILE_SETATTR_RETURN
+#define SC2_SHIM_ON_SYS_FILE_SETATTR_RETURN
+SC2_SHIM(on_sys_file_setattr_return, SC2_N_sys_file_setattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FINIT_MODULE_RETURN
+#define SC2_SHIM_ON_SYS_FINIT_MODULE_RETURN
+SC2_SHIM(on_sys_finit_module_return, SC2_N_sys_finit_module, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FLISTXATTR_RETURN
+#define SC2_SHIM_ON_SYS_FLISTXATTR_RETURN
+SC2_SHIM(on_sys_flistxattr_return, SC2_N_sys_flistxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FLOCK_RETURN
+#define SC2_SHIM_ON_SYS_FLOCK_RETURN
+SC2_SHIM(on_sys_flock_return, SC2_N_sys_flock, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FREMOVEXATTR_RETURN
+#define SC2_SHIM_ON_SYS_FREMOVEXATTR_RETURN
+SC2_SHIM(on_sys_fremovexattr_return, SC2_N_sys_fremovexattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSCONFIG_RETURN
+#define SC2_SHIM_ON_SYS_FSCONFIG_RETURN
+SC2_SHIM(on_sys_fsconfig_return, SC2_N_sys_fsconfig, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_FSETXATTR_RETURN
+SC2_SHIM(on_sys_fsetxattr_return, SC2_N_sys_fsetxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSMOUNT_RETURN
+#define SC2_SHIM_ON_SYS_FSMOUNT_RETURN
+SC2_SHIM(on_sys_fsmount_return, SC2_N_sys_fsmount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSOPEN_RETURN
+#define SC2_SHIM_ON_SYS_FSOPEN_RETURN
+SC2_SHIM(on_sys_fsopen_return, SC2_N_sys_fsopen, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSPICK_RETURN
+#define SC2_SHIM_ON_SYS_FSPICK_RETURN
+SC2_SHIM(on_sys_fspick_return, SC2_N_sys_fspick, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSTATFS64_RETURN
+#define SC2_SHIM_ON_SYS_FSTATFS64_RETURN
+SC2_SHIM(on_sys_fstatfs64_return, SC2_N_sys_fstatfs64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSYNC_RETURN
+#define SC2_SHIM_ON_SYS_FSYNC_RETURN
+SC2_SHIM(on_sys_fsync_return, SC2_N_sys_fsync, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FTRUNCATE64_RETURN
+#define SC2_SHIM_ON_SYS_FTRUNCATE64_RETURN
+SC2_SHIM(on_sys_ftruncate64_return, SC2_N_sys_ftruncate64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_RETURN
+#define SC2_SHIM_ON_SYS_FUTEX_RETURN
+SC2_SHIM(on_sys_futex_return, SC2_N_sys_futex, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_REQUEUE_RETURN
+#define SC2_SHIM_ON_SYS_FUTEX_REQUEUE_RETURN
+SC2_SHIM(on_sys_futex_requeue_return, SC2_N_sys_futex_requeue, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAIT_RETURN
+#define SC2_SHIM_ON_SYS_FUTEX_WAIT_RETURN
+SC2_SHIM(on_sys_futex_wait_return, SC2_N_sys_futex_wait, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAITV_RETURN
+#define SC2_SHIM_ON_SYS_FUTEX_WAITV_RETURN
+SC2_SHIM(on_sys_futex_waitv_return, SC2_N_sys_futex_waitv, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAKE_RETURN
+#define SC2_SHIM_ON_SYS_FUTEX_WAKE_RETURN
+SC2_SHIM(on_sys_futex_wake_return, SC2_N_sys_futex_wake, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GET_MEMPOLICY_RETURN
+#define SC2_SHIM_ON_SYS_GET_MEMPOLICY_RETURN
+SC2_SHIM(on_sys_get_mempolicy_return, SC2_N_sys_get_mempolicy, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GET_ROBUST_LIST_RETURN
+#define SC2_SHIM_ON_SYS_GET_ROBUST_LIST_RETURN
+SC2_SHIM(on_sys_get_robust_list_return, SC2_N_sys_get_robust_list, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETCPU_RETURN
+#define SC2_SHIM_ON_SYS_GETCPU_RETURN
+SC2_SHIM(on_sys_getcpu_return, SC2_N_sys_getcpu, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETCWD_RETURN
+#define SC2_SHIM_ON_SYS_GETCWD_RETURN
+SC2_SHIM(on_sys_getcwd_return, SC2_N_sys_getcwd, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETDENTS64_RETURN
+#define SC2_SHIM_ON_SYS_GETDENTS64_RETURN
+SC2_SHIM(on_sys_getdents64_return, SC2_N_sys_getdents64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETEGID_RETURN
+#define SC2_SHIM_ON_SYS_GETEGID_RETURN
+SC2_SHIM(on_sys_getegid_return, SC2_N_sys_getegid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETEUID_RETURN
+#define SC2_SHIM_ON_SYS_GETEUID_RETURN
+SC2_SHIM(on_sys_geteuid_return, SC2_N_sys_geteuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETGID_RETURN
+#define SC2_SHIM_ON_SYS_GETGID_RETURN
+SC2_SHIM(on_sys_getgid_return, SC2_N_sys_getgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETGROUPS_RETURN
+#define SC2_SHIM_ON_SYS_GETGROUPS_RETURN
+SC2_SHIM(on_sys_getgroups_return, SC2_N_sys_getgroups, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETITIMER_RETURN
+#define SC2_SHIM_ON_SYS_GETITIMER_RETURN
+SC2_SHIM(on_sys_getitimer_return, SC2_N_sys_getitimer, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPEERNAME_RETURN
+#define SC2_SHIM_ON_SYS_GETPEERNAME_RETURN
+SC2_SHIM(on_sys_getpeername_return, SC2_N_sys_getpeername, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPGID_RETURN
+#define SC2_SHIM_ON_SYS_GETPGID_RETURN
+SC2_SHIM(on_sys_getpgid_return, SC2_N_sys_getpgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPID_RETURN
+#define SC2_SHIM_ON_SYS_GETPID_RETURN
+SC2_SHIM(on_sys_getpid_return, SC2_N_sys_getpid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPPID_RETURN
+#define SC2_SHIM_ON_SYS_GETPPID_RETURN
+SC2_SHIM(on_sys_getppid_return, SC2_N_sys_getppid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPRIORITY_RETURN
+#define SC2_SHIM_ON_SYS_GETPRIORITY_RETURN
+SC2_SHIM(on_sys_getpriority_return, SC2_N_sys_getpriority, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRANDOM_RETURN
+#define SC2_SHIM_ON_SYS_GETRANDOM_RETURN
+SC2_SHIM(on_sys_getrandom_return, SC2_N_sys_getrandom, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRESGID_RETURN
+#define SC2_SHIM_ON_SYS_GETRESGID_RETURN
+SC2_SHIM(on_sys_getresgid_return, SC2_N_sys_getresgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRESUID_RETURN
+#define SC2_SHIM_ON_SYS_GETRESUID_RETURN
+SC2_SHIM(on_sys_getresuid_return, SC2_N_sys_getresuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRUSAGE_RETURN
+#define SC2_SHIM_ON_SYS_GETRUSAGE_RETURN
+SC2_SHIM(on_sys_getrusage_return, SC2_N_sys_getrusage, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSID_RETURN
+#define SC2_SHIM_ON_SYS_GETSID_RETURN
+SC2_SHIM(on_sys_getsid_return, SC2_N_sys_getsid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSOCKNAME_RETURN
+#define SC2_SHIM_ON_SYS_GETSOCKNAME_RETURN
+SC2_SHIM(on_sys_getsockname_return, SC2_N_sys_getsockname, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSOCKOPT_RETURN
+#define SC2_SHIM_ON_SYS_GETSOCKOPT_RETURN
+SC2_SHIM(on_sys_getsockopt_return, SC2_N_sys_getsockopt, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETTID_RETURN
+#define SC2_SHIM_ON_SYS_GETTID_RETURN
+SC2_SHIM(on_sys_gettid_return, SC2_N_sys_gettid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETUID_RETURN
+#define SC2_SHIM_ON_SYS_GETUID_RETURN
+SC2_SHIM(on_sys_getuid_return, SC2_N_sys_getuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_GETXATTR_RETURN
+SC2_SHIM(on_sys_getxattr_return, SC2_N_sys_getxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETXATTRAT_RETURN
+#define SC2_SHIM_ON_SYS_GETXATTRAT_RETURN
+SC2_SHIM(on_sys_getxattrat_return, SC2_N_sys_getxattrat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INIT_MODULE_RETURN
+#define SC2_SHIM_ON_SYS_INIT_MODULE_RETURN
+SC2_SHIM(on_sys_init_module_return, SC2_N_sys_init_module, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_ADD_WATCH_RETURN
+#define SC2_SHIM_ON_SYS_INOTIFY_ADD_WATCH_RETURN
+SC2_SHIM(on_sys_inotify_add_watch_return, SC2_N_sys_inotify_add_watch, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_INIT1_RETURN
+#define SC2_SHIM_ON_SYS_INOTIFY_INIT1_RETURN
+SC2_SHIM(on_sys_inotify_init1_return, SC2_N_sys_inotify_init1, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_RM_WATCH_RETURN
+#define SC2_SHIM_ON_SYS_INOTIFY_RM_WATCH_RETURN
+SC2_SHIM(on_sys_inotify_rm_watch_return, SC2_N_sys_inotify_rm_watch, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_CANCEL_RETURN
+#define SC2_SHIM_ON_SYS_IO_CANCEL_RETURN
+SC2_SHIM(on_sys_io_cancel_return, SC2_N_sys_io_cancel, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_DESTROY_RETURN
+#define SC2_SHIM_ON_SYS_IO_DESTROY_RETURN
+SC2_SHIM(on_sys_io_destroy_return, SC2_N_sys_io_destroy, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_PGETEVENTS_RETURN
+#define SC2_SHIM_ON_SYS_IO_PGETEVENTS_RETURN
+SC2_SHIM(on_sys_io_pgetevents_return, SC2_N_sys_io_pgetevents, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_SETUP_RETURN
+#define SC2_SHIM_ON_SYS_IO_SETUP_RETURN
+SC2_SHIM(on_sys_io_setup_return, SC2_N_sys_io_setup, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_SUBMIT_RETURN
+#define SC2_SHIM_ON_SYS_IO_SUBMIT_RETURN
+SC2_SHIM(on_sys_io_submit_return, SC2_N_sys_io_submit, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_ENTER_RETURN
+#define SC2_SHIM_ON_SYS_IO_URING_ENTER_RETURN
+SC2_SHIM(on_sys_io_uring_enter_return, SC2_N_sys_io_uring_enter, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_REGISTER_RETURN
+#define SC2_SHIM_ON_SYS_IO_URING_REGISTER_RETURN
+SC2_SHIM(on_sys_io_uring_register_return, SC2_N_sys_io_uring_register, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_SETUP_RETURN
+#define SC2_SHIM_ON_SYS_IO_URING_SETUP_RETURN
+SC2_SHIM(on_sys_io_uring_setup_return, SC2_N_sys_io_uring_setup, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOCTL_RETURN
+#define SC2_SHIM_ON_SYS_IOCTL_RETURN
+SC2_SHIM(on_sys_ioctl_return, SC2_N_sys_ioctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOPRIO_GET_RETURN
+#define SC2_SHIM_ON_SYS_IOPRIO_GET_RETURN
+SC2_SHIM(on_sys_ioprio_get_return, SC2_N_sys_ioprio_get, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOPRIO_SET_RETURN
+#define SC2_SHIM_ON_SYS_IOPRIO_SET_RETURN
+SC2_SHIM(on_sys_ioprio_set_return, SC2_N_sys_ioprio_set, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KCMP_RETURN
+#define SC2_SHIM_ON_SYS_KCMP_RETURN
+SC2_SHIM(on_sys_kcmp_return, SC2_N_sys_kcmp, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEXEC_FILE_LOAD_RETURN
+#define SC2_SHIM_ON_SYS_KEXEC_FILE_LOAD_RETURN
+SC2_SHIM(on_sys_kexec_file_load_return, SC2_N_sys_kexec_file_load, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEXEC_LOAD_RETURN
+#define SC2_SHIM_ON_SYS_KEXEC_LOAD_RETURN
+SC2_SHIM(on_sys_kexec_load_return, SC2_N_sys_kexec_load, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEYCTL_RETURN
+#define SC2_SHIM_ON_SYS_KEYCTL_RETURN
+SC2_SHIM(on_sys_keyctl_return, SC2_N_sys_keyctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KILL_RETURN
+#define SC2_SHIM_ON_SYS_KILL_RETURN
+SC2_SHIM(on_sys_kill_return, SC2_N_sys_kill, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_ADD_RULE_RETURN
+#define SC2_SHIM_ON_SYS_LANDLOCK_ADD_RULE_RETURN
+SC2_SHIM(on_sys_landlock_add_rule_return, SC2_N_sys_landlock_add_rule, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_CREATE_RULESET_RETURN
+#define SC2_SHIM_ON_SYS_LANDLOCK_CREATE_RULESET_RETURN
+SC2_SHIM(on_sys_landlock_create_ruleset_return, SC2_N_sys_landlock_create_ruleset, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_RESTRICT_SELF_RETURN
+#define SC2_SHIM_ON_SYS_LANDLOCK_RESTRICT_SELF_RETURN
+SC2_SHIM(on_sys_landlock_restrict_self_return, SC2_N_sys_landlock_restrict_self, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LGETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_LGETXATTR_RETURN
+SC2_SHIM(on_sys_lgetxattr_return, SC2_N_sys_lgetxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LINKAT_RETURN
+#define SC2_SHIM_ON_SYS_LINKAT_RETURN
+SC2_SHIM(on_sys_linkat_return, SC2_N_sys_linkat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTEN_RETURN
+#define SC2_SHIM_ON_SYS_LISTEN_RETURN
+SC2_SHIM(on_sys_listen_return, SC2_N_sys_listen, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTMOUNT_RETURN
+#define SC2_SHIM_ON_SYS_LISTMOUNT_RETURN
+SC2_SHIM(on_sys_listmount_return, SC2_N_sys_listmount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTNS_RETURN
+#define SC2_SHIM_ON_SYS_LISTNS_RETURN
+SC2_SHIM(on_sys_listns_return, SC2_N_sys_listns, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTXATTR_RETURN
+#define SC2_SHIM_ON_SYS_LISTXATTR_RETURN
+SC2_SHIM(on_sys_listxattr_return, SC2_N_sys_listxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTXATTRAT_RETURN
+#define SC2_SHIM_ON_SYS_LISTXATTRAT_RETURN
+SC2_SHIM(on_sys_listxattrat_return, SC2_N_sys_listxattrat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LLISTXATTR_RETURN
+#define SC2_SHIM_ON_SYS_LLISTXATTR_RETURN
+SC2_SHIM(on_sys_llistxattr_return, SC2_N_sys_llistxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LLSEEK_RETURN
+#define SC2_SHIM_ON_SYS_LLSEEK_RETURN
+SC2_SHIM(on_sys_llseek_return, SC2_N_sys_llseek, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LOOKUP_DCOOKIE_RETURN
+#define SC2_SHIM_ON_SYS_LOOKUP_DCOOKIE_RETURN
+SC2_SHIM(on_sys_lookup_dcookie_return, SC2_N_sys_lookup_dcookie, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LREMOVEXATTR_RETURN
+#define SC2_SHIM_ON_SYS_LREMOVEXATTR_RETURN
+SC2_SHIM(on_sys_lremovexattr_return, SC2_N_sys_lremovexattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_LSETXATTR_RETURN
+SC2_SHIM(on_sys_lsetxattr_return, SC2_N_sys_lsetxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_GET_SELF_ATTR_RETURN
+#define SC2_SHIM_ON_SYS_LSM_GET_SELF_ATTR_RETURN
+SC2_SHIM(on_sys_lsm_get_self_attr_return, SC2_N_sys_lsm_get_self_attr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_LIST_MODULES_RETURN
+#define SC2_SHIM_ON_SYS_LSM_LIST_MODULES_RETURN
+SC2_SHIM(on_sys_lsm_list_modules_return, SC2_N_sys_lsm_list_modules, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_SET_SELF_ATTR_RETURN
+#define SC2_SHIM_ON_SYS_LSM_SET_SELF_ATTR_RETURN
+SC2_SHIM(on_sys_lsm_set_self_attr_return, SC2_N_sys_lsm_set_self_attr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MADVISE_RETURN
+#define SC2_SHIM_ON_SYS_MADVISE_RETURN
+SC2_SHIM(on_sys_madvise_return, SC2_N_sys_madvise, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MAP_SHADOW_STACK_RETURN
+#define SC2_SHIM_ON_SYS_MAP_SHADOW_STACK_RETURN
+SC2_SHIM(on_sys_map_shadow_stack_return, SC2_N_sys_map_shadow_stack, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MBIND_RETURN
+#define SC2_SHIM_ON_SYS_MBIND_RETURN
+SC2_SHIM(on_sys_mbind_return, SC2_N_sys_mbind, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMBARRIER_RETURN
+#define SC2_SHIM_ON_SYS_MEMBARRIER_RETURN
+SC2_SHIM(on_sys_membarrier_return, SC2_N_sys_membarrier, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMFD_CREATE_RETURN
+#define SC2_SHIM_ON_SYS_MEMFD_CREATE_RETURN
+SC2_SHIM(on_sys_memfd_create_return, SC2_N_sys_memfd_create, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMFD_SECRET_RETURN
+#define SC2_SHIM_ON_SYS_MEMFD_SECRET_RETURN
+SC2_SHIM(on_sys_memfd_secret_return, SC2_N_sys_memfd_secret, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MIGRATE_PAGES_RETURN
+#define SC2_SHIM_ON_SYS_MIGRATE_PAGES_RETURN
+SC2_SHIM(on_sys_migrate_pages_return, SC2_N_sys_migrate_pages, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MINCORE_RETURN
+#define SC2_SHIM_ON_SYS_MINCORE_RETURN
+SC2_SHIM(on_sys_mincore_return, SC2_N_sys_mincore, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MKDIRAT_RETURN
+#define SC2_SHIM_ON_SYS_MKDIRAT_RETURN
+SC2_SHIM(on_sys_mkdirat_return, SC2_N_sys_mkdirat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MKNODAT_RETURN
+#define SC2_SHIM_ON_SYS_MKNODAT_RETURN
+SC2_SHIM(on_sys_mknodat_return, SC2_N_sys_mknodat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCK_RETURN
+#define SC2_SHIM_ON_SYS_MLOCK_RETURN
+SC2_SHIM(on_sys_mlock_return, SC2_N_sys_mlock, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCK2_RETURN
+#define SC2_SHIM_ON_SYS_MLOCK2_RETURN
+SC2_SHIM(on_sys_mlock2_return, SC2_N_sys_mlock2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCKALL_RETURN
+#define SC2_SHIM_ON_SYS_MLOCKALL_RETURN
+SC2_SHIM(on_sys_mlockall_return, SC2_N_sys_mlockall, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MMAP2_RETURN
+#define SC2_SHIM_ON_SYS_MMAP2_RETURN
+SC2_SHIM(on_sys_mmap2_return, SC2_N_sys_mmap2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOUNT_RETURN
+#define SC2_SHIM_ON_SYS_MOUNT_RETURN
+SC2_SHIM(on_sys_mount_return, SC2_N_sys_mount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOUNT_SETATTR_RETURN
+#define SC2_SHIM_ON_SYS_MOUNT_SETATTR_RETURN
+SC2_SHIM(on_sys_mount_setattr_return, SC2_N_sys_mount_setattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOVE_MOUNT_RETURN
+#define SC2_SHIM_ON_SYS_MOVE_MOUNT_RETURN
+SC2_SHIM(on_sys_move_mount_return, SC2_N_sys_move_mount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOVE_PAGES_RETURN
+#define SC2_SHIM_ON_SYS_MOVE_PAGES_RETURN
+SC2_SHIM(on_sys_move_pages_return, SC2_N_sys_move_pages, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MPROTECT_RETURN
+#define SC2_SHIM_ON_SYS_MPROTECT_RETURN
+SC2_SHIM(on_sys_mprotect_return, SC2_N_sys_mprotect, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_GETSETATTR_RETURN
+#define SC2_SHIM_ON_SYS_MQ_GETSETATTR_RETURN
+SC2_SHIM(on_sys_mq_getsetattr_return, SC2_N_sys_mq_getsetattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_NOTIFY_RETURN
+#define SC2_SHIM_ON_SYS_MQ_NOTIFY_RETURN
+SC2_SHIM(on_sys_mq_notify_return, SC2_N_sys_mq_notify, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_OPEN_RETURN
+#define SC2_SHIM_ON_SYS_MQ_OPEN_RETURN
+SC2_SHIM(on_sys_mq_open_return, SC2_N_sys_mq_open, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_TIMEDRECEIVE_RETURN
+#define SC2_SHIM_ON_SYS_MQ_TIMEDRECEIVE_RETURN
+SC2_SHIM(on_sys_mq_timedreceive_return, SC2_N_sys_mq_timedreceive, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_TIMEDSEND_RETURN
+#define SC2_SHIM_ON_SYS_MQ_TIMEDSEND_RETURN
+SC2_SHIM(on_sys_mq_timedsend_return, SC2_N_sys_mq_timedsend, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_UNLINK_RETURN
+#define SC2_SHIM_ON_SYS_MQ_UNLINK_RETURN
+SC2_SHIM(on_sys_mq_unlink_return, SC2_N_sys_mq_unlink, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MREMAP_RETURN
+#define SC2_SHIM_ON_SYS_MREMAP_RETURN
+SC2_SHIM(on_sys_mremap_return, SC2_N_sys_mremap, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSEAL_RETURN
+#define SC2_SHIM_ON_SYS_MSEAL_RETURN
+SC2_SHIM(on_sys_mseal_return, SC2_N_sys_mseal, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGCTL_RETURN
+#define SC2_SHIM_ON_SYS_MSGCTL_RETURN
+SC2_SHIM(on_sys_msgctl_return, SC2_N_sys_msgctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGGET_RETURN
+#define SC2_SHIM_ON_SYS_MSGGET_RETURN
+SC2_SHIM(on_sys_msgget_return, SC2_N_sys_msgget, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGRCV_RETURN
+#define SC2_SHIM_ON_SYS_MSGRCV_RETURN
+SC2_SHIM(on_sys_msgrcv_return, SC2_N_sys_msgrcv, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGSND_RETURN
+#define SC2_SHIM_ON_SYS_MSGSND_RETURN
+SC2_SHIM(on_sys_msgsnd_return, SC2_N_sys_msgsnd, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSYNC_RETURN
+#define SC2_SHIM_ON_SYS_MSYNC_RETURN
+SC2_SHIM(on_sys_msync_return, SC2_N_sys_msync, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNLOCK_RETURN
+#define SC2_SHIM_ON_SYS_MUNLOCK_RETURN
+SC2_SHIM(on_sys_munlock_return, SC2_N_sys_munlock, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNLOCKALL_RETURN
+#define SC2_SHIM_ON_SYS_MUNLOCKALL_RETURN
+SC2_SHIM(on_sys_munlockall_return, SC2_N_sys_munlockall, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNMAP_RETURN
+#define SC2_SHIM_ON_SYS_MUNMAP_RETURN
+SC2_SHIM(on_sys_munmap_return, SC2_N_sys_munmap, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NAME_TO_HANDLE_AT_RETURN
+#define SC2_SHIM_ON_SYS_NAME_TO_HANDLE_AT_RETURN
+SC2_SHIM(on_sys_name_to_handle_at_return, SC2_N_sys_name_to_handle_at, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NEWUNAME_RETURN
+#define SC2_SHIM_ON_SYS_NEWUNAME_RETURN
+SC2_SHIM(on_sys_newuname_return, SC2_N_sys_newuname, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NFSSERVCTL_RETURN
+#define SC2_SHIM_ON_SYS_NFSSERVCTL_RETURN
+SC2_SHIM(on_sys_nfsservctl_return, SC2_N_sys_nfsservctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_BY_HANDLE_AT_RETURN
+#define SC2_SHIM_ON_SYS_OPEN_BY_HANDLE_AT_RETURN
+SC2_SHIM(on_sys_open_by_handle_at_return, SC2_N_sys_open_by_handle_at, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_TREE_RETURN
+#define SC2_SHIM_ON_SYS_OPEN_TREE_RETURN
+SC2_SHIM(on_sys_open_tree_return, SC2_N_sys_open_tree, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_TREE_ATTR_RETURN
+#define SC2_SHIM_ON_SYS_OPEN_TREE_ATTR_RETURN
+SC2_SHIM(on_sys_open_tree_attr_return, SC2_N_sys_open_tree_attr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPENAT_RETURN
+#define SC2_SHIM_ON_SYS_OPENAT_RETURN
+SC2_SHIM(on_sys_openat_return, SC2_N_sys_openat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPENAT2_RETURN
+#define SC2_SHIM_ON_SYS_OPENAT2_RETURN
+SC2_SHIM(on_sys_openat2_return, SC2_N_sys_openat2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PERF_EVENT_OPEN_RETURN
+#define SC2_SHIM_ON_SYS_PERF_EVENT_OPEN_RETURN
+SC2_SHIM(on_sys_perf_event_open_return, SC2_N_sys_perf_event_open, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PERSONALITY_RETURN
+#define SC2_SHIM_ON_SYS_PERSONALITY_RETURN
+SC2_SHIM(on_sys_personality_return, SC2_N_sys_personality, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_GETFD_RETURN
+#define SC2_SHIM_ON_SYS_PIDFD_GETFD_RETURN
+SC2_SHIM(on_sys_pidfd_getfd_return, SC2_N_sys_pidfd_getfd, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_OPEN_RETURN
+#define SC2_SHIM_ON_SYS_PIDFD_OPEN_RETURN
+SC2_SHIM(on_sys_pidfd_open_return, SC2_N_sys_pidfd_open, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_SEND_SIGNAL_RETURN
+#define SC2_SHIM_ON_SYS_PIDFD_SEND_SIGNAL_RETURN
+SC2_SHIM(on_sys_pidfd_send_signal_return, SC2_N_sys_pidfd_send_signal, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIPE2_RETURN
+#define SC2_SHIM_ON_SYS_PIPE2_RETURN
+SC2_SHIM(on_sys_pipe2_return, SC2_N_sys_pipe2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIVOT_ROOT_RETURN
+#define SC2_SHIM_ON_SYS_PIVOT_ROOT_RETURN
+SC2_SHIM(on_sys_pivot_root_return, SC2_N_sys_pivot_root, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_ALLOC_RETURN
+#define SC2_SHIM_ON_SYS_PKEY_ALLOC_RETURN
+SC2_SHIM(on_sys_pkey_alloc_return, SC2_N_sys_pkey_alloc, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_FREE_RETURN
+#define SC2_SHIM_ON_SYS_PKEY_FREE_RETURN
+SC2_SHIM(on_sys_pkey_free_return, SC2_N_sys_pkey_free, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_MPROTECT_RETURN
+#define SC2_SHIM_ON_SYS_PKEY_MPROTECT_RETURN
+SC2_SHIM(on_sys_pkey_mprotect_return, SC2_N_sys_pkey_mprotect, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PPOLL_RETURN
+#define SC2_SHIM_ON_SYS_PPOLL_RETURN
+SC2_SHIM(on_sys_ppoll_return, SC2_N_sys_ppoll, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PRCTL_RETURN
+#define SC2_SHIM_ON_SYS_PRCTL_RETURN
+SC2_SHIM(on_sys_prctl_return, SC2_N_sys_prctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREAD64_RETURN
+#define SC2_SHIM_ON_SYS_PREAD64_RETURN
+SC2_SHIM(on_sys_pread64_return, SC2_N_sys_pread64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREADV_RETURN
+#define SC2_SHIM_ON_SYS_PREADV_RETURN
+SC2_SHIM(on_sys_preadv_return, SC2_N_sys_preadv, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREADV2_RETURN
+#define SC2_SHIM_ON_SYS_PREADV2_RETURN
+SC2_SHIM(on_sys_preadv2_return, SC2_N_sys_preadv2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PRLIMIT64_RETURN
+#define SC2_SHIM_ON_SYS_PRLIMIT64_RETURN
+SC2_SHIM(on_sys_prlimit64_return, SC2_N_sys_prlimit64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_MADVISE_RETURN
+#define SC2_SHIM_ON_SYS_PROCESS_MADVISE_RETURN
+SC2_SHIM(on_sys_process_madvise_return, SC2_N_sys_process_madvise, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_MRELEASE_RETURN
+#define SC2_SHIM_ON_SYS_PROCESS_MRELEASE_RETURN
+SC2_SHIM(on_sys_process_mrelease_return, SC2_N_sys_process_mrelease, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_VM_READV_RETURN
+#define SC2_SHIM_ON_SYS_PROCESS_VM_READV_RETURN
+SC2_SHIM(on_sys_process_vm_readv_return, SC2_N_sys_process_vm_readv, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_VM_WRITEV_RETURN
+#define SC2_SHIM_ON_SYS_PROCESS_VM_WRITEV_RETURN
+SC2_SHIM(on_sys_process_vm_writev_return, SC2_N_sys_process_vm_writev, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PSELECT6_RETURN
+#define SC2_SHIM_ON_SYS_PSELECT6_RETURN
+SC2_SHIM(on_sys_pselect6_return, SC2_N_sys_pselect6, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PTRACE_RETURN
+#define SC2_SHIM_ON_SYS_PTRACE_RETURN
+SC2_SHIM(on_sys_ptrace_return, SC2_N_sys_ptrace, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITE64_RETURN
+#define SC2_SHIM_ON_SYS_PWRITE64_RETURN
+SC2_SHIM(on_sys_pwrite64_return, SC2_N_sys_pwrite64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITEV_RETURN
+#define SC2_SHIM_ON_SYS_PWRITEV_RETURN
+SC2_SHIM(on_sys_pwritev_return, SC2_N_sys_pwritev, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITEV2_RETURN
+#define SC2_SHIM_ON_SYS_PWRITEV2_RETURN
+SC2_SHIM(on_sys_pwritev2_return, SC2_N_sys_pwritev2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_QUOTACTL_RETURN
+#define SC2_SHIM_ON_SYS_QUOTACTL_RETURN
+SC2_SHIM(on_sys_quotactl_return, SC2_N_sys_quotactl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_QUOTACTL_FD_RETURN
+#define SC2_SHIM_ON_SYS_QUOTACTL_FD_RETURN
+SC2_SHIM(on_sys_quotactl_fd_return, SC2_N_sys_quotactl_fd, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READ_RETURN
+#define SC2_SHIM_ON_SYS_READ_RETURN
+SC2_SHIM(on_sys_read_return, SC2_N_sys_read, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READAHEAD_RETURN
+#define SC2_SHIM_ON_SYS_READAHEAD_RETURN
+SC2_SHIM(on_sys_readahead_return, SC2_N_sys_readahead, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READLINKAT_RETURN
+#define SC2_SHIM_ON_SYS_READLINKAT_RETURN
+SC2_SHIM(on_sys_readlinkat_return, SC2_N_sys_readlinkat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READV_RETURN
+#define SC2_SHIM_ON_SYS_READV_RETURN
+SC2_SHIM(on_sys_readv_return, SC2_N_sys_readv, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REBOOT_RETURN
+#define SC2_SHIM_ON_SYS_REBOOT_RETURN
+SC2_SHIM(on_sys_reboot_return, SC2_N_sys_reboot, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVFROM_RETURN
+#define SC2_SHIM_ON_SYS_RECVFROM_RETURN
+SC2_SHIM(on_sys_recvfrom_return, SC2_N_sys_recvfrom, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVMMSG_RETURN
+#define SC2_SHIM_ON_SYS_RECVMMSG_RETURN
+SC2_SHIM(on_sys_recvmmsg_return, SC2_N_sys_recvmmsg, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVMSG_RETURN
+#define SC2_SHIM_ON_SYS_RECVMSG_RETURN
+SC2_SHIM(on_sys_recvmsg_return, SC2_N_sys_recvmsg, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMAP_FILE_PAGES_RETURN
+#define SC2_SHIM_ON_SYS_REMAP_FILE_PAGES_RETURN
+SC2_SHIM(on_sys_remap_file_pages_return, SC2_N_sys_remap_file_pages, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMOVEXATTR_RETURN
+#define SC2_SHIM_ON_SYS_REMOVEXATTR_RETURN
+SC2_SHIM(on_sys_removexattr_return, SC2_N_sys_removexattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMOVEXATTRAT_RETURN
+#define SC2_SHIM_ON_SYS_REMOVEXATTRAT_RETURN
+SC2_SHIM(on_sys_removexattrat_return, SC2_N_sys_removexattrat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RENAMEAT2_RETURN
+#define SC2_SHIM_ON_SYS_RENAMEAT2_RETURN
+SC2_SHIM(on_sys_renameat2_return, SC2_N_sys_renameat2, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REQUEST_KEY_RETURN
+#define SC2_SHIM_ON_SYS_REQUEST_KEY_RETURN
+SC2_SHIM(on_sys_request_key_return, SC2_N_sys_request_key, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RESTART_SYSCALL_RETURN
+#define SC2_SHIM_ON_SYS_RESTART_SYSCALL_RETURN
+SC2_SHIM(on_sys_restart_syscall_return, SC2_N_sys_restart_syscall, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RISCV_FLUSH_ICACHE_RETURN
+#define SC2_SHIM_ON_SYS_RISCV_FLUSH_ICACHE_RETURN
+SC2_SHIM(on_sys_riscv_flush_icache_return, SC2_N_sys_riscv_flush_icache, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RISCV_HWPROBE_RETURN
+#define SC2_SHIM_ON_SYS_RISCV_HWPROBE_RETURN
+SC2_SHIM(on_sys_riscv_hwprobe_return, SC2_N_sys_riscv_hwprobe, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RSEQ_RETURN
+#define SC2_SHIM_ON_SYS_RSEQ_RETURN
+SC2_SHIM(on_sys_rseq_return, SC2_N_sys_rseq, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGACTION_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGACTION_RETURN
+SC2_SHIM(on_sys_rt_sigaction_return, SC2_N_sys_rt_sigaction, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGPENDING_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGPENDING_RETURN
+SC2_SHIM(on_sys_rt_sigpending_return, SC2_N_sys_rt_sigpending, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGPROCMASK_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGPROCMASK_RETURN
+SC2_SHIM(on_sys_rt_sigprocmask_return, SC2_N_sys_rt_sigprocmask, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGQUEUEINFO_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGQUEUEINFO_RETURN
+SC2_SHIM(on_sys_rt_sigqueueinfo_return, SC2_N_sys_rt_sigqueueinfo, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGRETURN_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGRETURN_RETURN
+SC2_SHIM(on_sys_rt_sigreturn_return, SC2_N_sys_rt_sigreturn, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGSUSPEND_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGSUSPEND_RETURN
+SC2_SHIM(on_sys_rt_sigsuspend_return, SC2_N_sys_rt_sigsuspend, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGTIMEDWAIT_RETURN
+#define SC2_SHIM_ON_SYS_RT_SIGTIMEDWAIT_RETURN
+SC2_SHIM(on_sys_rt_sigtimedwait_return, SC2_N_sys_rt_sigtimedwait, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_TGSIGQUEUEINFO_RETURN
+#define SC2_SHIM_ON_SYS_RT_TGSIGQUEUEINFO_RETURN
+SC2_SHIM(on_sys_rt_tgsigqueueinfo_return, SC2_N_sys_rt_tgsigqueueinfo, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MAX_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MAX_RETURN
+SC2_SHIM(on_sys_sched_get_priority_max_return, SC2_N_sys_sched_get_priority_max, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MIN_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MIN_RETURN
+SC2_SHIM(on_sys_sched_get_priority_min_return, SC2_N_sys_sched_get_priority_min, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETAFFINITY_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GETAFFINITY_RETURN
+SC2_SHIM(on_sys_sched_getaffinity_return, SC2_N_sys_sched_getaffinity, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETATTR_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GETATTR_RETURN
+SC2_SHIM(on_sys_sched_getattr_return, SC2_N_sys_sched_getattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETPARAM_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GETPARAM_RETURN
+SC2_SHIM(on_sys_sched_getparam_return, SC2_N_sys_sched_getparam, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETSCHEDULER_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_GETSCHEDULER_RETURN
+SC2_SHIM(on_sys_sched_getscheduler_return, SC2_N_sys_sched_getscheduler, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_RR_GET_INTERVAL_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_RR_GET_INTERVAL_RETURN
+SC2_SHIM(on_sys_sched_rr_get_interval_return, SC2_N_sys_sched_rr_get_interval, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETAFFINITY_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_SETAFFINITY_RETURN
+SC2_SHIM(on_sys_sched_setaffinity_return, SC2_N_sys_sched_setaffinity, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETATTR_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_SETATTR_RETURN
+SC2_SHIM(on_sys_sched_setattr_return, SC2_N_sys_sched_setattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETPARAM_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_SETPARAM_RETURN
+SC2_SHIM(on_sys_sched_setparam_return, SC2_N_sys_sched_setparam, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETSCHEDULER_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_SETSCHEDULER_RETURN
+SC2_SHIM(on_sys_sched_setscheduler_return, SC2_N_sys_sched_setscheduler, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_YIELD_RETURN
+#define SC2_SHIM_ON_SYS_SCHED_YIELD_RETURN
+SC2_SHIM(on_sys_sched_yield_return, SC2_N_sys_sched_yield, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SECCOMP_RETURN
+#define SC2_SHIM_ON_SYS_SECCOMP_RETURN
+SC2_SHIM(on_sys_seccomp_return, SC2_N_sys_seccomp, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMCTL_RETURN
+#define SC2_SHIM_ON_SYS_SEMCTL_RETURN
+SC2_SHIM(on_sys_semctl_return, SC2_N_sys_semctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMGET_RETURN
+#define SC2_SHIM_ON_SYS_SEMGET_RETURN
+SC2_SHIM(on_sys_semget_return, SC2_N_sys_semget, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMOP_RETURN
+#define SC2_SHIM_ON_SYS_SEMOP_RETURN
+SC2_SHIM(on_sys_semop_return, SC2_N_sys_semop, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMTIMEDOP_RETURN
+#define SC2_SHIM_ON_SYS_SEMTIMEDOP_RETURN
+SC2_SHIM(on_sys_semtimedop_return, SC2_N_sys_semtimedop, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDFILE64_RETURN
+#define SC2_SHIM_ON_SYS_SENDFILE64_RETURN
+SC2_SHIM(on_sys_sendfile64_return, SC2_N_sys_sendfile64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDMMSG_RETURN
+#define SC2_SHIM_ON_SYS_SENDMMSG_RETURN
+SC2_SHIM(on_sys_sendmmsg_return, SC2_N_sys_sendmmsg, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDMSG_RETURN
+#define SC2_SHIM_ON_SYS_SENDMSG_RETURN
+SC2_SHIM(on_sys_sendmsg_return, SC2_N_sys_sendmsg, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDTO_RETURN
+#define SC2_SHIM_ON_SYS_SENDTO_RETURN
+SC2_SHIM(on_sys_sendto_return, SC2_N_sys_sendto, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_MEMPOLICY_RETURN
+#define SC2_SHIM_ON_SYS_SET_MEMPOLICY_RETURN
+SC2_SHIM(on_sys_set_mempolicy_return, SC2_N_sys_set_mempolicy, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_MEMPOLICY_HOME_NODE_RETURN
+#define SC2_SHIM_ON_SYS_SET_MEMPOLICY_HOME_NODE_RETURN
+SC2_SHIM(on_sys_set_mempolicy_home_node_return, SC2_N_sys_set_mempolicy_home_node, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_ROBUST_LIST_RETURN
+#define SC2_SHIM_ON_SYS_SET_ROBUST_LIST_RETURN
+SC2_SHIM(on_sys_set_robust_list_return, SC2_N_sys_set_robust_list, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_TID_ADDRESS_RETURN
+#define SC2_SHIM_ON_SYS_SET_TID_ADDRESS_RETURN
+SC2_SHIM(on_sys_set_tid_address_return, SC2_N_sys_set_tid_address, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETDOMAINNAME_RETURN
+#define SC2_SHIM_ON_SYS_SETDOMAINNAME_RETURN
+SC2_SHIM(on_sys_setdomainname_return, SC2_N_sys_setdomainname, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETFSGID_RETURN
+#define SC2_SHIM_ON_SYS_SETFSGID_RETURN
+SC2_SHIM(on_sys_setfsgid_return, SC2_N_sys_setfsgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETFSUID_RETURN
+#define SC2_SHIM_ON_SYS_SETFSUID_RETURN
+SC2_SHIM(on_sys_setfsuid_return, SC2_N_sys_setfsuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETGID_RETURN
+#define SC2_SHIM_ON_SYS_SETGID_RETURN
+SC2_SHIM(on_sys_setgid_return, SC2_N_sys_setgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETGROUPS_RETURN
+#define SC2_SHIM_ON_SYS_SETGROUPS_RETURN
+SC2_SHIM(on_sys_setgroups_return, SC2_N_sys_setgroups, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETHOSTNAME_RETURN
+#define SC2_SHIM_ON_SYS_SETHOSTNAME_RETURN
+SC2_SHIM(on_sys_sethostname_return, SC2_N_sys_sethostname, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETITIMER_RETURN
+#define SC2_SHIM_ON_SYS_SETITIMER_RETURN
+SC2_SHIM(on_sys_setitimer_return, SC2_N_sys_setitimer, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETNS_RETURN
+#define SC2_SHIM_ON_SYS_SETNS_RETURN
+SC2_SHIM(on_sys_setns_return, SC2_N_sys_setns, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETPGID_RETURN
+#define SC2_SHIM_ON_SYS_SETPGID_RETURN
+SC2_SHIM(on_sys_setpgid_return, SC2_N_sys_setpgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETPRIORITY_RETURN
+#define SC2_SHIM_ON_SYS_SETPRIORITY_RETURN
+SC2_SHIM(on_sys_setpriority_return, SC2_N_sys_setpriority, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETREGID_RETURN
+#define SC2_SHIM_ON_SYS_SETREGID_RETURN
+SC2_SHIM(on_sys_setregid_return, SC2_N_sys_setregid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETRESGID_RETURN
+#define SC2_SHIM_ON_SYS_SETRESGID_RETURN
+SC2_SHIM(on_sys_setresgid_return, SC2_N_sys_setresgid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETRESUID_RETURN
+#define SC2_SHIM_ON_SYS_SETRESUID_RETURN
+SC2_SHIM(on_sys_setresuid_return, SC2_N_sys_setresuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETREUID_RETURN
+#define SC2_SHIM_ON_SYS_SETREUID_RETURN
+SC2_SHIM(on_sys_setreuid_return, SC2_N_sys_setreuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETSID_RETURN
+#define SC2_SHIM_ON_SYS_SETSID_RETURN
+SC2_SHIM(on_sys_setsid_return, SC2_N_sys_setsid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETSOCKOPT_RETURN
+#define SC2_SHIM_ON_SYS_SETSOCKOPT_RETURN
+SC2_SHIM(on_sys_setsockopt_return, SC2_N_sys_setsockopt, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETUID_RETURN
+#define SC2_SHIM_ON_SYS_SETUID_RETURN
+SC2_SHIM(on_sys_setuid_return, SC2_N_sys_setuid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETXATTR_RETURN
+#define SC2_SHIM_ON_SYS_SETXATTR_RETURN
+SC2_SHIM(on_sys_setxattr_return, SC2_N_sys_setxattr, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETXATTRAT_RETURN
+#define SC2_SHIM_ON_SYS_SETXATTRAT_RETURN
+SC2_SHIM(on_sys_setxattrat_return, SC2_N_sys_setxattrat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMAT_RETURN
+#define SC2_SHIM_ON_SYS_SHMAT_RETURN
+SC2_SHIM(on_sys_shmat_return, SC2_N_sys_shmat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMCTL_RETURN
+#define SC2_SHIM_ON_SYS_SHMCTL_RETURN
+SC2_SHIM(on_sys_shmctl_return, SC2_N_sys_shmctl, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMDT_RETURN
+#define SC2_SHIM_ON_SYS_SHMDT_RETURN
+SC2_SHIM(on_sys_shmdt_return, SC2_N_sys_shmdt, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMGET_RETURN
+#define SC2_SHIM_ON_SYS_SHMGET_RETURN
+SC2_SHIM(on_sys_shmget_return, SC2_N_sys_shmget, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHUTDOWN_RETURN
+#define SC2_SHIM_ON_SYS_SHUTDOWN_RETURN
+SC2_SHIM(on_sys_shutdown_return, SC2_N_sys_shutdown, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SIGALTSTACK_RETURN
+#define SC2_SHIM_ON_SYS_SIGALTSTACK_RETURN
+SC2_SHIM(on_sys_sigaltstack_return, SC2_N_sys_sigaltstack, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SIGNALFD4_RETURN
+#define SC2_SHIM_ON_SYS_SIGNALFD4_RETURN
+SC2_SHIM(on_sys_signalfd4_return, SC2_N_sys_signalfd4, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SOCKET_RETURN
+#define SC2_SHIM_ON_SYS_SOCKET_RETURN
+SC2_SHIM(on_sys_socket_return, SC2_N_sys_socket, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SOCKETPAIR_RETURN
+#define SC2_SHIM_ON_SYS_SOCKETPAIR_RETURN
+SC2_SHIM(on_sys_socketpair_return, SC2_N_sys_socketpair, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SPLICE_RETURN
+#define SC2_SHIM_ON_SYS_SPLICE_RETURN
+SC2_SHIM(on_sys_splice_return, SC2_N_sys_splice, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATFS64_RETURN
+#define SC2_SHIM_ON_SYS_STATFS64_RETURN
+SC2_SHIM(on_sys_statfs64_return, SC2_N_sys_statfs64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATMOUNT_RETURN
+#define SC2_SHIM_ON_SYS_STATMOUNT_RETURN
+SC2_SHIM(on_sys_statmount_return, SC2_N_sys_statmount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATX_RETURN
+#define SC2_SHIM_ON_SYS_STATX_RETURN
+SC2_SHIM(on_sys_statx_return, SC2_N_sys_statx, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SWAPOFF_RETURN
+#define SC2_SHIM_ON_SYS_SWAPOFF_RETURN
+SC2_SHIM(on_sys_swapoff_return, SC2_N_sys_swapoff, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SWAPON_RETURN
+#define SC2_SHIM_ON_SYS_SWAPON_RETURN
+SC2_SHIM(on_sys_swapon_return, SC2_N_sys_swapon, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYMLINKAT_RETURN
+#define SC2_SHIM_ON_SYS_SYMLINKAT_RETURN
+SC2_SHIM(on_sys_symlinkat_return, SC2_N_sys_symlinkat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNC_RETURN
+#define SC2_SHIM_ON_SYS_SYNC_RETURN
+SC2_SHIM(on_sys_sync_return, SC2_N_sys_sync, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNC_FILE_RANGE_RETURN
+#define SC2_SHIM_ON_SYS_SYNC_FILE_RANGE_RETURN
+SC2_SHIM(on_sys_sync_file_range_return, SC2_N_sys_sync_file_range, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNCFS_RETURN
+#define SC2_SHIM_ON_SYS_SYNCFS_RETURN
+SC2_SHIM(on_sys_syncfs_return, SC2_N_sys_syncfs, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYSINFO_RETURN
+#define SC2_SHIM_ON_SYS_SYSINFO_RETURN
+SC2_SHIM(on_sys_sysinfo_return, SC2_N_sys_sysinfo, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYSLOG_RETURN
+#define SC2_SHIM_ON_SYS_SYSLOG_RETURN
+SC2_SHIM(on_sys_syslog_return, SC2_N_sys_syslog, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TEE_RETURN
+#define SC2_SHIM_ON_SYS_TEE_RETURN
+SC2_SHIM(on_sys_tee_return, SC2_N_sys_tee, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TGKILL_RETURN
+#define SC2_SHIM_ON_SYS_TGKILL_RETURN
+SC2_SHIM(on_sys_tgkill_return, SC2_N_sys_tgkill, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_CREATE_RETURN
+#define SC2_SHIM_ON_SYS_TIMER_CREATE_RETURN
+SC2_SHIM(on_sys_timer_create_return, SC2_N_sys_timer_create, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_DELETE_RETURN
+#define SC2_SHIM_ON_SYS_TIMER_DELETE_RETURN
+SC2_SHIM(on_sys_timer_delete_return, SC2_N_sys_timer_delete, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_GETOVERRUN_RETURN
+#define SC2_SHIM_ON_SYS_TIMER_GETOVERRUN_RETURN
+SC2_SHIM(on_sys_timer_getoverrun_return, SC2_N_sys_timer_getoverrun, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_GETTIME_RETURN
+#define SC2_SHIM_ON_SYS_TIMER_GETTIME_RETURN
+SC2_SHIM(on_sys_timer_gettime_return, SC2_N_sys_timer_gettime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_SETTIME_RETURN
+#define SC2_SHIM_ON_SYS_TIMER_SETTIME_RETURN
+SC2_SHIM(on_sys_timer_settime_return, SC2_N_sys_timer_settime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_CREATE_RETURN
+#define SC2_SHIM_ON_SYS_TIMERFD_CREATE_RETURN
+SC2_SHIM(on_sys_timerfd_create_return, SC2_N_sys_timerfd_create, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_GETTIME_RETURN
+#define SC2_SHIM_ON_SYS_TIMERFD_GETTIME_RETURN
+SC2_SHIM(on_sys_timerfd_gettime_return, SC2_N_sys_timerfd_gettime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_SETTIME_RETURN
+#define SC2_SHIM_ON_SYS_TIMERFD_SETTIME_RETURN
+SC2_SHIM(on_sys_timerfd_settime_return, SC2_N_sys_timerfd_settime, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMES_RETURN
+#define SC2_SHIM_ON_SYS_TIMES_RETURN
+SC2_SHIM(on_sys_times_return, SC2_N_sys_times, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TKILL_RETURN
+#define SC2_SHIM_ON_SYS_TKILL_RETURN
+SC2_SHIM(on_sys_tkill_return, SC2_N_sys_tkill, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TRUNCATE64_RETURN
+#define SC2_SHIM_ON_SYS_TRUNCATE64_RETURN
+SC2_SHIM(on_sys_truncate64_return, SC2_N_sys_truncate64, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UMASK_RETURN
+#define SC2_SHIM_ON_SYS_UMASK_RETURN
+SC2_SHIM(on_sys_umask_return, SC2_N_sys_umask, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UMOUNT_RETURN
+#define SC2_SHIM_ON_SYS_UMOUNT_RETURN
+SC2_SHIM(on_sys_umount_return, SC2_N_sys_umount, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UNLINKAT_RETURN
+#define SC2_SHIM_ON_SYS_UNLINKAT_RETURN
+SC2_SHIM(on_sys_unlinkat_return, SC2_N_sys_unlinkat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UNSHARE_RETURN
+#define SC2_SHIM_ON_SYS_UNSHARE_RETURN
+SC2_SHIM(on_sys_unshare_return, SC2_N_sys_unshare, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_USERFAULTFD_RETURN
+#define SC2_SHIM_ON_SYS_USERFAULTFD_RETURN
+SC2_SHIM(on_sys_userfaultfd_return, SC2_N_sys_userfaultfd, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UTIMENSAT_RETURN
+#define SC2_SHIM_ON_SYS_UTIMENSAT_RETURN
+SC2_SHIM(on_sys_utimensat_return, SC2_N_sys_utimensat, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_VHANGUP_RETURN
+#define SC2_SHIM_ON_SYS_VHANGUP_RETURN
+SC2_SHIM(on_sys_vhangup_return, SC2_N_sys_vhangup, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_VMSPLICE_RETURN
+#define SC2_SHIM_ON_SYS_VMSPLICE_RETURN
+SC2_SHIM(on_sys_vmsplice_return, SC2_N_sys_vmsplice, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WAITID_RETURN
+#define SC2_SHIM_ON_SYS_WAITID_RETURN
+SC2_SHIM(on_sys_waitid_return, SC2_N_sys_waitid, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WRITE_RETURN
+#define SC2_SHIM_ON_SYS_WRITE_RETURN
+SC2_SHIM(on_sys_write_return, SC2_N_sys_write, SC2_RETURN)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WRITEV_RETURN
+#define SC2_SHIM_ON_SYS_WRITEV_RETURN
+SC2_SHIM(on_sys_writev_return, SC2_N_sys_writev, SC2_RETURN)
+#endif
+#endif
 #if defined(TARGET_LOONGARCH64)
 #ifndef SC2_SHIM_ON_SYS_ACCEPT_RETURN
 #define SC2_SHIM_ON_SYS_ACCEPT_RETURN
