@@ -714,6 +714,11 @@ __asm__(".text\n.globl _start\n_start:\n mr 3, 1\n clrrwi 1, 1, 4\n li 0, 0\n st
 #define SA_RESTORER 0x04000000
 #define SA_RESTART 0x10000000
 #define EINTR 4
+#if defined(__mips__)
+#define ENOSYS 89
+#else
+#define ENOSYS 38
+#endif
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #define CLONE_VM 0x100
