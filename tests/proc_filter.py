@@ -27,7 +27,7 @@ a shell, while a shell loop runs on the other vCPU. Checks:
   with pandare2's warning that osi_isf was unloaded; loaded again, status is 1, the filters match
   again, and so does the one added while it was unloaded.
 --smp 2 (tests/run's default) puts the shell loop on the other vCPU; the default is 1, as the MIPS
-and 32-bit PowerPC machines boot one CPU.
+machines without an MT SMP kernel boot one CPU (tests/README.md, "Test machines").
 
 --broken mismatch|nocurrent|noswitch: osi_isf gets a damaged ISF instead (linux_banner from
 another build; no current-task symbol; no finish_task_switch). A filter added before the ISF is

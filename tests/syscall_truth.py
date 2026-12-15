@@ -5,7 +5,7 @@ Run: panda-python tests/syscall_truth.py <images>/busybox-<arch>.json [--smp N] 
 (tests/mkbusybox.py images: x86_64, aarch64, armel, riscv32, riscv64, mipsel, mipseb, mips64el, mips64eb,
 powerpc, powerpc64, powerpc64le, loongarch64; an i386 one is a 32-bit Debian kernel with busybox, made the same
 way). It runs on a tests/testmachine.py machine (built and snapshotted the first time, 4-10 s) with
-N vCPUs (default 1; the MIPS malta and PowerPC e500 machines boot one CPU); --intel makes the x86
+N vCPUs (default 1; MIPS machines boot one CPU without an MT SMP kernel); --intel makes the x86
 CPU GenuineIntel, whose 32-bit vDSO on x86_64 enters through sysenter (the default, qemu64, is AMD:
 syscall). Programs go in and the kernel's trace comes out through the agent. 10-40 s per arch once
 the machine exists. On aarch64 the arm builds of the programs also run, as 32-bit tasks; on x86_64

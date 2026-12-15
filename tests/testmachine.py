@@ -117,6 +117,51 @@ def machine_dir(image, initrd_src, initrd, smp, intel, mem, append=""):
     return os.path.join(cache, f"{image['arch']}-smp{smp}{'-intel' if intel else ''}-{key}")
 
 
+def kernel_config(kernel):
+    """The kernel's embedded .config (CONFIG_IKCONFIG) as {name: value}, or {} without one."""
+    with open(kernel, "rb") as f:
+        data = f.read()
+    start, end = data.find(b"IKCFG_ST"), data.find(b"IKCFG_ED")
+    if start < 0 or end < start:
+        return {}
+    try:
+        text = gzip.decompress(data[start + 8:end]).decode(errors="replace")
+    except (OSError, EOFError):
+        return {}
+    return dict(line.split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
+
+
+def smp_args(arch, args, smp):
+    """The machine arguments that let an image boot `smp` vCPUs, beyond its own.
+
+    A malta's other CPUs are MT VPEs of a 34Kf: QEMU's Coherent Processing System (P5600, I6400)
+    puts every CPU in one core, which a kernel boots only through MT or R6 VPs, and the P5600
+    has neither. The kernel needs CONFIG_MIPS_MT_SMP, which needs release 2 (CONFIG_CPU_MIPS32_R2),
+    and CONFIG_NR_CPUS >= smp. The VPEs run round-robin (thread=single): QEMU's MT model halts and
+    wakes the other VPEs from the one that runs dvpe/evpe (every IPI), which races when they run
+    in threads, and leaves a VPE halted for good.
+    32-bit PowerPC kernels on ppce500 sync the timebase with a spin handshake between the CPUs
+    (smp_generic_give_timebase), which under round-robin TCG advances one step per vCPU switch
+    (TCG's 100 ms kick), so bringing up a CPU takes tens of minutes: the vCPUs run in threads
+    instead."""
+    if smp <= 1:
+        return []
+    if arch in ("mips", "mipsel"):
+        cfg = kernel_config(arg_after(args, "-kernel"))
+        r2 = cfg.get("CONFIG_CPU_MIPSR2") == "y" or cfg.get("CONFIG_CPU_MIPSR5") == "y"
+        if not r2 or cfg.get("CONFIG_MIPS_MT_SMP") != "y" or int(cfg.get("CONFIG_NR_CPUS", "1")) < smp:
+            raise NotImplementedError(
+                f"testmachine: {arch} boots one CPU with this kernel (it needs a release 2 kernel with "
+                f"CONFIG_MIPS_MT_SMP and CONFIG_NR_CPUS >= {smp}; tests/README.md, \"Test machines\")")
+        return ["-cpu", "34Kf", "-accel", "tcg,thread=single"]
+    if arch in ("mips64", "mips64el"):
+        raise NotImplementedError(f"testmachine: {arch} boots one CPU (tests/README.md, "
+                                  "\"Test machines\")")
+    if arch == "ppc":
+        return ["-accel", "tcg,thread=multi"]
+    return []
+
+
 class Machine:
     """A busybox image's machine with the agent as /init, and a cached snapshot at its start."""
 
@@ -128,10 +173,8 @@ class Machine:
         if self.arch not in AGENT_ARCH:
             raise NotImplementedError(f"testmachine: no agent for {self.arch} (tests/README.md, "
                                       "\"Test machines\")")
-        if smp > 1 and (self.arch.startswith("mips") or self.arch == "ppc"):
-            raise NotImplementedError(f"testmachine: {self.arch} boots one CPU (tests/README.md, "
-                                      "\"Test machines\")")
         args = list(self.image["extra_args"])
+        self.smp_args = smp_args(self.arch, args, smp)
         self.initrd_src = arg_after(args, "-initrd")
         if not self.initrd_src or not arg_after(args, "-kernel"):
             raise ValueError(f"{image}: not a tests/mkbusybox.py image (no -kernel and -initrd)")
@@ -151,7 +194,10 @@ class Machine:
         args[args.index("-initrd") + 1] = initrd
         if self.append:
             args[args.index("-append") + 1] += " " + self.append
-        args += ["-smp", str(self.smp), "-serial", f"file:{console}"]
+        if "-cpu" in self.smp_args and "-cpu" in args:
+            i = args.index("-cpu")
+            del args[i:i + 2]
+        args += self.smp_args + ["-smp", str(self.smp), "-serial", f"file:{console}"]
         if self.intel:
             args += ["-cpu", "qemu64,vendor=GenuineIntel"]
         return args
@@ -385,6 +431,7 @@ def _snap(spec):
     m.image, m.initrd_src, m.arch, m.smp, m.intel, m.mem, m.append, m.dir, m.tmp = (
         s["image"], s["initrd_src"], s["image"]["arch"], s["smp"], s["intel"], s["mem"], s["append"],
         s["dir"], None)
+    m.smp_args = smp_args(m.arch, list(m.image["extra_args"]), m.smp)
     panda = Panda(generic=m.generic(os.path.join(m.dir, "snapshot.qcow2"),
                                     os.path.join(m.dir, "console.log")))
     agent = Agent(panda)
@@ -399,6 +446,9 @@ def _snap(spec):
         panda.end_analysis()
 
     panda.run()
+    if not failed and not agent.ready.is_set():
+        # the guest stopped first (e.g. a kernel panic with panic=-1 and no reboot)
+        failed.append(f"the guest stopped before the agent polled (console: {m.dir}/console.log)")
     if failed:
         sys.exit(failed[0])
 
