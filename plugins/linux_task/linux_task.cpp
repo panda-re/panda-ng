@@ -309,8 +309,11 @@ static MipsKsp mips_find_kernelsp(void)
             }
         }
     }
+    /* A relocatable kernel (CONFIG_RELOCATABLE) copies itself higher and runs there, the image it
+     * was loaded as staying in memory: its text has the same sequences, and its kernelsp was set
+     * once, at boot. Of the addresses found as often, the highest is the running kernel's. */
     for (auto &kv : seen) {
-        if (kv.second > n) {
+        if (kv.second >= n) {
             n = kv.second;
             best = { std::get<0>(kv.first), std::get<1>(kv.first), std::get<2>(kv.first), 0 };
         }
@@ -326,7 +329,7 @@ static MipsKsp mips_find_kernelsp(void)
     /* no SMP entry sequence at all: a uniprocessor kernel's single kernelsp, from the entries
      * that set $28 with the kernel's mask */
     for (auto &kv : up_seen) {
-        if (seen.empty() && kv.first.second == tmask && kv.second > n) {
+        if (seen.empty() && kv.first.second == tmask && kv.second >= n) {
             n = kv.second;
             best = { kv.first.first, 0, 0, 0 };
         }
