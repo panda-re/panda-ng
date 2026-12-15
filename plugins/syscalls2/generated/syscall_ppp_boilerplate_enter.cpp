@@ -10761,6 +10761,1276 @@ SC2_SHIM(on_sys_write_enter, SC2_N_sys_write, SC2_ENTER)
 SC2_SHIM(on_sys_writev_enter, SC2_N_sys_writev, SC2_ENTER)
 #endif
 #endif
+#if defined(TARGET_RISCV32)
+#ifndef SC2_SHIM_ON_SYS_ACCEPT_ENTER
+#define SC2_SHIM_ON_SYS_ACCEPT_ENTER
+SC2_SHIM(on_sys_accept_enter, SC2_N_sys_accept, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ACCEPT4_ENTER
+#define SC2_SHIM_ON_SYS_ACCEPT4_ENTER
+SC2_SHIM(on_sys_accept4_enter, SC2_N_sys_accept4, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ACCT_ENTER
+#define SC2_SHIM_ON_SYS_ACCT_ENTER
+SC2_SHIM(on_sys_acct_enter, SC2_N_sys_acct, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_ADD_KEY_ENTER
+#define SC2_SHIM_ON_SYS_ADD_KEY_ENTER
+SC2_SHIM(on_sys_add_key_enter, SC2_N_sys_add_key, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BIND_ENTER
+#define SC2_SHIM_ON_SYS_BIND_ENTER
+SC2_SHIM(on_sys_bind_enter, SC2_N_sys_bind, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BPF_ENTER
+#define SC2_SHIM_ON_SYS_BPF_ENTER
+SC2_SHIM(on_sys_bpf_enter, SC2_N_sys_bpf, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_BRK_ENTER
+#define SC2_SHIM_ON_SYS_BRK_ENTER
+SC2_SHIM(on_sys_brk_enter, SC2_N_sys_brk, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CACHESTAT_ENTER
+#define SC2_SHIM_ON_SYS_CACHESTAT_ENTER
+SC2_SHIM(on_sys_cachestat_enter, SC2_N_sys_cachestat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CAPGET_ENTER
+#define SC2_SHIM_ON_SYS_CAPGET_ENTER
+SC2_SHIM(on_sys_capget_enter, SC2_N_sys_capget, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CAPSET_ENTER
+#define SC2_SHIM_ON_SYS_CAPSET_ENTER
+SC2_SHIM(on_sys_capset_enter, SC2_N_sys_capset, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CHDIR_ENTER
+#define SC2_SHIM_ON_SYS_CHDIR_ENTER
+SC2_SHIM(on_sys_chdir_enter, SC2_N_sys_chdir, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CHROOT_ENTER
+#define SC2_SHIM_ON_SYS_CHROOT_ENTER
+SC2_SHIM(on_sys_chroot_enter, SC2_N_sys_chroot, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_ADJTIME_ENTER
+#define SC2_SHIM_ON_SYS_CLOCK_ADJTIME_ENTER
+SC2_SHIM(on_sys_clock_adjtime_enter, SC2_N_sys_clock_adjtime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_GETRES_ENTER
+#define SC2_SHIM_ON_SYS_CLOCK_GETRES_ENTER
+SC2_SHIM(on_sys_clock_getres_enter, SC2_N_sys_clock_getres, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_GETTIME_ENTER
+#define SC2_SHIM_ON_SYS_CLOCK_GETTIME_ENTER
+SC2_SHIM(on_sys_clock_gettime_enter, SC2_N_sys_clock_gettime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_NANOSLEEP_ENTER
+#define SC2_SHIM_ON_SYS_CLOCK_NANOSLEEP_ENTER
+SC2_SHIM(on_sys_clock_nanosleep_enter, SC2_N_sys_clock_nanosleep, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOCK_SETTIME_ENTER
+#define SC2_SHIM_ON_SYS_CLOCK_SETTIME_ENTER
+SC2_SHIM(on_sys_clock_settime_enter, SC2_N_sys_clock_settime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLONE_ENTER
+#define SC2_SHIM_ON_SYS_CLONE_ENTER
+SC2_SHIM(on_sys_clone_enter, SC2_N_sys_clone, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLONE3_ENTER
+#define SC2_SHIM_ON_SYS_CLONE3_ENTER
+SC2_SHIM(on_sys_clone3_enter, SC2_N_sys_clone3, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOSE_ENTER
+#define SC2_SHIM_ON_SYS_CLOSE_ENTER
+SC2_SHIM(on_sys_close_enter, SC2_N_sys_close, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CLOSE_RANGE_ENTER
+#define SC2_SHIM_ON_SYS_CLOSE_RANGE_ENTER
+SC2_SHIM(on_sys_close_range_enter, SC2_N_sys_close_range, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_CONNECT_ENTER
+#define SC2_SHIM_ON_SYS_CONNECT_ENTER
+SC2_SHIM(on_sys_connect_enter, SC2_N_sys_connect, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_COPY_FILE_RANGE_ENTER
+#define SC2_SHIM_ON_SYS_COPY_FILE_RANGE_ENTER
+SC2_SHIM(on_sys_copy_file_range_enter, SC2_N_sys_copy_file_range, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DELETE_MODULE_ENTER
+#define SC2_SHIM_ON_SYS_DELETE_MODULE_ENTER
+SC2_SHIM(on_sys_delete_module_enter, SC2_N_sys_delete_module, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DUP_ENTER
+#define SC2_SHIM_ON_SYS_DUP_ENTER
+SC2_SHIM(on_sys_dup_enter, SC2_N_sys_dup, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_DUP3_ENTER
+#define SC2_SHIM_ON_SYS_DUP3_ENTER
+SC2_SHIM(on_sys_dup3_enter, SC2_N_sys_dup3, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_CREATE1_ENTER
+#define SC2_SHIM_ON_SYS_EPOLL_CREATE1_ENTER
+SC2_SHIM(on_sys_epoll_create1_enter, SC2_N_sys_epoll_create1, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_CTL_ENTER
+#define SC2_SHIM_ON_SYS_EPOLL_CTL_ENTER
+SC2_SHIM(on_sys_epoll_ctl_enter, SC2_N_sys_epoll_ctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_PWAIT_ENTER
+#define SC2_SHIM_ON_SYS_EPOLL_PWAIT_ENTER
+SC2_SHIM(on_sys_epoll_pwait_enter, SC2_N_sys_epoll_pwait, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EPOLL_PWAIT2_ENTER
+#define SC2_SHIM_ON_SYS_EPOLL_PWAIT2_ENTER
+SC2_SHIM(on_sys_epoll_pwait2_enter, SC2_N_sys_epoll_pwait2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EVENTFD2_ENTER
+#define SC2_SHIM_ON_SYS_EVENTFD2_ENTER
+SC2_SHIM(on_sys_eventfd2_enter, SC2_N_sys_eventfd2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXECVE_ENTER
+#define SC2_SHIM_ON_SYS_EXECVE_ENTER
+SC2_SHIM(on_sys_execve_enter, SC2_N_sys_execve, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXECVEAT_ENTER
+#define SC2_SHIM_ON_SYS_EXECVEAT_ENTER
+SC2_SHIM(on_sys_execveat_enter, SC2_N_sys_execveat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXIT_ENTER
+#define SC2_SHIM_ON_SYS_EXIT_ENTER
+SC2_SHIM(on_sys_exit_enter, SC2_N_sys_exit, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_EXIT_GROUP_ENTER
+#define SC2_SHIM_ON_SYS_EXIT_GROUP_ENTER
+SC2_SHIM(on_sys_exit_group_enter, SC2_N_sys_exit_group, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FACCESSAT_ENTER
+#define SC2_SHIM_ON_SYS_FACCESSAT_ENTER
+SC2_SHIM(on_sys_faccessat_enter, SC2_N_sys_faccessat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FACCESSAT2_ENTER
+#define SC2_SHIM_ON_SYS_FACCESSAT2_ENTER
+SC2_SHIM(on_sys_faccessat2_enter, SC2_N_sys_faccessat2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FADVISE64_64_ENTER
+#define SC2_SHIM_ON_SYS_FADVISE64_64_ENTER
+SC2_SHIM(on_sys_fadvise64_64_enter, SC2_N_sys_fadvise64_64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FALLOCATE_ENTER
+#define SC2_SHIM_ON_SYS_FALLOCATE_ENTER
+SC2_SHIM(on_sys_fallocate_enter, SC2_N_sys_fallocate, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FANOTIFY_INIT_ENTER
+#define SC2_SHIM_ON_SYS_FANOTIFY_INIT_ENTER
+SC2_SHIM(on_sys_fanotify_init_enter, SC2_N_sys_fanotify_init, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FANOTIFY_MARK_ENTER
+#define SC2_SHIM_ON_SYS_FANOTIFY_MARK_ENTER
+SC2_SHIM(on_sys_fanotify_mark_enter, SC2_N_sys_fanotify_mark, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHDIR_ENTER
+#define SC2_SHIM_ON_SYS_FCHDIR_ENTER
+SC2_SHIM(on_sys_fchdir_enter, SC2_N_sys_fchdir, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMOD_ENTER
+#define SC2_SHIM_ON_SYS_FCHMOD_ENTER
+SC2_SHIM(on_sys_fchmod_enter, SC2_N_sys_fchmod, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMODAT_ENTER
+#define SC2_SHIM_ON_SYS_FCHMODAT_ENTER
+SC2_SHIM(on_sys_fchmodat_enter, SC2_N_sys_fchmodat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHMODAT2_ENTER
+#define SC2_SHIM_ON_SYS_FCHMODAT2_ENTER
+SC2_SHIM(on_sys_fchmodat2_enter, SC2_N_sys_fchmodat2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHOWN_ENTER
+#define SC2_SHIM_ON_SYS_FCHOWN_ENTER
+SC2_SHIM(on_sys_fchown_enter, SC2_N_sys_fchown, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCHOWNAT_ENTER
+#define SC2_SHIM_ON_SYS_FCHOWNAT_ENTER
+SC2_SHIM(on_sys_fchownat_enter, SC2_N_sys_fchownat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FCNTL64_ENTER
+#define SC2_SHIM_ON_SYS_FCNTL64_ENTER
+SC2_SHIM(on_sys_fcntl64_enter, SC2_N_sys_fcntl64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FDATASYNC_ENTER
+#define SC2_SHIM_ON_SYS_FDATASYNC_ENTER
+SC2_SHIM(on_sys_fdatasync_enter, SC2_N_sys_fdatasync, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FGETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_FGETXATTR_ENTER
+SC2_SHIM(on_sys_fgetxattr_enter, SC2_N_sys_fgetxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FILE_GETATTR_ENTER
+#define SC2_SHIM_ON_SYS_FILE_GETATTR_ENTER
+SC2_SHIM(on_sys_file_getattr_enter, SC2_N_sys_file_getattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FILE_SETATTR_ENTER
+#define SC2_SHIM_ON_SYS_FILE_SETATTR_ENTER
+SC2_SHIM(on_sys_file_setattr_enter, SC2_N_sys_file_setattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FINIT_MODULE_ENTER
+#define SC2_SHIM_ON_SYS_FINIT_MODULE_ENTER
+SC2_SHIM(on_sys_finit_module_enter, SC2_N_sys_finit_module, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FLISTXATTR_ENTER
+#define SC2_SHIM_ON_SYS_FLISTXATTR_ENTER
+SC2_SHIM(on_sys_flistxattr_enter, SC2_N_sys_flistxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FLOCK_ENTER
+#define SC2_SHIM_ON_SYS_FLOCK_ENTER
+SC2_SHIM(on_sys_flock_enter, SC2_N_sys_flock, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FREMOVEXATTR_ENTER
+#define SC2_SHIM_ON_SYS_FREMOVEXATTR_ENTER
+SC2_SHIM(on_sys_fremovexattr_enter, SC2_N_sys_fremovexattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSCONFIG_ENTER
+#define SC2_SHIM_ON_SYS_FSCONFIG_ENTER
+SC2_SHIM(on_sys_fsconfig_enter, SC2_N_sys_fsconfig, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_FSETXATTR_ENTER
+SC2_SHIM(on_sys_fsetxattr_enter, SC2_N_sys_fsetxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSMOUNT_ENTER
+#define SC2_SHIM_ON_SYS_FSMOUNT_ENTER
+SC2_SHIM(on_sys_fsmount_enter, SC2_N_sys_fsmount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSOPEN_ENTER
+#define SC2_SHIM_ON_SYS_FSOPEN_ENTER
+SC2_SHIM(on_sys_fsopen_enter, SC2_N_sys_fsopen, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSPICK_ENTER
+#define SC2_SHIM_ON_SYS_FSPICK_ENTER
+SC2_SHIM(on_sys_fspick_enter, SC2_N_sys_fspick, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSTATFS64_ENTER
+#define SC2_SHIM_ON_SYS_FSTATFS64_ENTER
+SC2_SHIM(on_sys_fstatfs64_enter, SC2_N_sys_fstatfs64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FSYNC_ENTER
+#define SC2_SHIM_ON_SYS_FSYNC_ENTER
+SC2_SHIM(on_sys_fsync_enter, SC2_N_sys_fsync, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FTRUNCATE64_ENTER
+#define SC2_SHIM_ON_SYS_FTRUNCATE64_ENTER
+SC2_SHIM(on_sys_ftruncate64_enter, SC2_N_sys_ftruncate64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_ENTER
+#define SC2_SHIM_ON_SYS_FUTEX_ENTER
+SC2_SHIM(on_sys_futex_enter, SC2_N_sys_futex, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_REQUEUE_ENTER
+#define SC2_SHIM_ON_SYS_FUTEX_REQUEUE_ENTER
+SC2_SHIM(on_sys_futex_requeue_enter, SC2_N_sys_futex_requeue, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAIT_ENTER
+#define SC2_SHIM_ON_SYS_FUTEX_WAIT_ENTER
+SC2_SHIM(on_sys_futex_wait_enter, SC2_N_sys_futex_wait, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAITV_ENTER
+#define SC2_SHIM_ON_SYS_FUTEX_WAITV_ENTER
+SC2_SHIM(on_sys_futex_waitv_enter, SC2_N_sys_futex_waitv, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_FUTEX_WAKE_ENTER
+#define SC2_SHIM_ON_SYS_FUTEX_WAKE_ENTER
+SC2_SHIM(on_sys_futex_wake_enter, SC2_N_sys_futex_wake, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GET_MEMPOLICY_ENTER
+#define SC2_SHIM_ON_SYS_GET_MEMPOLICY_ENTER
+SC2_SHIM(on_sys_get_mempolicy_enter, SC2_N_sys_get_mempolicy, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GET_ROBUST_LIST_ENTER
+#define SC2_SHIM_ON_SYS_GET_ROBUST_LIST_ENTER
+SC2_SHIM(on_sys_get_robust_list_enter, SC2_N_sys_get_robust_list, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETCPU_ENTER
+#define SC2_SHIM_ON_SYS_GETCPU_ENTER
+SC2_SHIM(on_sys_getcpu_enter, SC2_N_sys_getcpu, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETCWD_ENTER
+#define SC2_SHIM_ON_SYS_GETCWD_ENTER
+SC2_SHIM(on_sys_getcwd_enter, SC2_N_sys_getcwd, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETDENTS64_ENTER
+#define SC2_SHIM_ON_SYS_GETDENTS64_ENTER
+SC2_SHIM(on_sys_getdents64_enter, SC2_N_sys_getdents64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETEGID_ENTER
+#define SC2_SHIM_ON_SYS_GETEGID_ENTER
+SC2_SHIM(on_sys_getegid_enter, SC2_N_sys_getegid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETEUID_ENTER
+#define SC2_SHIM_ON_SYS_GETEUID_ENTER
+SC2_SHIM(on_sys_geteuid_enter, SC2_N_sys_geteuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETGID_ENTER
+#define SC2_SHIM_ON_SYS_GETGID_ENTER
+SC2_SHIM(on_sys_getgid_enter, SC2_N_sys_getgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETGROUPS_ENTER
+#define SC2_SHIM_ON_SYS_GETGROUPS_ENTER
+SC2_SHIM(on_sys_getgroups_enter, SC2_N_sys_getgroups, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETITIMER_ENTER
+#define SC2_SHIM_ON_SYS_GETITIMER_ENTER
+SC2_SHIM(on_sys_getitimer_enter, SC2_N_sys_getitimer, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPEERNAME_ENTER
+#define SC2_SHIM_ON_SYS_GETPEERNAME_ENTER
+SC2_SHIM(on_sys_getpeername_enter, SC2_N_sys_getpeername, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPGID_ENTER
+#define SC2_SHIM_ON_SYS_GETPGID_ENTER
+SC2_SHIM(on_sys_getpgid_enter, SC2_N_sys_getpgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPID_ENTER
+#define SC2_SHIM_ON_SYS_GETPID_ENTER
+SC2_SHIM(on_sys_getpid_enter, SC2_N_sys_getpid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPPID_ENTER
+#define SC2_SHIM_ON_SYS_GETPPID_ENTER
+SC2_SHIM(on_sys_getppid_enter, SC2_N_sys_getppid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETPRIORITY_ENTER
+#define SC2_SHIM_ON_SYS_GETPRIORITY_ENTER
+SC2_SHIM(on_sys_getpriority_enter, SC2_N_sys_getpriority, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRANDOM_ENTER
+#define SC2_SHIM_ON_SYS_GETRANDOM_ENTER
+SC2_SHIM(on_sys_getrandom_enter, SC2_N_sys_getrandom, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRESGID_ENTER
+#define SC2_SHIM_ON_SYS_GETRESGID_ENTER
+SC2_SHIM(on_sys_getresgid_enter, SC2_N_sys_getresgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRESUID_ENTER
+#define SC2_SHIM_ON_SYS_GETRESUID_ENTER
+SC2_SHIM(on_sys_getresuid_enter, SC2_N_sys_getresuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETRUSAGE_ENTER
+#define SC2_SHIM_ON_SYS_GETRUSAGE_ENTER
+SC2_SHIM(on_sys_getrusage_enter, SC2_N_sys_getrusage, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSID_ENTER
+#define SC2_SHIM_ON_SYS_GETSID_ENTER
+SC2_SHIM(on_sys_getsid_enter, SC2_N_sys_getsid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSOCKNAME_ENTER
+#define SC2_SHIM_ON_SYS_GETSOCKNAME_ENTER
+SC2_SHIM(on_sys_getsockname_enter, SC2_N_sys_getsockname, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETSOCKOPT_ENTER
+#define SC2_SHIM_ON_SYS_GETSOCKOPT_ENTER
+SC2_SHIM(on_sys_getsockopt_enter, SC2_N_sys_getsockopt, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETTID_ENTER
+#define SC2_SHIM_ON_SYS_GETTID_ENTER
+SC2_SHIM(on_sys_gettid_enter, SC2_N_sys_gettid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETUID_ENTER
+#define SC2_SHIM_ON_SYS_GETUID_ENTER
+SC2_SHIM(on_sys_getuid_enter, SC2_N_sys_getuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_GETXATTR_ENTER
+SC2_SHIM(on_sys_getxattr_enter, SC2_N_sys_getxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_GETXATTRAT_ENTER
+#define SC2_SHIM_ON_SYS_GETXATTRAT_ENTER
+SC2_SHIM(on_sys_getxattrat_enter, SC2_N_sys_getxattrat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INIT_MODULE_ENTER
+#define SC2_SHIM_ON_SYS_INIT_MODULE_ENTER
+SC2_SHIM(on_sys_init_module_enter, SC2_N_sys_init_module, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_ADD_WATCH_ENTER
+#define SC2_SHIM_ON_SYS_INOTIFY_ADD_WATCH_ENTER
+SC2_SHIM(on_sys_inotify_add_watch_enter, SC2_N_sys_inotify_add_watch, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_INIT1_ENTER
+#define SC2_SHIM_ON_SYS_INOTIFY_INIT1_ENTER
+SC2_SHIM(on_sys_inotify_init1_enter, SC2_N_sys_inotify_init1, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_INOTIFY_RM_WATCH_ENTER
+#define SC2_SHIM_ON_SYS_INOTIFY_RM_WATCH_ENTER
+SC2_SHIM(on_sys_inotify_rm_watch_enter, SC2_N_sys_inotify_rm_watch, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_CANCEL_ENTER
+#define SC2_SHIM_ON_SYS_IO_CANCEL_ENTER
+SC2_SHIM(on_sys_io_cancel_enter, SC2_N_sys_io_cancel, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_DESTROY_ENTER
+#define SC2_SHIM_ON_SYS_IO_DESTROY_ENTER
+SC2_SHIM(on_sys_io_destroy_enter, SC2_N_sys_io_destroy, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_PGETEVENTS_ENTER
+#define SC2_SHIM_ON_SYS_IO_PGETEVENTS_ENTER
+SC2_SHIM(on_sys_io_pgetevents_enter, SC2_N_sys_io_pgetevents, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_SETUP_ENTER
+#define SC2_SHIM_ON_SYS_IO_SETUP_ENTER
+SC2_SHIM(on_sys_io_setup_enter, SC2_N_sys_io_setup, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_SUBMIT_ENTER
+#define SC2_SHIM_ON_SYS_IO_SUBMIT_ENTER
+SC2_SHIM(on_sys_io_submit_enter, SC2_N_sys_io_submit, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_ENTER_ENTER
+#define SC2_SHIM_ON_SYS_IO_URING_ENTER_ENTER
+SC2_SHIM(on_sys_io_uring_enter_enter, SC2_N_sys_io_uring_enter, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_REGISTER_ENTER
+#define SC2_SHIM_ON_SYS_IO_URING_REGISTER_ENTER
+SC2_SHIM(on_sys_io_uring_register_enter, SC2_N_sys_io_uring_register, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IO_URING_SETUP_ENTER
+#define SC2_SHIM_ON_SYS_IO_URING_SETUP_ENTER
+SC2_SHIM(on_sys_io_uring_setup_enter, SC2_N_sys_io_uring_setup, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOCTL_ENTER
+#define SC2_SHIM_ON_SYS_IOCTL_ENTER
+SC2_SHIM(on_sys_ioctl_enter, SC2_N_sys_ioctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOPRIO_GET_ENTER
+#define SC2_SHIM_ON_SYS_IOPRIO_GET_ENTER
+SC2_SHIM(on_sys_ioprio_get_enter, SC2_N_sys_ioprio_get, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_IOPRIO_SET_ENTER
+#define SC2_SHIM_ON_SYS_IOPRIO_SET_ENTER
+SC2_SHIM(on_sys_ioprio_set_enter, SC2_N_sys_ioprio_set, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KCMP_ENTER
+#define SC2_SHIM_ON_SYS_KCMP_ENTER
+SC2_SHIM(on_sys_kcmp_enter, SC2_N_sys_kcmp, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEXEC_FILE_LOAD_ENTER
+#define SC2_SHIM_ON_SYS_KEXEC_FILE_LOAD_ENTER
+SC2_SHIM(on_sys_kexec_file_load_enter, SC2_N_sys_kexec_file_load, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEXEC_LOAD_ENTER
+#define SC2_SHIM_ON_SYS_KEXEC_LOAD_ENTER
+SC2_SHIM(on_sys_kexec_load_enter, SC2_N_sys_kexec_load, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KEYCTL_ENTER
+#define SC2_SHIM_ON_SYS_KEYCTL_ENTER
+SC2_SHIM(on_sys_keyctl_enter, SC2_N_sys_keyctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_KILL_ENTER
+#define SC2_SHIM_ON_SYS_KILL_ENTER
+SC2_SHIM(on_sys_kill_enter, SC2_N_sys_kill, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_ADD_RULE_ENTER
+#define SC2_SHIM_ON_SYS_LANDLOCK_ADD_RULE_ENTER
+SC2_SHIM(on_sys_landlock_add_rule_enter, SC2_N_sys_landlock_add_rule, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_CREATE_RULESET_ENTER
+#define SC2_SHIM_ON_SYS_LANDLOCK_CREATE_RULESET_ENTER
+SC2_SHIM(on_sys_landlock_create_ruleset_enter, SC2_N_sys_landlock_create_ruleset, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LANDLOCK_RESTRICT_SELF_ENTER
+#define SC2_SHIM_ON_SYS_LANDLOCK_RESTRICT_SELF_ENTER
+SC2_SHIM(on_sys_landlock_restrict_self_enter, SC2_N_sys_landlock_restrict_self, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LGETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_LGETXATTR_ENTER
+SC2_SHIM(on_sys_lgetxattr_enter, SC2_N_sys_lgetxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LINKAT_ENTER
+#define SC2_SHIM_ON_SYS_LINKAT_ENTER
+SC2_SHIM(on_sys_linkat_enter, SC2_N_sys_linkat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTEN_ENTER
+#define SC2_SHIM_ON_SYS_LISTEN_ENTER
+SC2_SHIM(on_sys_listen_enter, SC2_N_sys_listen, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTMOUNT_ENTER
+#define SC2_SHIM_ON_SYS_LISTMOUNT_ENTER
+SC2_SHIM(on_sys_listmount_enter, SC2_N_sys_listmount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTNS_ENTER
+#define SC2_SHIM_ON_SYS_LISTNS_ENTER
+SC2_SHIM(on_sys_listns_enter, SC2_N_sys_listns, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTXATTR_ENTER
+#define SC2_SHIM_ON_SYS_LISTXATTR_ENTER
+SC2_SHIM(on_sys_listxattr_enter, SC2_N_sys_listxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LISTXATTRAT_ENTER
+#define SC2_SHIM_ON_SYS_LISTXATTRAT_ENTER
+SC2_SHIM(on_sys_listxattrat_enter, SC2_N_sys_listxattrat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LLISTXATTR_ENTER
+#define SC2_SHIM_ON_SYS_LLISTXATTR_ENTER
+SC2_SHIM(on_sys_llistxattr_enter, SC2_N_sys_llistxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LLSEEK_ENTER
+#define SC2_SHIM_ON_SYS_LLSEEK_ENTER
+SC2_SHIM(on_sys_llseek_enter, SC2_N_sys_llseek, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LOOKUP_DCOOKIE_ENTER
+#define SC2_SHIM_ON_SYS_LOOKUP_DCOOKIE_ENTER
+SC2_SHIM(on_sys_lookup_dcookie_enter, SC2_N_sys_lookup_dcookie, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LREMOVEXATTR_ENTER
+#define SC2_SHIM_ON_SYS_LREMOVEXATTR_ENTER
+SC2_SHIM(on_sys_lremovexattr_enter, SC2_N_sys_lremovexattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_LSETXATTR_ENTER
+SC2_SHIM(on_sys_lsetxattr_enter, SC2_N_sys_lsetxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_GET_SELF_ATTR_ENTER
+#define SC2_SHIM_ON_SYS_LSM_GET_SELF_ATTR_ENTER
+SC2_SHIM(on_sys_lsm_get_self_attr_enter, SC2_N_sys_lsm_get_self_attr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_LIST_MODULES_ENTER
+#define SC2_SHIM_ON_SYS_LSM_LIST_MODULES_ENTER
+SC2_SHIM(on_sys_lsm_list_modules_enter, SC2_N_sys_lsm_list_modules, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_LSM_SET_SELF_ATTR_ENTER
+#define SC2_SHIM_ON_SYS_LSM_SET_SELF_ATTR_ENTER
+SC2_SHIM(on_sys_lsm_set_self_attr_enter, SC2_N_sys_lsm_set_self_attr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MADVISE_ENTER
+#define SC2_SHIM_ON_SYS_MADVISE_ENTER
+SC2_SHIM(on_sys_madvise_enter, SC2_N_sys_madvise, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MAP_SHADOW_STACK_ENTER
+#define SC2_SHIM_ON_SYS_MAP_SHADOW_STACK_ENTER
+SC2_SHIM(on_sys_map_shadow_stack_enter, SC2_N_sys_map_shadow_stack, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MBIND_ENTER
+#define SC2_SHIM_ON_SYS_MBIND_ENTER
+SC2_SHIM(on_sys_mbind_enter, SC2_N_sys_mbind, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMBARRIER_ENTER
+#define SC2_SHIM_ON_SYS_MEMBARRIER_ENTER
+SC2_SHIM(on_sys_membarrier_enter, SC2_N_sys_membarrier, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMFD_CREATE_ENTER
+#define SC2_SHIM_ON_SYS_MEMFD_CREATE_ENTER
+SC2_SHIM(on_sys_memfd_create_enter, SC2_N_sys_memfd_create, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MEMFD_SECRET_ENTER
+#define SC2_SHIM_ON_SYS_MEMFD_SECRET_ENTER
+SC2_SHIM(on_sys_memfd_secret_enter, SC2_N_sys_memfd_secret, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MIGRATE_PAGES_ENTER
+#define SC2_SHIM_ON_SYS_MIGRATE_PAGES_ENTER
+SC2_SHIM(on_sys_migrate_pages_enter, SC2_N_sys_migrate_pages, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MINCORE_ENTER
+#define SC2_SHIM_ON_SYS_MINCORE_ENTER
+SC2_SHIM(on_sys_mincore_enter, SC2_N_sys_mincore, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MKDIRAT_ENTER
+#define SC2_SHIM_ON_SYS_MKDIRAT_ENTER
+SC2_SHIM(on_sys_mkdirat_enter, SC2_N_sys_mkdirat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MKNODAT_ENTER
+#define SC2_SHIM_ON_SYS_MKNODAT_ENTER
+SC2_SHIM(on_sys_mknodat_enter, SC2_N_sys_mknodat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCK_ENTER
+#define SC2_SHIM_ON_SYS_MLOCK_ENTER
+SC2_SHIM(on_sys_mlock_enter, SC2_N_sys_mlock, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCK2_ENTER
+#define SC2_SHIM_ON_SYS_MLOCK2_ENTER
+SC2_SHIM(on_sys_mlock2_enter, SC2_N_sys_mlock2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MLOCKALL_ENTER
+#define SC2_SHIM_ON_SYS_MLOCKALL_ENTER
+SC2_SHIM(on_sys_mlockall_enter, SC2_N_sys_mlockall, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MMAP2_ENTER
+#define SC2_SHIM_ON_SYS_MMAP2_ENTER
+SC2_SHIM(on_sys_mmap2_enter, SC2_N_sys_mmap2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOUNT_ENTER
+#define SC2_SHIM_ON_SYS_MOUNT_ENTER
+SC2_SHIM(on_sys_mount_enter, SC2_N_sys_mount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOUNT_SETATTR_ENTER
+#define SC2_SHIM_ON_SYS_MOUNT_SETATTR_ENTER
+SC2_SHIM(on_sys_mount_setattr_enter, SC2_N_sys_mount_setattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOVE_MOUNT_ENTER
+#define SC2_SHIM_ON_SYS_MOVE_MOUNT_ENTER
+SC2_SHIM(on_sys_move_mount_enter, SC2_N_sys_move_mount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MOVE_PAGES_ENTER
+#define SC2_SHIM_ON_SYS_MOVE_PAGES_ENTER
+SC2_SHIM(on_sys_move_pages_enter, SC2_N_sys_move_pages, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MPROTECT_ENTER
+#define SC2_SHIM_ON_SYS_MPROTECT_ENTER
+SC2_SHIM(on_sys_mprotect_enter, SC2_N_sys_mprotect, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_GETSETATTR_ENTER
+#define SC2_SHIM_ON_SYS_MQ_GETSETATTR_ENTER
+SC2_SHIM(on_sys_mq_getsetattr_enter, SC2_N_sys_mq_getsetattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_NOTIFY_ENTER
+#define SC2_SHIM_ON_SYS_MQ_NOTIFY_ENTER
+SC2_SHIM(on_sys_mq_notify_enter, SC2_N_sys_mq_notify, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_OPEN_ENTER
+#define SC2_SHIM_ON_SYS_MQ_OPEN_ENTER
+SC2_SHIM(on_sys_mq_open_enter, SC2_N_sys_mq_open, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_TIMEDRECEIVE_ENTER
+#define SC2_SHIM_ON_SYS_MQ_TIMEDRECEIVE_ENTER
+SC2_SHIM(on_sys_mq_timedreceive_enter, SC2_N_sys_mq_timedreceive, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_TIMEDSEND_ENTER
+#define SC2_SHIM_ON_SYS_MQ_TIMEDSEND_ENTER
+SC2_SHIM(on_sys_mq_timedsend_enter, SC2_N_sys_mq_timedsend, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MQ_UNLINK_ENTER
+#define SC2_SHIM_ON_SYS_MQ_UNLINK_ENTER
+SC2_SHIM(on_sys_mq_unlink_enter, SC2_N_sys_mq_unlink, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MREMAP_ENTER
+#define SC2_SHIM_ON_SYS_MREMAP_ENTER
+SC2_SHIM(on_sys_mremap_enter, SC2_N_sys_mremap, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSEAL_ENTER
+#define SC2_SHIM_ON_SYS_MSEAL_ENTER
+SC2_SHIM(on_sys_mseal_enter, SC2_N_sys_mseal, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGCTL_ENTER
+#define SC2_SHIM_ON_SYS_MSGCTL_ENTER
+SC2_SHIM(on_sys_msgctl_enter, SC2_N_sys_msgctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGGET_ENTER
+#define SC2_SHIM_ON_SYS_MSGGET_ENTER
+SC2_SHIM(on_sys_msgget_enter, SC2_N_sys_msgget, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGRCV_ENTER
+#define SC2_SHIM_ON_SYS_MSGRCV_ENTER
+SC2_SHIM(on_sys_msgrcv_enter, SC2_N_sys_msgrcv, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSGSND_ENTER
+#define SC2_SHIM_ON_SYS_MSGSND_ENTER
+SC2_SHIM(on_sys_msgsnd_enter, SC2_N_sys_msgsnd, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MSYNC_ENTER
+#define SC2_SHIM_ON_SYS_MSYNC_ENTER
+SC2_SHIM(on_sys_msync_enter, SC2_N_sys_msync, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNLOCK_ENTER
+#define SC2_SHIM_ON_SYS_MUNLOCK_ENTER
+SC2_SHIM(on_sys_munlock_enter, SC2_N_sys_munlock, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNLOCKALL_ENTER
+#define SC2_SHIM_ON_SYS_MUNLOCKALL_ENTER
+SC2_SHIM(on_sys_munlockall_enter, SC2_N_sys_munlockall, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_MUNMAP_ENTER
+#define SC2_SHIM_ON_SYS_MUNMAP_ENTER
+SC2_SHIM(on_sys_munmap_enter, SC2_N_sys_munmap, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NAME_TO_HANDLE_AT_ENTER
+#define SC2_SHIM_ON_SYS_NAME_TO_HANDLE_AT_ENTER
+SC2_SHIM(on_sys_name_to_handle_at_enter, SC2_N_sys_name_to_handle_at, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NEWUNAME_ENTER
+#define SC2_SHIM_ON_SYS_NEWUNAME_ENTER
+SC2_SHIM(on_sys_newuname_enter, SC2_N_sys_newuname, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_NFSSERVCTL_ENTER
+#define SC2_SHIM_ON_SYS_NFSSERVCTL_ENTER
+SC2_SHIM(on_sys_nfsservctl_enter, SC2_N_sys_nfsservctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_BY_HANDLE_AT_ENTER
+#define SC2_SHIM_ON_SYS_OPEN_BY_HANDLE_AT_ENTER
+SC2_SHIM(on_sys_open_by_handle_at_enter, SC2_N_sys_open_by_handle_at, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_TREE_ENTER
+#define SC2_SHIM_ON_SYS_OPEN_TREE_ENTER
+SC2_SHIM(on_sys_open_tree_enter, SC2_N_sys_open_tree, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPEN_TREE_ATTR_ENTER
+#define SC2_SHIM_ON_SYS_OPEN_TREE_ATTR_ENTER
+SC2_SHIM(on_sys_open_tree_attr_enter, SC2_N_sys_open_tree_attr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPENAT_ENTER
+#define SC2_SHIM_ON_SYS_OPENAT_ENTER
+SC2_SHIM(on_sys_openat_enter, SC2_N_sys_openat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_OPENAT2_ENTER
+#define SC2_SHIM_ON_SYS_OPENAT2_ENTER
+SC2_SHIM(on_sys_openat2_enter, SC2_N_sys_openat2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PERF_EVENT_OPEN_ENTER
+#define SC2_SHIM_ON_SYS_PERF_EVENT_OPEN_ENTER
+SC2_SHIM(on_sys_perf_event_open_enter, SC2_N_sys_perf_event_open, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PERSONALITY_ENTER
+#define SC2_SHIM_ON_SYS_PERSONALITY_ENTER
+SC2_SHIM(on_sys_personality_enter, SC2_N_sys_personality, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_GETFD_ENTER
+#define SC2_SHIM_ON_SYS_PIDFD_GETFD_ENTER
+SC2_SHIM(on_sys_pidfd_getfd_enter, SC2_N_sys_pidfd_getfd, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_OPEN_ENTER
+#define SC2_SHIM_ON_SYS_PIDFD_OPEN_ENTER
+SC2_SHIM(on_sys_pidfd_open_enter, SC2_N_sys_pidfd_open, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIDFD_SEND_SIGNAL_ENTER
+#define SC2_SHIM_ON_SYS_PIDFD_SEND_SIGNAL_ENTER
+SC2_SHIM(on_sys_pidfd_send_signal_enter, SC2_N_sys_pidfd_send_signal, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIPE2_ENTER
+#define SC2_SHIM_ON_SYS_PIPE2_ENTER
+SC2_SHIM(on_sys_pipe2_enter, SC2_N_sys_pipe2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PIVOT_ROOT_ENTER
+#define SC2_SHIM_ON_SYS_PIVOT_ROOT_ENTER
+SC2_SHIM(on_sys_pivot_root_enter, SC2_N_sys_pivot_root, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_ALLOC_ENTER
+#define SC2_SHIM_ON_SYS_PKEY_ALLOC_ENTER
+SC2_SHIM(on_sys_pkey_alloc_enter, SC2_N_sys_pkey_alloc, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_FREE_ENTER
+#define SC2_SHIM_ON_SYS_PKEY_FREE_ENTER
+SC2_SHIM(on_sys_pkey_free_enter, SC2_N_sys_pkey_free, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PKEY_MPROTECT_ENTER
+#define SC2_SHIM_ON_SYS_PKEY_MPROTECT_ENTER
+SC2_SHIM(on_sys_pkey_mprotect_enter, SC2_N_sys_pkey_mprotect, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PPOLL_ENTER
+#define SC2_SHIM_ON_SYS_PPOLL_ENTER
+SC2_SHIM(on_sys_ppoll_enter, SC2_N_sys_ppoll, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PRCTL_ENTER
+#define SC2_SHIM_ON_SYS_PRCTL_ENTER
+SC2_SHIM(on_sys_prctl_enter, SC2_N_sys_prctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREAD64_ENTER
+#define SC2_SHIM_ON_SYS_PREAD64_ENTER
+SC2_SHIM(on_sys_pread64_enter, SC2_N_sys_pread64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREADV_ENTER
+#define SC2_SHIM_ON_SYS_PREADV_ENTER
+SC2_SHIM(on_sys_preadv_enter, SC2_N_sys_preadv, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PREADV2_ENTER
+#define SC2_SHIM_ON_SYS_PREADV2_ENTER
+SC2_SHIM(on_sys_preadv2_enter, SC2_N_sys_preadv2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PRLIMIT64_ENTER
+#define SC2_SHIM_ON_SYS_PRLIMIT64_ENTER
+SC2_SHIM(on_sys_prlimit64_enter, SC2_N_sys_prlimit64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_MADVISE_ENTER
+#define SC2_SHIM_ON_SYS_PROCESS_MADVISE_ENTER
+SC2_SHIM(on_sys_process_madvise_enter, SC2_N_sys_process_madvise, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_MRELEASE_ENTER
+#define SC2_SHIM_ON_SYS_PROCESS_MRELEASE_ENTER
+SC2_SHIM(on_sys_process_mrelease_enter, SC2_N_sys_process_mrelease, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_VM_READV_ENTER
+#define SC2_SHIM_ON_SYS_PROCESS_VM_READV_ENTER
+SC2_SHIM(on_sys_process_vm_readv_enter, SC2_N_sys_process_vm_readv, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PROCESS_VM_WRITEV_ENTER
+#define SC2_SHIM_ON_SYS_PROCESS_VM_WRITEV_ENTER
+SC2_SHIM(on_sys_process_vm_writev_enter, SC2_N_sys_process_vm_writev, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PSELECT6_ENTER
+#define SC2_SHIM_ON_SYS_PSELECT6_ENTER
+SC2_SHIM(on_sys_pselect6_enter, SC2_N_sys_pselect6, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PTRACE_ENTER
+#define SC2_SHIM_ON_SYS_PTRACE_ENTER
+SC2_SHIM(on_sys_ptrace_enter, SC2_N_sys_ptrace, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITE64_ENTER
+#define SC2_SHIM_ON_SYS_PWRITE64_ENTER
+SC2_SHIM(on_sys_pwrite64_enter, SC2_N_sys_pwrite64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITEV_ENTER
+#define SC2_SHIM_ON_SYS_PWRITEV_ENTER
+SC2_SHIM(on_sys_pwritev_enter, SC2_N_sys_pwritev, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_PWRITEV2_ENTER
+#define SC2_SHIM_ON_SYS_PWRITEV2_ENTER
+SC2_SHIM(on_sys_pwritev2_enter, SC2_N_sys_pwritev2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_QUOTACTL_ENTER
+#define SC2_SHIM_ON_SYS_QUOTACTL_ENTER
+SC2_SHIM(on_sys_quotactl_enter, SC2_N_sys_quotactl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_QUOTACTL_FD_ENTER
+#define SC2_SHIM_ON_SYS_QUOTACTL_FD_ENTER
+SC2_SHIM(on_sys_quotactl_fd_enter, SC2_N_sys_quotactl_fd, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READ_ENTER
+#define SC2_SHIM_ON_SYS_READ_ENTER
+SC2_SHIM(on_sys_read_enter, SC2_N_sys_read, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READAHEAD_ENTER
+#define SC2_SHIM_ON_SYS_READAHEAD_ENTER
+SC2_SHIM(on_sys_readahead_enter, SC2_N_sys_readahead, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READLINKAT_ENTER
+#define SC2_SHIM_ON_SYS_READLINKAT_ENTER
+SC2_SHIM(on_sys_readlinkat_enter, SC2_N_sys_readlinkat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_READV_ENTER
+#define SC2_SHIM_ON_SYS_READV_ENTER
+SC2_SHIM(on_sys_readv_enter, SC2_N_sys_readv, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REBOOT_ENTER
+#define SC2_SHIM_ON_SYS_REBOOT_ENTER
+SC2_SHIM(on_sys_reboot_enter, SC2_N_sys_reboot, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVFROM_ENTER
+#define SC2_SHIM_ON_SYS_RECVFROM_ENTER
+SC2_SHIM(on_sys_recvfrom_enter, SC2_N_sys_recvfrom, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVMMSG_ENTER
+#define SC2_SHIM_ON_SYS_RECVMMSG_ENTER
+SC2_SHIM(on_sys_recvmmsg_enter, SC2_N_sys_recvmmsg, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RECVMSG_ENTER
+#define SC2_SHIM_ON_SYS_RECVMSG_ENTER
+SC2_SHIM(on_sys_recvmsg_enter, SC2_N_sys_recvmsg, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMAP_FILE_PAGES_ENTER
+#define SC2_SHIM_ON_SYS_REMAP_FILE_PAGES_ENTER
+SC2_SHIM(on_sys_remap_file_pages_enter, SC2_N_sys_remap_file_pages, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMOVEXATTR_ENTER
+#define SC2_SHIM_ON_SYS_REMOVEXATTR_ENTER
+SC2_SHIM(on_sys_removexattr_enter, SC2_N_sys_removexattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REMOVEXATTRAT_ENTER
+#define SC2_SHIM_ON_SYS_REMOVEXATTRAT_ENTER
+SC2_SHIM(on_sys_removexattrat_enter, SC2_N_sys_removexattrat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RENAMEAT2_ENTER
+#define SC2_SHIM_ON_SYS_RENAMEAT2_ENTER
+SC2_SHIM(on_sys_renameat2_enter, SC2_N_sys_renameat2, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_REQUEST_KEY_ENTER
+#define SC2_SHIM_ON_SYS_REQUEST_KEY_ENTER
+SC2_SHIM(on_sys_request_key_enter, SC2_N_sys_request_key, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RESTART_SYSCALL_ENTER
+#define SC2_SHIM_ON_SYS_RESTART_SYSCALL_ENTER
+SC2_SHIM(on_sys_restart_syscall_enter, SC2_N_sys_restart_syscall, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RISCV_FLUSH_ICACHE_ENTER
+#define SC2_SHIM_ON_SYS_RISCV_FLUSH_ICACHE_ENTER
+SC2_SHIM(on_sys_riscv_flush_icache_enter, SC2_N_sys_riscv_flush_icache, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RISCV_HWPROBE_ENTER
+#define SC2_SHIM_ON_SYS_RISCV_HWPROBE_ENTER
+SC2_SHIM(on_sys_riscv_hwprobe_enter, SC2_N_sys_riscv_hwprobe, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RSEQ_ENTER
+#define SC2_SHIM_ON_SYS_RSEQ_ENTER
+SC2_SHIM(on_sys_rseq_enter, SC2_N_sys_rseq, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGACTION_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGACTION_ENTER
+SC2_SHIM(on_sys_rt_sigaction_enter, SC2_N_sys_rt_sigaction, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGPENDING_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGPENDING_ENTER
+SC2_SHIM(on_sys_rt_sigpending_enter, SC2_N_sys_rt_sigpending, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGPROCMASK_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGPROCMASK_ENTER
+SC2_SHIM(on_sys_rt_sigprocmask_enter, SC2_N_sys_rt_sigprocmask, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGQUEUEINFO_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGQUEUEINFO_ENTER
+SC2_SHIM(on_sys_rt_sigqueueinfo_enter, SC2_N_sys_rt_sigqueueinfo, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGRETURN_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGRETURN_ENTER
+SC2_SHIM(on_sys_rt_sigreturn_enter, SC2_N_sys_rt_sigreturn, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGSUSPEND_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGSUSPEND_ENTER
+SC2_SHIM(on_sys_rt_sigsuspend_enter, SC2_N_sys_rt_sigsuspend, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_SIGTIMEDWAIT_ENTER
+#define SC2_SHIM_ON_SYS_RT_SIGTIMEDWAIT_ENTER
+SC2_SHIM(on_sys_rt_sigtimedwait_enter, SC2_N_sys_rt_sigtimedwait, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_RT_TGSIGQUEUEINFO_ENTER
+#define SC2_SHIM_ON_SYS_RT_TGSIGQUEUEINFO_ENTER
+SC2_SHIM(on_sys_rt_tgsigqueueinfo_enter, SC2_N_sys_rt_tgsigqueueinfo, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MAX_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MAX_ENTER
+SC2_SHIM(on_sys_sched_get_priority_max_enter, SC2_N_sys_sched_get_priority_max, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MIN_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GET_PRIORITY_MIN_ENTER
+SC2_SHIM(on_sys_sched_get_priority_min_enter, SC2_N_sys_sched_get_priority_min, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETAFFINITY_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GETAFFINITY_ENTER
+SC2_SHIM(on_sys_sched_getaffinity_enter, SC2_N_sys_sched_getaffinity, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETATTR_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GETATTR_ENTER
+SC2_SHIM(on_sys_sched_getattr_enter, SC2_N_sys_sched_getattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETPARAM_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GETPARAM_ENTER
+SC2_SHIM(on_sys_sched_getparam_enter, SC2_N_sys_sched_getparam, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_GETSCHEDULER_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_GETSCHEDULER_ENTER
+SC2_SHIM(on_sys_sched_getscheduler_enter, SC2_N_sys_sched_getscheduler, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_RR_GET_INTERVAL_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_RR_GET_INTERVAL_ENTER
+SC2_SHIM(on_sys_sched_rr_get_interval_enter, SC2_N_sys_sched_rr_get_interval, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETAFFINITY_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_SETAFFINITY_ENTER
+SC2_SHIM(on_sys_sched_setaffinity_enter, SC2_N_sys_sched_setaffinity, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETATTR_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_SETATTR_ENTER
+SC2_SHIM(on_sys_sched_setattr_enter, SC2_N_sys_sched_setattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETPARAM_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_SETPARAM_ENTER
+SC2_SHIM(on_sys_sched_setparam_enter, SC2_N_sys_sched_setparam, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_SETSCHEDULER_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_SETSCHEDULER_ENTER
+SC2_SHIM(on_sys_sched_setscheduler_enter, SC2_N_sys_sched_setscheduler, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SCHED_YIELD_ENTER
+#define SC2_SHIM_ON_SYS_SCHED_YIELD_ENTER
+SC2_SHIM(on_sys_sched_yield_enter, SC2_N_sys_sched_yield, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SECCOMP_ENTER
+#define SC2_SHIM_ON_SYS_SECCOMP_ENTER
+SC2_SHIM(on_sys_seccomp_enter, SC2_N_sys_seccomp, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMCTL_ENTER
+#define SC2_SHIM_ON_SYS_SEMCTL_ENTER
+SC2_SHIM(on_sys_semctl_enter, SC2_N_sys_semctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMGET_ENTER
+#define SC2_SHIM_ON_SYS_SEMGET_ENTER
+SC2_SHIM(on_sys_semget_enter, SC2_N_sys_semget, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMOP_ENTER
+#define SC2_SHIM_ON_SYS_SEMOP_ENTER
+SC2_SHIM(on_sys_semop_enter, SC2_N_sys_semop, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SEMTIMEDOP_ENTER
+#define SC2_SHIM_ON_SYS_SEMTIMEDOP_ENTER
+SC2_SHIM(on_sys_semtimedop_enter, SC2_N_sys_semtimedop, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDFILE64_ENTER
+#define SC2_SHIM_ON_SYS_SENDFILE64_ENTER
+SC2_SHIM(on_sys_sendfile64_enter, SC2_N_sys_sendfile64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDMMSG_ENTER
+#define SC2_SHIM_ON_SYS_SENDMMSG_ENTER
+SC2_SHIM(on_sys_sendmmsg_enter, SC2_N_sys_sendmmsg, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDMSG_ENTER
+#define SC2_SHIM_ON_SYS_SENDMSG_ENTER
+SC2_SHIM(on_sys_sendmsg_enter, SC2_N_sys_sendmsg, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SENDTO_ENTER
+#define SC2_SHIM_ON_SYS_SENDTO_ENTER
+SC2_SHIM(on_sys_sendto_enter, SC2_N_sys_sendto, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_MEMPOLICY_ENTER
+#define SC2_SHIM_ON_SYS_SET_MEMPOLICY_ENTER
+SC2_SHIM(on_sys_set_mempolicy_enter, SC2_N_sys_set_mempolicy, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_MEMPOLICY_HOME_NODE_ENTER
+#define SC2_SHIM_ON_SYS_SET_MEMPOLICY_HOME_NODE_ENTER
+SC2_SHIM(on_sys_set_mempolicy_home_node_enter, SC2_N_sys_set_mempolicy_home_node, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_ROBUST_LIST_ENTER
+#define SC2_SHIM_ON_SYS_SET_ROBUST_LIST_ENTER
+SC2_SHIM(on_sys_set_robust_list_enter, SC2_N_sys_set_robust_list, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SET_TID_ADDRESS_ENTER
+#define SC2_SHIM_ON_SYS_SET_TID_ADDRESS_ENTER
+SC2_SHIM(on_sys_set_tid_address_enter, SC2_N_sys_set_tid_address, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETDOMAINNAME_ENTER
+#define SC2_SHIM_ON_SYS_SETDOMAINNAME_ENTER
+SC2_SHIM(on_sys_setdomainname_enter, SC2_N_sys_setdomainname, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETFSGID_ENTER
+#define SC2_SHIM_ON_SYS_SETFSGID_ENTER
+SC2_SHIM(on_sys_setfsgid_enter, SC2_N_sys_setfsgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETFSUID_ENTER
+#define SC2_SHIM_ON_SYS_SETFSUID_ENTER
+SC2_SHIM(on_sys_setfsuid_enter, SC2_N_sys_setfsuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETGID_ENTER
+#define SC2_SHIM_ON_SYS_SETGID_ENTER
+SC2_SHIM(on_sys_setgid_enter, SC2_N_sys_setgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETGROUPS_ENTER
+#define SC2_SHIM_ON_SYS_SETGROUPS_ENTER
+SC2_SHIM(on_sys_setgroups_enter, SC2_N_sys_setgroups, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETHOSTNAME_ENTER
+#define SC2_SHIM_ON_SYS_SETHOSTNAME_ENTER
+SC2_SHIM(on_sys_sethostname_enter, SC2_N_sys_sethostname, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETITIMER_ENTER
+#define SC2_SHIM_ON_SYS_SETITIMER_ENTER
+SC2_SHIM(on_sys_setitimer_enter, SC2_N_sys_setitimer, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETNS_ENTER
+#define SC2_SHIM_ON_SYS_SETNS_ENTER
+SC2_SHIM(on_sys_setns_enter, SC2_N_sys_setns, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETPGID_ENTER
+#define SC2_SHIM_ON_SYS_SETPGID_ENTER
+SC2_SHIM(on_sys_setpgid_enter, SC2_N_sys_setpgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETPRIORITY_ENTER
+#define SC2_SHIM_ON_SYS_SETPRIORITY_ENTER
+SC2_SHIM(on_sys_setpriority_enter, SC2_N_sys_setpriority, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETREGID_ENTER
+#define SC2_SHIM_ON_SYS_SETREGID_ENTER
+SC2_SHIM(on_sys_setregid_enter, SC2_N_sys_setregid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETRESGID_ENTER
+#define SC2_SHIM_ON_SYS_SETRESGID_ENTER
+SC2_SHIM(on_sys_setresgid_enter, SC2_N_sys_setresgid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETRESUID_ENTER
+#define SC2_SHIM_ON_SYS_SETRESUID_ENTER
+SC2_SHIM(on_sys_setresuid_enter, SC2_N_sys_setresuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETREUID_ENTER
+#define SC2_SHIM_ON_SYS_SETREUID_ENTER
+SC2_SHIM(on_sys_setreuid_enter, SC2_N_sys_setreuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETSID_ENTER
+#define SC2_SHIM_ON_SYS_SETSID_ENTER
+SC2_SHIM(on_sys_setsid_enter, SC2_N_sys_setsid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETSOCKOPT_ENTER
+#define SC2_SHIM_ON_SYS_SETSOCKOPT_ENTER
+SC2_SHIM(on_sys_setsockopt_enter, SC2_N_sys_setsockopt, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETUID_ENTER
+#define SC2_SHIM_ON_SYS_SETUID_ENTER
+SC2_SHIM(on_sys_setuid_enter, SC2_N_sys_setuid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETXATTR_ENTER
+#define SC2_SHIM_ON_SYS_SETXATTR_ENTER
+SC2_SHIM(on_sys_setxattr_enter, SC2_N_sys_setxattr, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SETXATTRAT_ENTER
+#define SC2_SHIM_ON_SYS_SETXATTRAT_ENTER
+SC2_SHIM(on_sys_setxattrat_enter, SC2_N_sys_setxattrat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMAT_ENTER
+#define SC2_SHIM_ON_SYS_SHMAT_ENTER
+SC2_SHIM(on_sys_shmat_enter, SC2_N_sys_shmat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMCTL_ENTER
+#define SC2_SHIM_ON_SYS_SHMCTL_ENTER
+SC2_SHIM(on_sys_shmctl_enter, SC2_N_sys_shmctl, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMDT_ENTER
+#define SC2_SHIM_ON_SYS_SHMDT_ENTER
+SC2_SHIM(on_sys_shmdt_enter, SC2_N_sys_shmdt, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHMGET_ENTER
+#define SC2_SHIM_ON_SYS_SHMGET_ENTER
+SC2_SHIM(on_sys_shmget_enter, SC2_N_sys_shmget, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SHUTDOWN_ENTER
+#define SC2_SHIM_ON_SYS_SHUTDOWN_ENTER
+SC2_SHIM(on_sys_shutdown_enter, SC2_N_sys_shutdown, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SIGALTSTACK_ENTER
+#define SC2_SHIM_ON_SYS_SIGALTSTACK_ENTER
+SC2_SHIM(on_sys_sigaltstack_enter, SC2_N_sys_sigaltstack, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SIGNALFD4_ENTER
+#define SC2_SHIM_ON_SYS_SIGNALFD4_ENTER
+SC2_SHIM(on_sys_signalfd4_enter, SC2_N_sys_signalfd4, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SOCKET_ENTER
+#define SC2_SHIM_ON_SYS_SOCKET_ENTER
+SC2_SHIM(on_sys_socket_enter, SC2_N_sys_socket, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SOCKETPAIR_ENTER
+#define SC2_SHIM_ON_SYS_SOCKETPAIR_ENTER
+SC2_SHIM(on_sys_socketpair_enter, SC2_N_sys_socketpair, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SPLICE_ENTER
+#define SC2_SHIM_ON_SYS_SPLICE_ENTER
+SC2_SHIM(on_sys_splice_enter, SC2_N_sys_splice, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATFS64_ENTER
+#define SC2_SHIM_ON_SYS_STATFS64_ENTER
+SC2_SHIM(on_sys_statfs64_enter, SC2_N_sys_statfs64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATMOUNT_ENTER
+#define SC2_SHIM_ON_SYS_STATMOUNT_ENTER
+SC2_SHIM(on_sys_statmount_enter, SC2_N_sys_statmount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_STATX_ENTER
+#define SC2_SHIM_ON_SYS_STATX_ENTER
+SC2_SHIM(on_sys_statx_enter, SC2_N_sys_statx, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SWAPOFF_ENTER
+#define SC2_SHIM_ON_SYS_SWAPOFF_ENTER
+SC2_SHIM(on_sys_swapoff_enter, SC2_N_sys_swapoff, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SWAPON_ENTER
+#define SC2_SHIM_ON_SYS_SWAPON_ENTER
+SC2_SHIM(on_sys_swapon_enter, SC2_N_sys_swapon, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYMLINKAT_ENTER
+#define SC2_SHIM_ON_SYS_SYMLINKAT_ENTER
+SC2_SHIM(on_sys_symlinkat_enter, SC2_N_sys_symlinkat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNC_ENTER
+#define SC2_SHIM_ON_SYS_SYNC_ENTER
+SC2_SHIM(on_sys_sync_enter, SC2_N_sys_sync, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNC_FILE_RANGE_ENTER
+#define SC2_SHIM_ON_SYS_SYNC_FILE_RANGE_ENTER
+SC2_SHIM(on_sys_sync_file_range_enter, SC2_N_sys_sync_file_range, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYNCFS_ENTER
+#define SC2_SHIM_ON_SYS_SYNCFS_ENTER
+SC2_SHIM(on_sys_syncfs_enter, SC2_N_sys_syncfs, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYSINFO_ENTER
+#define SC2_SHIM_ON_SYS_SYSINFO_ENTER
+SC2_SHIM(on_sys_sysinfo_enter, SC2_N_sys_sysinfo, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_SYSLOG_ENTER
+#define SC2_SHIM_ON_SYS_SYSLOG_ENTER
+SC2_SHIM(on_sys_syslog_enter, SC2_N_sys_syslog, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TEE_ENTER
+#define SC2_SHIM_ON_SYS_TEE_ENTER
+SC2_SHIM(on_sys_tee_enter, SC2_N_sys_tee, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TGKILL_ENTER
+#define SC2_SHIM_ON_SYS_TGKILL_ENTER
+SC2_SHIM(on_sys_tgkill_enter, SC2_N_sys_tgkill, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_CREATE_ENTER
+#define SC2_SHIM_ON_SYS_TIMER_CREATE_ENTER
+SC2_SHIM(on_sys_timer_create_enter, SC2_N_sys_timer_create, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_DELETE_ENTER
+#define SC2_SHIM_ON_SYS_TIMER_DELETE_ENTER
+SC2_SHIM(on_sys_timer_delete_enter, SC2_N_sys_timer_delete, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_GETOVERRUN_ENTER
+#define SC2_SHIM_ON_SYS_TIMER_GETOVERRUN_ENTER
+SC2_SHIM(on_sys_timer_getoverrun_enter, SC2_N_sys_timer_getoverrun, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_GETTIME_ENTER
+#define SC2_SHIM_ON_SYS_TIMER_GETTIME_ENTER
+SC2_SHIM(on_sys_timer_gettime_enter, SC2_N_sys_timer_gettime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMER_SETTIME_ENTER
+#define SC2_SHIM_ON_SYS_TIMER_SETTIME_ENTER
+SC2_SHIM(on_sys_timer_settime_enter, SC2_N_sys_timer_settime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_CREATE_ENTER
+#define SC2_SHIM_ON_SYS_TIMERFD_CREATE_ENTER
+SC2_SHIM(on_sys_timerfd_create_enter, SC2_N_sys_timerfd_create, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_GETTIME_ENTER
+#define SC2_SHIM_ON_SYS_TIMERFD_GETTIME_ENTER
+SC2_SHIM(on_sys_timerfd_gettime_enter, SC2_N_sys_timerfd_gettime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMERFD_SETTIME_ENTER
+#define SC2_SHIM_ON_SYS_TIMERFD_SETTIME_ENTER
+SC2_SHIM(on_sys_timerfd_settime_enter, SC2_N_sys_timerfd_settime, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TIMES_ENTER
+#define SC2_SHIM_ON_SYS_TIMES_ENTER
+SC2_SHIM(on_sys_times_enter, SC2_N_sys_times, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TKILL_ENTER
+#define SC2_SHIM_ON_SYS_TKILL_ENTER
+SC2_SHIM(on_sys_tkill_enter, SC2_N_sys_tkill, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_TRUNCATE64_ENTER
+#define SC2_SHIM_ON_SYS_TRUNCATE64_ENTER
+SC2_SHIM(on_sys_truncate64_enter, SC2_N_sys_truncate64, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UMASK_ENTER
+#define SC2_SHIM_ON_SYS_UMASK_ENTER
+SC2_SHIM(on_sys_umask_enter, SC2_N_sys_umask, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UMOUNT_ENTER
+#define SC2_SHIM_ON_SYS_UMOUNT_ENTER
+SC2_SHIM(on_sys_umount_enter, SC2_N_sys_umount, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UNLINKAT_ENTER
+#define SC2_SHIM_ON_SYS_UNLINKAT_ENTER
+SC2_SHIM(on_sys_unlinkat_enter, SC2_N_sys_unlinkat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UNSHARE_ENTER
+#define SC2_SHIM_ON_SYS_UNSHARE_ENTER
+SC2_SHIM(on_sys_unshare_enter, SC2_N_sys_unshare, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_USERFAULTFD_ENTER
+#define SC2_SHIM_ON_SYS_USERFAULTFD_ENTER
+SC2_SHIM(on_sys_userfaultfd_enter, SC2_N_sys_userfaultfd, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_UTIMENSAT_ENTER
+#define SC2_SHIM_ON_SYS_UTIMENSAT_ENTER
+SC2_SHIM(on_sys_utimensat_enter, SC2_N_sys_utimensat, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_VHANGUP_ENTER
+#define SC2_SHIM_ON_SYS_VHANGUP_ENTER
+SC2_SHIM(on_sys_vhangup_enter, SC2_N_sys_vhangup, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_VMSPLICE_ENTER
+#define SC2_SHIM_ON_SYS_VMSPLICE_ENTER
+SC2_SHIM(on_sys_vmsplice_enter, SC2_N_sys_vmsplice, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WAITID_ENTER
+#define SC2_SHIM_ON_SYS_WAITID_ENTER
+SC2_SHIM(on_sys_waitid_enter, SC2_N_sys_waitid, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WRITE_ENTER
+#define SC2_SHIM_ON_SYS_WRITE_ENTER
+SC2_SHIM(on_sys_write_enter, SC2_N_sys_write, SC2_ENTER)
+#endif
+#ifndef SC2_SHIM_ON_SYS_WRITEV_ENTER
+#define SC2_SHIM_ON_SYS_WRITEV_ENTER
+SC2_SHIM(on_sys_writev_enter, SC2_N_sys_writev, SC2_ENTER)
+#endif
+#endif
 #if defined(TARGET_LOONGARCH64)
 #ifndef SC2_SHIM_ON_SYS_ACCEPT_ENTER
 #define SC2_SHIM_ON_SYS_ACCEPT_ENTER

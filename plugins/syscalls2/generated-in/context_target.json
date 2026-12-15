@@ -23,6 +23,10 @@
 		"panda_noreturn": ["sys_exit", "sys_exit_group"],
 		"panda_doublereturn": ["sys_fork", "sys_clone3"]
 	},
+	"linux:riscv32": {
+		"panda_noreturn": ["sys_exit", "sys_exit_group"],
+		"panda_doublereturn": ["sys_fork", "sys_clone3"]
+	},
 	"linux:loongarch64": {
 		"panda_noreturn": ["sys_exit", "sys_exit_group"],
 		"panda_doublereturn": ["sys_fork", "sys_clone3"]

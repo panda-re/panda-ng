@@ -25,6 +25,7 @@ class LinuxABIs(unittest.TestCase):
                     249: ("sys_lookup_dcookie", 3)},
             "arm64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
             "riscv64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
+            "riscv32": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
             "loongarch64": {18: ("sys_lookup_dcookie", 3), 42: ("sys_nfsservctl", 3)},
             "mips": {4134: ("sys_bdflush", 2), 4153: ("sys_sysctl", 1),
                      4189: ("sys_nfsservctl", 3), 4247: ("sys_lookup_dcookie", 3),
@@ -51,6 +52,11 @@ class LinuxABIs(unittest.TestCase):
         for nr in (13, 25, 27, 30, 102, 117):
             self.assertNotIn(nr, self.tables["arm"])
         self.assertNotIn(38, self.tables["riscv64"])
+        # riscv32: the 32-bit rows (llseek, mmap2), no time32 or rlimit calls, the riscv ones.
+        for nr in (62, 222, 258, 407, 422):
+            self.assertIn(nr, self.tables["riscv32"])
+        for nr in (98, 101, 163, 260):
+            self.assertNotIn(nr, self.tables["riscv32"])
         # loongarch64 has the generic table alone: no renameat, no riscv_* calls.
         self.assertNotIn(38, self.tables["loongarch64"])
         self.assertNotIn(258, self.tables["loongarch64"])

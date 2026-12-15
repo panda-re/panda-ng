@@ -65,6 +65,10 @@ ABIS = {
     "riscv64": dict(arch="riscv", tables=[(GENERIC, "common 64", 0)],
                     makefile_abis="arch/riscv/kernel/Makefile.syscalls",
                     config={"BITS_PER_LONG": 64, "CONFIG_CLONE_BACKWARDS": 1}),
+    # The generic table's 32-bit rows: no time32 calls (the kernel builds without COMPAT_32BIT_TIME).
+    "riscv32": dict(arch="riscv", tables=[(GENERIC, "common 32", 0)],
+                    makefile_abis="arch/riscv/kernel/Makefile.syscalls",
+                    config=CONFIG_32 | {"CONFIG_CLONE_BACKWARDS": 1}),
     # The generic table, as riscv64; clone's arguments in the generic order.
     "loongarch64": dict(arch="loongarch", tables=[(GENERIC, "common 64", 0)],
                         makefile_abis="arch/loongarch/kernel/Makefile.syscalls",
@@ -170,8 +174,8 @@ def table(src, path, abis, offset):
     return rows
 
 
-def makefile_abis(src, path):
-    m = re.search(r"^syscall_abis_64\s*\+=(.*)$", src.files[path], re.M)
+def makefile_abis(src, path, bits):
+    m = re.search(rf"^syscall_abis_{bits}\s*\+=(.*)$", src.files[path], re.M)
     return m.group(1).split() if m else []
 
 
@@ -282,7 +286,7 @@ def abi_table(src, abi, conf):
         protos = prototypes_for(src, conf["arch"], config[0] if config else conf["config"])
         abis = set(abis.split())
         if conf.get("makefile_abis"):
-            abis |= set(makefile_abis(src, conf["makefile_abis"]))
+            abis |= set(makefile_abis(src, conf["makefile_abis"], conf["config"]["BITS_PER_LONG"]))
         for nr, name, entry in table(src, path, abis, offset):
             if not entry or entry == "sys_ni_syscall":
                 if name in RETIRED:
