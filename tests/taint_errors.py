@@ -25,7 +25,7 @@ from pandare2 import Panda
 
 PANDA_TEST = dict(area="taint", tier="guest", fixture="busybox", args=["{fixture}", "{work}"],
                   arches=["x86_64", "aarch64", "arm", "mipsel", "mips", "mips64el", "mips64", "ppc",
-                          "ppc64", "ppc64le", "riscv64", "loongarch64"])
+                          "ppc64", "ppc64le", "riscv32", "riscv64", "loongarch64"])
 
 CMD = "echo taint-errors"
 

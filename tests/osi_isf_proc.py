@@ -38,8 +38,8 @@ from testlib import Checks, progress
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="osi", tier="guest", fixture="busybox",
-                  arches=["x86_64", "i386", "aarch64", "arm", "riscv64", "mipsel", "mips", "mips64el", "mips64",
-                          "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel", "mips", "mips64el",
+                          "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["osi", "osi_isf"], timeout=600)
 
 CAPS = ["tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "current", "mappings",

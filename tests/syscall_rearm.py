@@ -31,10 +31,10 @@ from testlib import Checks, progress
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "loongarch64"], plugins=["syscalls2"], timeout=1800,
+                  arches=["x86_64", "aarch64", "riscv32", "loongarch64"], plugins=["syscalls2"], timeout=1800,
                   variants=dict(smp=[2, 4]))
 
-READ = {"x86_64": 0, "aarch64": 63, "loongarch64": 63}
+READ = {"x86_64": 0, "aarch64": 63, "riscv32": 63, "loongarch64": 63}
 TOGGLE_MS = 20
 TASKS, ROUNDS, COUNT = 6, 20, 1000      # per phase: tasks x rounds x dd's COUNT reads
 MIN_TOGGLES = 20

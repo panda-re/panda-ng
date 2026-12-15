@@ -65,7 +65,7 @@ def drive():
     # the kernel's CPU number: its vCPU's index (riscv64: the hart, which OpenSBI's boot lottery
     # may give any kernel CPU number)
     R["vcpu"] = {c: c for c in range(ncpu)}
-    if arch == "riscv64":
+    if arch in ("riscv64", "riscv32"):
         info = agent.run("cat /proc/cpuinfo")[1].decode()
         R["vcpu"].update((int(c), int(h)) for c, h in
                          re.findall(r"^processor\s*:\s*(\d+)\s*\nhart\s*:\s*(\d+)", info, re.M))

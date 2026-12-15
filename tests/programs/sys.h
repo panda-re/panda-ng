@@ -284,21 +284,18 @@ __asm__(".text\n.globl clone_fn\nclone_fn:\n"
 __asm__(".text\n.globl _start\n_start:\n xor %ebp, %ebp\n mov %esp, %eax\n and $-16, %esp\n"
         " sub $12, %esp\n push %eax\n call _start_c\n hlt\n");
 
-#elif (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch64)
-/* the generic system call numbers */
+#elif defined(__riscv) || defined(__loongarch64)
+/* the generic system call numbers (riscv32: without the time32 calls, below) */
 #define NR_dup3 24
 #define NR_mkdirat 34
 #define NR_mount 40
 #define NR_openat 56
 #define NR_close 57
 #define NR_pipe2 59
-#define NR_lseek 62
 #define NR_read 63
 #define NR_write 64
 #define NR_exit 93
 #define NR_exit_group 94
-#define NR_futex 98
-#define NR_nanosleep 101
 #define NR_setitimer 103
 #define NR_restart_syscall 128
 #define NR_kill 129
@@ -310,12 +307,29 @@ __asm__(".text\n.globl _start\n_start:\n xor %ebp, %ebp\n mov %esp, %eax\n and $
 #define NR_munmap 215
 #define NR_clone 220
 #define NR_execve 221
+#define NR_clone3 435
+#if defined(__riscv) && __riscv_xlen == 32
+/* riscv32 has only the time64 calls (and no wait4): sc() makes the programs' nanosleep, wait4
+ * and lseek (numbers no rv32 call has) from clock_nanosleep_time64, waitid and llseek; futex is
+ * futex_time64 (the programs pass no timeout) */
+#define NR_llseek 62
+#define NR_waitid 95
+#define NR_nanosleep 101
+#define NR_mmap2 222
+#define NR_wait4 260
+#define NR_clock_nanosleep_time64 407
+#define NR_futex 422
+#define NR_lseek 0x10000
+#else
+#define NR_lseek 62
+#define NR_futex 98
+#define NR_nanosleep 101
 #define NR_mmap 222
 #define NR_wait4 260
-#define NR_clone3 435
+#endif
 
 #if defined(__riscv)
-static inline long sc(long n, long a, long b, long c, long d, long e, long f)
+static inline long sc_raw(long n, long a, long b, long c, long d, long e, long f)
 {
     register long a7 __asm__("a7") = n, a0 __asm__("a0") = a, a1 __asm__("a1") = b;
     register long a2 __asm__("a2") = c, a3 __asm__("a3") = d, a4 __asm__("a4") = e;
@@ -324,6 +338,36 @@ static inline long sc(long n, long a, long b, long c, long d, long e, long f)
                      : "memory");
     return a0;
 }
+
+#if __riscv_xlen == 32
+static inline long sc(long n, long a, long b, long c, long d, long e, long f)
+{
+    if (n == NR_nanosleep) {            /* nanosleep(req, rem): CLOCK_MONOTONIC, relative */
+        const long *ts = (const long *)a;
+        long long t64[2] = { ts[0], ts[1] };
+        return sc_raw(NR_clock_nanosleep_time64, 1, 0, (long)t64, 0, 0, 0);
+    }
+    if (n == NR_wait4) {                /* wait4(pid, status, options, 0) */
+        int si[32] = { 0 };             /* siginfo: signo, errno, code, pid, uid, status */
+        long r = sc_raw(NR_waitid, a == -1 ? 0 : 1, a == -1 ? 0 : a, (long)si, c | 4, 0, 0);
+        if (r < 0 || !si[3]) {
+            return r;
+        }
+        if (b) {                        /* CLD_EXITED 1, CLD_KILLED 2, CLD_DUMPED 3 */
+            *(int *)b = si[2] == 1 ? (si[5] & 0xff) << 8 : si[2] == 3 ? si[5] | 0x80 : si[5];
+        }
+        return si[3];
+    }
+    if (n == NR_lseek) {                /* lseek(fd, offset, whence) */
+        long long pos;
+        long r = sc_raw(NR_llseek, a, b >> 31, b, (long)&pos, c, 0);
+        return r < 0 ? r : (long)pos;
+    }
+    return sc_raw(n, a, b, c, d, e, f);
+}
+#else
+#define sc sc_raw
+#endif
 
 /* penguin's riscv hypercall instruction: xori x0, x0, 0 (the number in a7) */
 static inline long hc(long op, long a, long b, long c)

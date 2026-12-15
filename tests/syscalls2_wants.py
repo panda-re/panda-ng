@@ -28,8 +28,8 @@ from testlib import Checks, progress
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "arm", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "aarch64", "arm", "i386", "riscv32", "riscv64", "mipsel", "mips",
+                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2"], timeout=900)
 
 COUNT = 400
