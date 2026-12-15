@@ -156,8 +156,8 @@ id = "osi"
 name = "Operating system introspection"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64",
-             "loongarch64"]
+tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc",
+             "ppc64", "loongarch64"]
 summary = """
 Processes, threads, modules, memory mappings and files of a Linux guest, from its kernel's
 symbols (an ISF file, as the test images carry). Use the osi_linux and osi_isf plugins; from
@@ -180,14 +180,14 @@ id = "syscalls"
 name = "System calls"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64", "arm", "i386", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64", "loongarch64"]
+tested_on = ["x86_64", "aarch64", "riscv64", "riscv32", "arm", "i386", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64", "loongarch64"]
 summary = """
 Callbacks on every system call entry and return, with decoded arguments (syscalls2), and on new
 processes (proc_start_linux). On Linux guests the engine recognizes the calls from syscalls2's
 ABI declarations and pairs each return with its call by task (panda/syscall-pair.h), whose key
 comes from the task locator linux_task registers (panda/task-locator.h).
 """
-limits = "The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin; riscv32 has no syscalls2 profile. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU)."
+limits = "The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU)."
 api = ["plugin:syscalls2", "plugin:proc_start_linux", "plugin:linux_task",
        "c:panda_syscall_abi_declare", "c:panda_task_locator_register", "c:panda_task_current",
        "c:panda_current_task_id"]
@@ -196,8 +196,7 @@ docs = ["docs/guides/plugins.md#using-a-plugin-from-python", "plugins/syscalls2/
 tests = ["tests/guest.py", "tests/syscalls.py", "tests/syscalls_smp.py", "tests/syscall_truth.py",
          "tests/syscall_races.py", "tests/syscall_pressure.py", "tests/syscall_evict_age.py",
          "tests/syscall_unload.py", "tests/syscall_rr.py", "tests/syscall_skip.py",
-         "tests/syscall_gaps.py", "tests/syscalls_kvm.py", "tests/syscalls_targets.py",
-         "tests/syscall_pair_tcg.py", "tests/task_locator.py", "tests/task_key.py"]
+         "tests/syscall_gaps.py", "tests/syscalls_kvm.py", "tests/syscall_pair_tcg.py", "tests/task_locator.py", "tests/task_key.py"]
 patches = ["0102"]
 
 [[feature]]
@@ -409,8 +408,8 @@ id = "process-filter"
 name = "Process filters"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64",
-             "loongarch64"]
+tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc",
+             "ppc64", "loongarch64"]
 summary = """
 Up to 64 filters by pid, name, name prefix or exact process (pid, start time). Per vCPU, a mask of
 the filters the current process satisfies, evaluated from the process provider (osi_isf) at task
