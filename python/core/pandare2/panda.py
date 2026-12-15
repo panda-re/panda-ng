@@ -908,7 +908,7 @@ class Panda(TaintMixin):
         # The disk device each arch gets for a bare qcow, when rr needs to name it. An image's
         # disk_device replaces it, and names the disk's device on any machine.
         rr_disk = {'x86_64': 'ide-hd,bus=ide.0,unit=0', 'i386': 'ide-hd,bus=ide.0,unit=0',
-                   'aarch64': 'virtio-blk-pci', 'riscv64': 'virtio-blk-pci', 'arm': 'virtio-blk-device',
+                   'aarch64': 'virtio-blk-pci', 'riscv32': 'virtio-blk-pci', 'riscv64': 'virtio-blk-pci', 'arm': 'virtio-blk-device',
                    'ppc64': 'scsi-hd,bus=rr-vscsi.0,scsi-id=0,lun=0',
                    'mips64': 'virtio-blk-pci', 'mips64el': 'virtio-blk-pci',
                    'mips': 'virtio-blk-pci', 'mipsel': 'virtio-blk-pci', 'loongarch64': 'virtio-blk-pci'}
@@ -930,8 +930,8 @@ class Panda(TaintMixin):
                 # snapshots (taken on either machine) name that device in that slot.
                 args += ["-drive", f"file={self.qcow},if=none,id=panda-disk"]
             elif self.qcow:
-                if self.arch_name in ['mips64', 'mips64el', 'riscv64']:
-                    # XXX: mips64 (and riscv64's virt, which has no IDE) need virtio for the qcow
+                if self.arch_name in ['mips64', 'mips64el', 'riscv32', 'riscv64']:
+                    # XXX: mips64 (and riscv's virt, which has no IDE) need virtio for the qcow
                     args += ["-drive", f"file={self.qcow},if=virtio"]
                 else:
                     args.append(self.qcow)

@@ -11,8 +11,8 @@
 #   DL            downloads: linux_builder's kernels, rehosting/busybox (default ~/.cache/panda-busybox)
 #   IMAGES        where the images are built (default $OUT/images)
 #   TESTS         default "taint taint_mmio taint_errors"
-#   BUSYBOX_NO_BUILD  if set, fetch rehosting/busybox's build from a binary cache only, never
-#                 cross-build it (hours); fail at once when no cache has it
+#   BUSYBOX_NO_BUILD  if set, fetch rehosting/busybox's build and the flake's guest-riscv32 from a
+#                 binary cache only, never cross-build them (hours); fail at once when no cache has them
 #   OUT, JOBS     as for run.sh (JOBS default 4)
 # Arches: default all of mkbusybox's.
 #
@@ -43,7 +43,7 @@ DL=${DL:-$HOME/.cache/panda-busybox}
 OUT=${OUT:-${TMPDIR:-/tmp}/panda-busybox-$(date +%Y%m%d-%H%M%S)}
 IMAGES=${IMAGES:-$OUT/images}
 export TESTS=${TESTS:-taint taint_mmio taint_errors} JOBS=${JOBS:-4} OUT PANDA_PYTHON
-ARCHES=${*:-x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc64 powerpc64le riscv64 loongarch64}
+ARCHES=${*:-x86_64 aarch64 armel mipsel mipseb mips64el mips64eb powerpc powerpc64 powerpc64le riscv32 riscv64 loongarch64}
 
 # A stalled download fails instead of hanging the run.
 CURL_LIMITS=(--connect-timeout 30 --max-time 900 --retry 3 --retry-delay 5)
@@ -101,8 +101,8 @@ if [ ! -x "$DL/busybox/x86_64/busybox" ] || [ -L "$DL/busybox/x86_64" ]; then
   mkdir -p "$DL/busybox.new"
   cp -rL "$dist"/. "$DL/busybox.new/"
   chmod -R u+w "$DL/busybox.new"
-  # Keep a powerpc or i386 busybox fetched earlier (they are not in the dist).
-  for a in powerpc i386; do
+  # Keep the powerpc, i386 and riscv32 busyboxes made or fetched earlier (they are not in the dist).
+  for a in powerpc i386 riscv32; do
     if [ -x "$DL/busybox/$a/busybox" ] && [ ! -L "$DL/busybox/$a" ]; then
       cp -r "$DL/busybox/$a" "$DL/busybox.new/"
     fi
@@ -139,6 +139,26 @@ if [[ " $ARCHES " == *" i386 "* ]] && [ ! -f "$K386/cosi.i386.json.xz" ]; then
   "${d2j[@]}" linux --elf "$t/usr/lib/debug/boot/vmlinux-$I386_KVER" | xz -T0 > "$K386/cosi.i386.json.xz.new"
   mv "$K386/cosi.i386.json.xz.new" "$K386/cosi.i386.json.xz"
   rm -rf "$t"
+fi
+
+# linux_builder has no riscv32 kernel and rehosting/busybox no riscv32 busybox: the flake's
+# guest-riscv32 builds both (and the kernel's ISF). Its cross gcc takes about an hour: with
+# BUSYBOX_NO_BUILD, only fetch it from a binary cache (CI's busybox-dist job keeps it in pandare).
+if [[ " $ARCHES " == *" riscv32 "* ]] && { [ ! -e "$DL/kernels/6.13/Image.riscv32" ] ||
+    [ ! -x "$DL/busybox/riscv32/busybox" ]; }; then
+  echo ">>> riscv32: the flake's guest-riscv32"
+  nix_flags=()
+  if [ -n "${BUSYBOX_NO_BUILD:-}" ]; then nix_flags=(--max-jobs 0); fi
+  if ! g=$(nix build --no-link --print-out-paths "${nix_flags[@]}" "$HERE/..#guest-riscv32"); then
+    if [ -n "${BUSYBOX_NO_BUILD:-}" ]; then
+      echo "busybox.sh: .#guest-riscv32 is in no binary cache, and BUSYBOX_NO_BUILD is set: build" \
+        "it once where cross-building is affordable (CI's busybox-dist job), then run this again" >&2
+    fi
+    exit 1
+  fi
+  cp -L "$g"/kernels/6.13/*.riscv32* "$DL/kernels/6.13/"
+  mkdir -p "$DL/busybox/riscv32" && cp -L "$g/busybox/riscv32/busybox" "$DL/busybox/riscv32/"
+  chmod -R u+w "$DL/kernels/6.13" "$DL/busybox/riscv32"
 fi
 
 # shellcheck disable=SC2086
