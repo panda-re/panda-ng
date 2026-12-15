@@ -39,8 +39,8 @@
  * These are the rules of POSIX kernels. An OS that calls back into user mode from inside a
  * system call and returns into the kernel (Windows user callbacks) needs further rule kinds.
  *
- * Targets: x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64; TCG
- * only. See docs/design/syscall-pairing.md.
+ * Targets: x86_64, i386, aarch64, arm, riscv32, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64,
+ * loongarch64; TCG only. See docs/design/syscall-pairing.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

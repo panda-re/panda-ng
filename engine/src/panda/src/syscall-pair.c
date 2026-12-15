@@ -938,9 +938,13 @@ static void sc_gen_call_key(TCGv_i64 ka, TCGv_i64 kb)
     tcg_gen_andi_i64(ka, ka, 0x000000ffffffff80ull);
     tcg_gen_ld32u_i64(kb, tcg_env, offsetof(CPUARMState, regs[13]));
 #elif defined(TARGET_RISCV)
-    tcg_gen_ld_i64(ka, tcg_env, offsetof(CPURISCVState, satp));
-    tcg_gen_andi_i64(ka, ka, (1ull << 44) - 1);
-    tcg_gen_ld_i64(kb, tcg_env, offsetof(CPURISCVState, gpr[2]));
+    sc_gen_ld_tl(ka, offsetof(CPURISCVState, satp));
+#if defined(TARGET_RISCV32)
+    tcg_gen_andi_i64(ka, ka, SATP32_PPN);
+#else
+    tcg_gen_andi_i64(ka, ka, SATP64_PPN);
+#endif
+    sc_gen_ld_tl(kb, offsetof(CPURISCVState, gpr[2]));
 #elif defined(TARGET_MIPS)
     sc_gen_ld_tl(ka, offsetof(CPUMIPSState, CP0_EntryHi));
     sc_gen_ld_tl(kb, offsetof(CPUMIPSState, CP0_EntryHi_ASID_mask));
