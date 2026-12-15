@@ -982,8 +982,14 @@ static uint8_t *reg_probe(CPUState *cpu, int regno, GByteArray *orig,
     for (int k = 0; k < 2 && ok; k++) {
         size_t first = SIZE_MAX, last = 0;
 
+        /*
+         * Bit 7 of every byte is kept: a register narrower than its field
+         * (riscv32's x registers live in uint64_t gpr[]) is written
+         * sign-extended, and an unchanged sign leaves the rest of the field
+         * as it was.
+         */
         for (size_t i = 0; i < n; i++) {
-            pat[i] = orig->data[i] ^ (k ? 0xa5 : 0x5a);
+            pat[i] = orig->data[i] ^ (k ? 0x25 : 0x5a);
         }
         memcpy(snap, env, envsz);
         if (gdb_write_register(cpu, pat, regno) <= 0) {
