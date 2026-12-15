@@ -9,7 +9,7 @@ number's want byte in translated code and call the engine's entry
 function when it is set, before the plain helper or exception: x86_64
 SYSCALL (64-bit code at CPL 3) and SYSCALL from compat mode, SYSENTER
 (CPL 3: a 32-bit task's vDSO entries; also on the i386 target), A64
-SVC (EL0), RISC-V ECALL (U-mode, riscv64), MIPS SYSCALL (user mode,
+SVC (EL0), RISC-V ECALL (U-mode), MIPS SYSCALL (user mode,
 not in a delay slot), PowerPC sc 0 (problem state; a 32-bit task's on
 ppc64 apart) and scv 0, and LoongArch SYSCALL (PLV 3, loongarch64).
 INT 0x80 (x86, CPL 3) and the A32 SVC from AArch32 EL0 (under an
@@ -19,7 +19,7 @@ pending call after the plain helper: to user mode, the task key, its
 set's count, and a call of the pairing function only if the set holds
 calls. They are SYSRET, SYSEXIT and protected IRET (x86_64 and i386),
 ERET/ERETA (AArch64), the AArch32 exception returns of the arm target
-(RFE, MOVS PC and LDM with the PC and ^), SRET (riscv64), ERET/ERETNC
+(RFE, MOVS PC and LDM with the PC and ^), SRET (RISC-V), ERET/ERETNC
 (MIPS), RFI, RFID and RFSCV (PowerPC), and ERTN (loongarch64).
 
 Without a declaration translated code is unchanged: every site tests a
@@ -486,7 +486,7 @@ index a8eaccef67e77f0d3480ea8dc7b218091694ccf1..294db4def9e352b0b51cecfa4fe0e1e5
  
  static bool trans_ecall(DisasContext *ctx, arg_ecall *a)
  {
-+#if !defined(CONFIG_USER_ONLY) && defined(TARGET_RISCV64)
++#if !defined(CONFIG_USER_ONLY)
 +    if (ctx->priv == PRV_U && !ctx->virt_enabled &&
 +        panda_sc_enter_inline(PANDA_SYSCALL_FORM_RISCV_ECALL)) {
 +        /* a declared system-call ABI: the engine's entry, if the number is wanted */
@@ -501,7 +501,7 @@ index a8eaccef67e77f0d3480ea8dc7b218091694ccf1..294db4def9e352b0b51cecfa4fe0e1e5
          translator_io_start(&ctx->base);
          gen_update_pc(ctx, 0);
          gen_helper_sret(cpu_pc, tcg_env);
-+#if defined(TARGET_RISCV64)
++#if !defined(CONFIG_USER_ONLY)
 +        if (panda_sc_return_inline()) {
 +            panda_sc_gen_return();      /* a pending system call's return? */
 +        }

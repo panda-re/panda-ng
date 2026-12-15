@@ -269,7 +269,7 @@ bool panda_kernel_func_arg(CPUState *cpu, int n, uint64_t *value) {
 #elif defined(TARGET_MIPS)
         v = env->active_tc.gpr[loc.reg];
 #elif defined(TARGET_PPC) || defined(TARGET_RISCV) || defined(TARGET_LOONGARCH)
-        v = env->gpr[loc.reg];
+        v = (target_ulong)env->gpr[loc.reg];   /* riscv32: the field is 64 bits, its high half stale */
 #endif
     } else {
         uint8_t b[8];

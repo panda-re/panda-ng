@@ -38,7 +38,7 @@
 #include "panda/syscall-pair.h"
 #include "panda/syscall-pair-tcg.h"
 
-#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_RISCV64) || \
+#if defined(TARGET_I386) || defined(TARGET_ARM) || defined(TARGET_RISCV) || \
     defined(TARGET_MIPS) || defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
 #define SC_TARGET 1
 #endif
@@ -440,7 +440,12 @@ static inline uint64_t sc_tcg_pc(CPUArchState *env, uint32_t len)
     return env->regs[15] - len;
 }
 
-#elif defined(TARGET_RISCV64)
+#elif defined(TARGET_RISCV)
+/*
+ * riscv64 and riscv32. env keeps riscv32's registers and PC in 64-bit fields, but translated
+ * code writes only their low 32 bits, and QEMU's C code sign-extends the PC into them: the high
+ * half is stale. Every read is cut to target_ulong (a no-op on riscv64).
+ */
 #define SC_STD_NR 17
 #define SC_STD_RET 10
 #define SC_HAS_STD 1
@@ -449,26 +454,28 @@ static inline uint64_t sc_tcg_pc(CPUArchState *env, uint32_t len)
 #define SC_TASK_FORM PANDA_TASK_KEY_REG
 #define SC_TASK_REG PANDA_TASK_REG_RISCV_SSCRATCH
 #define SC_TASK_REG_OFF offsetof(CPURISCVState, sscratch)
-#define SC_TASK_REG_BITS 64
+#define SC_TASK_REG_BITS TARGET_LONG_BITS
 
 static inline uint64_t sc_reg(CPUArchState *env, unsigned form, unsigned r)
 {
-    return env->gpr[r & 31];
+    return (target_ulong)env->gpr[r & 31];
 }
 
 static inline void sc_std_args_read(CPUArchState *env, uint64_t *a)
 {
-    memcpy(a, &env->gpr[10], 6 * sizeof(uint64_t));
+    for (int i = 0; i < 6; i++) {
+        a[i] = (target_ulong)env->gpr[10 + i];
+    }
 }
 
 static inline uint64_t sc_task_reg(CPUArchState *env)
 {
-    return env->sscratch;
+    return (target_ulong)env->sscratch;
 }
 
 static inline uint64_t sc_dest_pc(CPUArchState *env)
 {
-    return env->pc;
+    return (target_ulong)env->pc;
 }
 
 static inline bool sc_at_user(CPUArchState *env)
@@ -478,18 +485,22 @@ static inline bool sc_at_user(CPUArchState *env)
 
 static inline uint64_t sc_root(CPUArchState *env)
 {
-    return env->satp & ((1ull << 44) - 1);                  /* the root table's PPN */
+#if defined(TARGET_RISCV32)
+    return env->satp & SATP32_PPN;                          /* the root table's PPN */
+#else
+    return env->satp & SATP64_PPN;
+#endif
 }
 
 static inline uint64_t sc_user_sp(CPUArchState *env)
 {
-    return env->gpr[2];
+    return (target_ulong)env->gpr[2];
 }
 
 /* The trap site stores the ECALL's address in the PC first */
 static inline uint64_t sc_tcg_pc(CPUArchState *env, uint32_t len)
 {
-    return env->pc;
+    return (target_ulong)env->pc;
 }
 
 #elif defined(TARGET_MIPS)
@@ -709,8 +720,8 @@ static inline size_t sc_reg_off(unsigned form, unsigned r, unsigned *size)
 #elif defined(TARGET_ARM)
     *size = 4;
     return offsetof(CPUARMState, regs[r & 15]);
-#elif defined(TARGET_RISCV64)
-    *size = 8;
+#elif defined(TARGET_RISCV)
+    *size = sizeof(target_ulong);
     return offsetof(CPURISCVState, gpr[r & 31]);
 #elif defined(TARGET_MIPS)
     *size = sizeof(target_ulong);

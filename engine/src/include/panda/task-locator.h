@@ -57,7 +57,7 @@ enum {
     PANDA_TASK_REG_ARM_SP_EL1,          /* REG (aarch64) */
     PANDA_TASK_REG_X86_KERNEL_GS_BASE,  /* WORD's base (x86_64) */
     PANDA_TASK_REG_ARM_SP_SVC,          /* REG (arm): r13 of SVC mode */
-    PANDA_TASK_REG_RISCV_SSCRATCH,      /* REG (riscv64) */
+    PANDA_TASK_REG_RISCV_SSCRATCH,      /* REG (riscv64, riscv32) */
     PANDA_TASK_REG_PPC_SPRG3,           /* REG (ppc) */
     PANDA_TASK_REG_X86_TR_BASE,         /* WORD's base (i386): the TSS's linear address */
     PANDA_TASK_REG_PPC_SPRG1,           /* WORD's base (ppc64): the PACA's address */
