@@ -770,12 +770,16 @@ static inline bool sc_guest_be(CPUArchState *env)
 #define SC_WORD_BITS 64
 #endif
 
+/* The word at @w, which may be 4-byte aligned only (sc_map_word) */
 static inline uint64_t sc_word_read(const uint64_t *w)
 {
 #if SC_WORD_BITS == 32
     return *(const uint32_t *)w;
 #else
-    return *w;
+    uint64_t v;
+
+    memcpy(&v, w, sizeof(v));
+    return v;
 #endif
 }
 

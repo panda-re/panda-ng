@@ -41,13 +41,17 @@ const uint64_t sc_zero_word;
 /* --- Task keys ----------------------------------------------------------------------------- */
 
 #ifdef SC_KEY_WORD
-/* The host address of guest RAM at @pa (the word, aligned), or NULL */
+/*
+ * The host address of guest RAM at @pa (the word, 4-byte aligned), or NULL. x86_64 kernels before
+ * 5.9 keep the running task's stack top in the packed TSS (sp0 or sp1, at +4 or +12), so a 64-bit
+ * word may be aligned to 4 bytes only.
+ */
 static const uint64_t *sc_map_word(uint64_t pa)
 {
     hwaddr l = SC_WORD_BITS / 8, xlat;
     MemoryRegion *mr;
 
-    if (pa & (SC_WORD_BITS / 8 - 1)) {
+    if (pa & 3) {
         return NULL;
     }
     RCU_READ_LOCK_GUARD();
