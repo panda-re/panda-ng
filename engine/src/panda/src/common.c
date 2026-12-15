@@ -200,6 +200,84 @@ static void x86_kpti_note(CPUState *cpu, uint64_t old_cr3, uint64_t new_cr3)
 }
 #endif
 
+#if defined(TARGET_AARCH64)
+/*
+ * arm64 KPTI (CONFIG_UNMAP_KERNEL_AT_EL0): at EL0, TTBR1_EL1 holds the entry trampoline's table,
+ * which maps nothing of the kernel but the trampoline; every kernel entry switches TTBR1_EL1 to
+ * the kernel's table (swapper_pg_dir) and every return to EL0 switches it back. The last TTBR1_EL1
+ * write that changed the table's base notes both bases; at EL0, while TTBR1_EL1 holds one of
+ * them, the kernel's view walks the other (as x86 KPTI's walks the process's kernel table).
+ * Until a kernel entry is seen (after loading a snapshot taken in user mode) nothing is known.
+ */
+static uint64_t arm64_ttbr1_old, arm64_ttbr1_new;
+
+#define ARM64_TTB_BASE 0x0000fffffffffffeULL
+
+/* A write over @old_val: TTBR1_EL1's when that is its value (TTBR0_EL1 never holds the same) */
+static void arm64_kpti_note(CPUState *cpu, uint64_t old_val, uint64_t new_val)
+{
+    CPUARMState *env = cpu_env(cpu);
+
+    if (old_val != env->cp15.ttbr1_el[1] || old_val == env->cp15.ttbr0_el[1] ||
+        !((old_val ^ new_val) & ARM64_TTB_BASE)) {
+        return;
+    }
+    qatomic_set(&arm64_ttbr1_old, old_val & ARM64_TTB_BASE);
+    qatomic_set(&arm64_ttbr1_new, new_val & ARM64_TTB_BASE);
+}
+
+/* The kernel's TTBR1_EL1 table base while the CPU is at EL0 on the trampoline's, or 0 */
+static uint64_t arm64_kpti_kernel_ttb(CPUARMState *env)
+{
+    uint64_t cur = env->cp15.ttbr1_el[1] & ARM64_TTB_BASE;
+    uint64_t a = qatomic_read(&arm64_ttbr1_old), b = qatomic_read(&arm64_ttbr1_new);
+
+    if (!is_a64(env) || arm_current_el(env) != 0 ||
+        (env->cp15.hcr_el2 & (HCR_E2H | HCR_TGE)) == (HCR_E2H | HCR_TGE) || !a || !b) {
+        return 0;
+    }
+    return cur == a ? b : cur == b ? a : 0;
+}
+
+/* A stage 1 walk of @va (in TTBR1's half) from the table at @ttb, with TCR_EL1's T1SZ and TG1
+ * (little-endian descriptors, the EL1&0 regime) */
+static bool arm64_walk_ttbr1(CPUARMState *env, uint64_t ttb, uint64_t va,
+                             TranslateForDebugResult *res)
+{
+    uint64_t tcr = env->cp15.tcr_el[1];
+    unsigned tg1 = extract64(tcr, 30, 2);
+    unsigned g = tg1 == 1 ? 14 : tg1 == 3 ? 16 : 12;    /* 16, 64 or 4 KiB granule */
+    unsigned stride = g - 3, inbits = 64 - extract64(tcr, 16, 6);
+    int level = 4 - (int)((inbits - g + stride - 1) / stride);
+    uint64_t table = ttb;
+
+    if (inbits <= g || inbits > 52 || level < 0) {
+        return false;
+    }
+    for (;; level++) {
+        unsigned shift = g + stride * (3 - level);
+        unsigned bits = MIN(stride, inbits - shift);
+        uint64_t idx = (va >> shift) & ((1ULL << bits) - 1);
+        uint8_t b[8];
+        if (panda_physical_memory_read(table + idx * 8, b, 8) != 0) {
+            return false;
+        }
+        uint64_t desc = ldq_le_p(b);
+        if (!(desc & 1) || (level == 3 && !(desc & 2))) {
+            return false;
+        }
+        if (level == 3 || !(desc & 2)) {            /* a page, or a block */
+            uint64_t mask = (1ULL << shift) - 1;
+            res->physaddr = (desc & 0x0000ffffffffffffULL & ~mask) | (va & mask);
+            res->attrs = MEMTXATTRS_UNSPECIFIED;
+            res->lg_page_size = shift;
+            return true;
+        }
+        table = desc & 0x0000ffffffffffffULL & ~((1ULL << g) - 1);
+    }
+}
+#endif
+
 /*
  * A guest virtual page's translation, for an analysis read or write (@access false) or for the
  * CPU's own access to it (@access true: the plugin helpers' physical address before the access).
@@ -215,7 +293,8 @@ static void x86_kpti_note(CPUState *cpu, uint64_t old_cr3, uint64_t new_cr3)
  * takes it first, then the CPU's (for an address the kernel doesn't map, e.g. firmware's own in
  * M-mode); the CPU's own access takes the CPU's first. On x86, where privilege changes no debug
  * walk, the kernel's view under KPTI is the process's kernel table (CR3 bit 12 clear): its user
- * table maps no kernel data. Nothing here changes the CPU's state, and the kernel's view doesn't
+ * table maps no kernel data. Likewise on arm64 under KPTI at EL0, where TTBR1_EL1 holds the entry
+ * trampoline's table: the kernel's table, noted at the last switch (arm64_kpti_note). Nothing here changes the CPU's state, and the kernel's view doesn't
  * depend on the CPU's privilege, so another thread may translate while the CPU runs and changes
  * level.
  */
@@ -234,6 +313,14 @@ bool panda_translate_page(CPUState *cpu, vaddr page, TranslateForDebugResult *re
 
     if (x86_kpti && (env->hflags & HF_LMA_MASK) && (cr3 & 0x1000)) {
         return x86_cpu_translate_for_debug_cr3(cpu, cr3 & ~0x1000ULL, page, res);
+    }
+#endif
+#if defined(TARGET_AARCH64)
+    CPUARMState *env = cpu_env(cpu);
+    uint64_t ttb;
+
+    if (extract64(page, 55, 1) && (ttb = arm64_kpti_kernel_ttb(env)) != 0) {
+        return arm64_walk_ttbr1(env, ttb, page, res);
     }
 #endif
     return false;
@@ -310,6 +397,9 @@ void panda_asid_note_write(CPUState *cpu, uint64_t old_val, uint64_t new_val)
 {
 #if defined(TARGET_I386)
     x86_kpti_note(cpu, old_val, new_val);
+#endif
+#if defined(TARGET_AARCH64)
+    arm64_kpti_note(cpu, old_val, new_val);
 #endif
 }
 
