@@ -111,6 +111,10 @@ M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 T = "/sys/kernel/tracing"
 RESTART = {-512, -513, -514, -516}      # ERESTARTSYS, ERESTARTNOINTR, ERESTARTNOHAND, ERESTART_RESTARTBLOCK
 EINTR = 4
+# Older MIPS kernels' regs_return_value ignores $a3, so their raw_syscalls:sys_exit gives an error
+# as the positive number. Such a kernel (no exit in [-EMAXERRNO, -1], positive ERESTART* exits):
+# its exits are taken as either sign, and a positive ERESTART* as a restart.
+MIPS_POSITIVE_ERRORS = [None]
 # Per ABI: calls the kernel never ends (no exit event), calls that don't return past the call
 # (rt_sigreturn), calls that don't return when they succeed (execve), vfork, and clone.
 NO_EXIT = {ABI_X86_64: {60, 231}, ABI_I386: {1, 252}, ABI_AARCH64: {93, 94}, ABI_ARM: {1, 248},
@@ -663,6 +667,19 @@ def run(name, progs, cmd, ncpu):
                             kind=kind, nr=int(nr), args=[int(a, 16) for a in args.split(", ")] if args else None,
                             ret=int(ret) if ret is not None else None, i=len(evs)))
         ftrace[VCPU[c]] = evs
+    if arch.startswith("mips"):
+        rets = [f["ret"] for evs in ftrace.values() for f in evs if f["kind"] == "exit"]
+        if any(-1133 <= r < 0 for r in rets):
+            MIPS_POSITIVE_ERRORS[0] = False
+        elif MIPS_POSITIVE_ERRORS[0] is None and any(-r in RESTART for r in rets):
+            MIPS_POSITIVE_ERRORS[0] = True
+            print("syscall_truth: this kernel's sys_exit tracepoint gives MIPS errors as positive "
+                  "numbers: its exits are compared with either sign")
+        if MIPS_POSITIVE_ERRORS[0]:
+            for evs in ftrace.values():
+                for f in evs:
+                    if f["kind"] == "exit" and -f["ret"] in RESTART:
+                        f["ret"], f["ret_positive"] = -f["ret"], True
     return ftrace, trap, lost, overrun, rc
 
 
@@ -914,7 +931,8 @@ def check(name, ftrace, trap, lost, overrun):
                 restarted += not rets and not last
                 if not rets and not last:
                     held.add(pid)
-                ok = len(rets) <= 1 and (not rets or ((rets[0].ret + EINTR) & mask) == 0)
+                ok = len(rets) <= 1 and (not rets or ((rets[0].ret + EINTR) & mask) == 0 or
+                                         (exit_.get("ret_positive") and ((rets[0].ret + exit_["ret"]) & mask) == 0))
                 want = f"none (a restart) or -EINTR ({exit_['ret']})"
             elif not rets and last:
                 continue                        # the task may have died before user mode (a group
@@ -928,7 +946,9 @@ def check(name, ftrace, trap, lost, overrun):
                 MISSING[0] += 1                 # evicted from a full set: no return, never a wrong one
                 continue
             else:
-                ok = len(rets) == 1 and ((rets[0].ret - exit_["ret"]) & mask) == 0
+                ok = len(rets) == 1 and (((rets[0].ret - exit_["ret"]) & mask) == 0 or
+                                         (MIPS_POSITIVE_ERRORS[0] and 0 < exit_["ret"] <= 1133 and
+                                          ((rets[0].ret + exit_["ret"]) & mask) == 0))
                 want = exit_["ret"]
             if not ok:
                 bad[group].append((fmt_f(f), dict(want=want, syscalls2=got)))
