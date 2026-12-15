@@ -14,6 +14,10 @@ guest makes a few more. Checks:
 - on_all_sys_enter sees at least COUNT reads and COUNT writes per dd, from every vCPU (a block
   translated on one vCPU and run on another reports its calls with their own number);
 - on_all_sys_return sees as many of them return.
+A machine whose vCPUs run round-robin (32-bit MIPS: testmachine.smp_args) copies 1000 bytes: there
+a spinning vCPU keeps the host thread for its whole slice (100 ms) while the lock's holder waits for
+its turn, and from about 4000 bytes per dd on four vCPUs the kernel's lock waits take over (a round
+takes minutes instead of seconds).
 """
 import argparse
 import sys
@@ -45,6 +49,8 @@ panda = m.panda()
 arch = m.arch
 C = Checks(arch)
 READ, WRITE = CALLS[arch]
+if opt.smp > 1 and "tcg,thread=single" in m.smp_args:
+    COUNT = 1000
 agent = Agent(panda)
 lock = threading.Lock()
 seen = {"enter": {}, "return": {}, "cpus": set(), "on": False}
