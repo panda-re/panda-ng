@@ -19,8 +19,8 @@ ubuntu-24.04 images (see
 | [C and C++ plugins](#plugins) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Several Pandas in one process](#multi-engine) | experimental | TCG | x86_64, aarch64 |
 | [Rust plugins](#rust) | experimental | TCG | **untested** |
-| [Operating system introspection](#osi) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [System calls](#syscalls) | supported | TCG | x86_64, aarch64, riscv64, arm, i386, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [Operating system introspection](#osi) | supported | TCG | x86_64, i386, aarch64, arm, riscv32, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [System calls](#syscalls) | supported | TCG | x86_64, aarch64, riscv64, riscv32, arm, i386, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [Address hooks](#hooks) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, loongarch64, mips, mipsel, mips64, mips64el, ppc, ppc64 |
 | [Guest hypercalls](#hypercalls) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
 | [Record and replay](#record-replay) | supported | TCG | x86_64, aarch64, riscv64 |
@@ -31,7 +31,7 @@ ubuntu-24.04 images (see
 | [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
 | [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [Process filters](#process-filter) | experimental | TCG | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [Process filters](#process-filter) | experimental | TCG | x86_64, i386, aarch64, arm, riscv32, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
@@ -194,13 +194,13 @@ processes (proc_start_linux). On Linux guests the engine recognizes the calls fr
 ABI declarations and pairs each return with its call by task (panda/syscall-pair.h), whose key
 comes from the task locator linux_task registers (panda/task-locator.h).
 
-**Limits.** The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin; riscv32 has no syscalls2 profile. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU).
+**Limits.** The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU).
 
 **Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`, `panda_current_task_id`
 
 **Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
-**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pressure.py`, `tests/syscall_evict_age.py`, `tests/syscall_unload.py`, `tests/syscall_rr.py`, `tests/syscall_skip.py`, `tests/syscall_gaps.py`, `tests/syscalls_kvm.py`, `tests/syscalls_targets.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`, `tests/task_key.py`
+**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pressure.py`, `tests/syscall_evict_age.py`, `tests/syscall_unload.py`, `tests/syscall_rr.py`, `tests/syscall_skip.py`, `tests/syscall_gaps.py`, `tests/syscalls_kvm.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`, `tests/task_key.py`
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 

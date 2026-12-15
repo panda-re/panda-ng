@@ -76,7 +76,7 @@ typedef struct PandaSyscallAbi {
 | `X86_SYSCALL32` | SYSCALL from 32-bit code in long mode (compat mode) at CPL 3 | ModRM; 32-bit values |
 | `A64_SVC` | SVC from AArch64 EL0 | X0-X30 |
 | `A32_SVC` | SVC from AArch32 EL0, under an AArch64 EL1 or (arm target) an AArch32 one | R0-R14; 32-bit values |
-| `RISCV_ECALL` | ECALL from U-mode (riscv64) | x0-x31 |
+| `RISCV_ECALL` | ECALL from U-mode (riscv64, riscv32) | x0-x31 |
 | `MIPS_SYSCALL` | SYSCALL in user mode, not in a delay slot | $0-$31; the target's width |
 | `PPC_SC` | `sc 0` in problem state from a task of the target's width | r0-r31 |
 | `PPC_SC32` | `sc 0` from a 32-bit task on ppc64 (MSR[SF] clear) | r0-r31; 32-bit values |
@@ -163,7 +163,7 @@ register: a key is where the OS keeps a per-task value.
 
 | Form | Key | Linux |
 |---|---|---|
-| `REG` | a register's value at the boundary | aarch64: `SP_EL1`, the task's kernel stack, banked while it runs at EL0 (for AArch32 tasks too); arm: `SP_svc`, the same for an AArch32 kernel; riscv64: `sscratch`, which holds `current` while the task is in U-mode (0 in the kernel); ppc: `SPRG3`, `&current->thread` |
+| `REG` | a register's value at the boundary | aarch64: `SP_EL1`, the task's kernel stack, banked while it runs at EL0 (for AArch32 tasks too); arm: `SP_svc`, the same for an AArch32 kernel; riscv64 and riscv32: `sscratch`, which holds `current` while the task is in U-mode (0 in the kernel); ppc: `SPRG3`, `&current->thread` |
 | `WORD` | a word in guest RAM that the locator's resolver locates for the current value of a base register | x86_64: the per-CPU word `entry_SYSCALL_64` loads RSP from, at an offset from `KERNEL_GS_BASE`; i386: the TSS's `sp1` (since 4.19; `sp0` before) at TR's base; ppc64: the PACA's `kstack`, at an offset from `SPRG1` that linux_task reads from the system call entry (`mr r10,r1; ld r1,PACAKSAVE(r13)`); MIPS: `kernelsp[cpu]`, base `EBase` (constant per CPU), whose address, index register (Context or XContext) and shift linux_task reads from the exception entry's `get_saved_sp` (a uniprocessor kernel's single `kernelsp`, without an index, when the same exception entry then sets `$28` with `_THREAD_MASK` within 64 instructions); loongarch64: the per-CPU `kernelsp`, base `KS3` (`PERCPU_BASE_KS`, the CPU's per-CPU offset), whose address linux_task reads from `handle_syscall` and the exception entries' `get_saved_sp` (`csrrd KS3`, the address by `pcalau12i`/`addi.d` or `la.abs`, `add.d`, `ld.d $sp`) |
 | call key | (address-space root, user stack pointer): x86 CR3, ARM TTBR0, RISC-V satp, the MIPS ASID, the PowerPC PID, LoongArch PGDL | the fallback |
 
@@ -320,7 +320,7 @@ interrupt taken just after one of those calls returns would otherwise end the wa
 The inline return check with a WORD key (x86_64, i386, ppc64, MIPS): the user-mode test, the
 vCPU's cached base value against the base register (`KERNEL_GS_BASE`, TR's base, `SPRG1`,
 `EBase`; a mismatch goes to a C function that resolves again), the word, a multiplicative hash,
-the count load. With a REG key (aarch64 SP_EL1, arm SP_svc, riscv64 sscratch, ppc SPRG3): the
+the count load. With a REG key (aarch64 SP_EL1, arm SP_svc, RISC-V sscratch, ppc SPRG3): the
 mode test, one load, the hash, the count load. The call key is read inline too. Under an AArch64
 kernel a return to an AArch32 task (`A32_SVC` declared) is checked in C. While a child watch can be
 set (an ABI has `shared_child` numbers), the check also loads the watch count.
@@ -364,10 +364,10 @@ defined; `entries` is the vCPUs' call ids, and the rare cases are always counted
 | aarch64 | AArch64 SVC; AArch32 SVC (EABI) | — |
 | arm | AArch32 SVC (EABI, ARM and Thumb) under an AArch32 kernel | OABI |
 | riscv64 | ECALL | — |
+| riscv32 | ECALL (the generic numbers of a 32-bit kernel: no time32 calls; a 64-bit argument in two consecutive registers, the low half first). QEMU keeps riscv32's x registers and PC in 64-bit fields whose high half is stale (translated code writes the low 32 bits, QEMU's C code sign-extends the PC): the engine reads the low 32 bits of each, for the call key, the task key, the return's destination and the arguments | — |
 | mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a 64-bit kernel that addresses `kernelsp` outside the 32-bit compatibility segment (without `KBUILD_64BIT_SYM32`: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
 | ppc, ppc64 | sc (64-bit tasks; 32-bit tasks on ppc64), scv | 32-bit PowerPC SMP is untested (the e500 machine boots one CPU) |
 | loongarch64 | `syscall` | — |
-| riscv32 | — | syscalls2 has no profile for it |
 | Windows and FreeBSD guests | — | syscalls2 tracks their returns with the hooks plugin, keyed by (return address, ASID) |
 
 The engine's pairing and the syscall trap that serves the QEMU plugin syscall API
@@ -376,8 +376,8 @@ The engine's pairing and the syscall trap that serves the QEMU plugin syscall AP
 ## Testing
 
 - `tests/syscall_truth.py`: the guest's ftrace (`raw_syscalls`) is the reference. On busybox
-  test machines (x86_64, i386, aarch64, arm, riscv64, loongarch64, the four MIPS and three
-  PowerPC ones) at 1
+  test machines (x86_64, i386, aarch64, arm, riscv32, riscv64, loongarch64, the four MIPS and
+  three PowerPC ones) at 1
   and 4 vCPUs where they boot SMP, workloads of pipelines, fork/exec, tasks blocked and moved
   between vCPUs, threads, signals (EINTR and SA_RESTART) and return paths (TF/IRET, restarts,
   `restart_syscall`, fork, vfork, threads, clone3, execve), a 32-bit program on x86_64 through
