@@ -479,7 +479,7 @@ index 06ed2adf1053ddec214d17b6416e70269e29a38a..eb313df977b5217ebe2ad115c66deb07
  
      ctx->base.is_jmp = DISAS_NORETURN;
 diff --git a/target/riscv/tcg/insn_trans/trans_privileged.c.inc b/target/riscv/tcg/insn_trans/trans_privileged.c.inc
-index a8eaccef67e77f0d3480ea8dc7b218091694ccf1..294db4def9e352b0b51cecfa4fe0e1e5a3855584 100644
+index a8eaccef67e77f0d3480ea8dc7b218091694ccf1..95c5c3477966deaf5117e79cf49c3d548d1c4991 100644
 --- a/target/riscv/tcg/insn_trans/trans_privileged.c.inc
 +++ b/target/riscv/tcg/insn_trans/trans_privileged.c.inc
 @@ -26,6 +26,14 @@
