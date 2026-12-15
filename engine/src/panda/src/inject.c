@@ -91,6 +91,7 @@ typedef struct Held {
     int abi;
     uint32_t calls;             /* calls of this round that returned */
     int64_t orphaned;           /* QEMU_CLOCK_VIRTUAL when its session ended (0: it hasn't) */
+    int64_t out;                /* QEMU_CLOCK_VIRTUAL when its current call went out */
     uint64_t seq;               /* creation order */
     int replace;                /* INJ_K_EXEC: an execve under REPLACE is out */
     uint64_t exec_seq;          /* then: held_seq and next_id when it went out */
@@ -138,6 +139,23 @@ static bool record_pending;     /* a recording passed its check and has not star
 static int64_t record_pending_since;    /* QEMU_CLOCK_REALTIME */
 static PandaInjectStats st;
 
+/*
+ * What a vCPU may pass by without the lock, published (RCU) whenever the lists change. A user-mode
+ * boundary matters only in an address space in @v[0, nasid) or for a task key in
+ * @v[nasid, nasid + nkey) (both sorted); with @all, every user-mode boundary does. Kernel-mode
+ * boundaries never do: deadlines and orphan drops run from @due_timer.
+ */
+typedef struct Filt {
+    struct rcu_head rcu;
+    bool all;
+    bool key_strict;            /* a user-mode boundary whose task key can't be read matters */
+    unsigned nasid, nkey;
+    uint64_t v[];
+} Filt;
+static Filt *filt;
+static QEMUTimer *due_timer;
+static int64_t due_armed = INT64_MAX;   /* QEMU_CLOCK_VIRTUAL: when @due_timer fires */
+
 static void inject_init(void)
 {
     if (!qatomic_read(&inited)) {
@@ -158,9 +176,129 @@ static void inject_init(void)
 
 #define DBG(...) do { if (debug) { fprintf(stderr, "inject: " __VA_ARGS__); } } while (0)
 
+static int u64cmp(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+    return x < y ? -1 : x > y;
+}
+
+static bool in_set(const uint64_t *v, unsigned n, uint64_t x)
+{
+    while (n > 0) {
+        unsigned m = n / 2;
+
+        if (v[m] == x) {
+            return true;
+        }
+        if (v[m] < x) {
+            v += m + 1;
+            n -= m + 1;
+        } else {
+            n = m;
+        }
+    }
+    return false;
+}
+
+/* When a thread inside a call of @h's session is taken as gone (INT64_MAX: not yet known) */
+static int64_t held_drop_at(Held *h)
+{
+    if (h->s && h->s->busy) {
+        return INT64_MAX;       /* next() is running for it: it is back */
+    }
+    if (h->orphaned) {
+        return h->orphaned + orphan_ns;
+    }
+    if (h->s && !h->s->deadline && h->out) {
+        return h->out + orphan_ns;  /* a session without a deadline: from when the call went out */
+    }
+    return INT64_MAX;
+}
+
+static void due_cb(void *opaque);
+
+/* lock held: publish what a vCPU may pass by, and arm the timer for the next deadline */
+static void filt_update(void)
+{
+    Filt *f, *old = filt;
+    uint64_t *a, *k;
+    unsigned na = 0, nk = 0;
+    int64_t due = INT64_MAX;
+    bool all = record_pending, strict = false;
+    Session *s;
+    Held *h;
+
+    a = g_new(uint64_t, nsessions + nheld + 1);
+    k = g_new(uint64_t, nsessions + 2 * nheld + 1);
+    QTAILQ_FOREACH(s, &sessions, next) {
+        /* (one whose next() is running when its deadline passes ends when next() returns) */
+        if (s->deadline && s->deadline < due && !(s->busy && s->cancelled)) {
+            due = s->deadline;
+        }
+        if (s->inflight || s->cancelled) {
+            continue;
+        }
+        if (s->kind == PANDA_INJECT_TARGET_ASID) {
+            a[na++] = s->target;
+        } else {
+            k[nk++] = s->target;
+        }
+    }
+    QTAILQ_FOREACH(h, &held, next) {
+        int64_t t = held_drop_at(h);
+
+        if (t < due) {
+            due = t;
+        }
+        if (h->has_tkey && h->replace == INJ_K_EXEC) {
+            k[nk++] = h->tkey;      /* its new image, in another address space */
+        }
+#ifdef INJ_ASID_PER_CPU
+        /* the token is matched on any vCPU: by the thread's task key, or everywhere */
+        if (h->has_tkey) {
+            k[nk++] = h->tkey;
+            strict = true;
+        } else {
+            all = true;
+        }
+#else
+        a[na++] = h->asid;
+#endif
+    }
+    qsort(a, na, sizeof(*a), u64cmp);
+    qsort(k, nk, sizeof(*k), u64cmp);
+    if (!old || old->all != all || old->key_strict != strict || old->nasid != na ||
+        old->nkey != nk || memcmp(old->v, a, na * sizeof(*a)) ||
+        memcmp(old->v + na, k, nk * sizeof(*k))) {
+        f = g_malloc(sizeof(*f) + (na + nk) * sizeof(uint64_t));
+        f->all = all;
+        f->key_strict = strict;
+        f->nasid = na;
+        f->nkey = nk;
+        memcpy(f->v, a, na * sizeof(*a));
+        memcpy(f->v + na, k, nk * sizeof(*k));
+        qatomic_rcu_set(&filt, f);
+        if (old) {
+            g_free_rcu(old, rcu);
+        }
+    }
+    g_free(a);
+    g_free(k);
+    /* armed only earlier, never later: a timer that fires early (or for nothing) arms again */
+    if (due < due_armed) {
+        due_armed = due;
+        if (!due_timer) {
+            due_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, due_cb, NULL);
+        }
+        timer_mod(due_timer, due + 1);
+    }
+}
+
 /* lock held: what the CPU loop has to look at */
 static void update_loop_bit(void)
 {
+    filt_update();
     if (QTAILQ_EMPTY(&sessions) && QTAILQ_EMPTY(&held)) {
         qatomic_and(&panda_loop_hooks, ~PANDA_LOOP_INJECT);
     } else {
@@ -199,6 +337,52 @@ static void complete(DoneList *d)
         }
         g_free(s);
     }
+}
+
+/*
+ * Lock held: sessions past their deadline end (a thread inside one of their calls gets its
+ * registers back when it returns), unless next() is running; threads that never came back from a
+ * call are dropped.
+ */
+static void sweep(int64_t now, DoneList *d)
+{
+    Session *s, *sn;
+    Held *h, *hn;
+
+    QTAILQ_FOREACH_SAFE(s, &sessions, next, sn) {
+        if (s->deadline && now > s->deadline) {
+            if (!s->busy) {
+                finish(s, s->cancelled ? PANDA_INJECT_ECANCELED : PANDA_INJECT_ETIMEDOUT, d);
+            } else if (!s->cancelled) {
+                s->cancelled = s->timedout = true;
+            }
+        }
+    }
+    QTAILQ_FOREACH_SAFE(h, &held, next, hn) {
+        if (now > held_drop_at(h)) {
+            DBG("asid %#" PRIx64 ": a thread never came back to %#" PRIx64 ": dropped\n",
+                h->asid, h->ret_pc);
+            QTAILQ_REMOVE(&held, h, next);
+            nheld--;
+            st.leaked++;
+            if (h->s) {
+                finish(h->s, PANDA_INJECT_EABANDONED, d);   /* a session without a deadline */
+            }
+            g_free(h);
+        }
+    }
+}
+
+static void due_cb(void *opaque)
+{
+    DoneList d = QTAILQ_HEAD_INITIALIZER(d);
+
+    qemu_mutex_lock(&lock);
+    due_armed = INT64_MAX;
+    sweep(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), &d);
+    update_loop_bit();
+    qemu_mutex_unlock(&lock);
+    complete(&d);
 }
 
 const char *panda_inject_strerror(int status)
@@ -265,6 +449,7 @@ bool panda_inject_record_safe(Error **errp)
     /* nothing starts until the recording has started or failed (panda_inject_record_settled) */
     record_pending = true;
     record_pending_since = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    update_loop_bit();
     qemu_mutex_unlock(&lock);
     return true;
 }
@@ -276,6 +461,7 @@ void panda_inject_record_settled(void)
     }
     qemu_mutex_lock(&lock);
     record_pending = false;
+    update_loop_bit();
     qemu_mutex_unlock(&lock);
 }
 
@@ -350,13 +536,22 @@ static int submit_common(Session *s, uint64_t timeout_ns, uint64_t *id)
 #endif
 }
 
-static void kick_all(void)
+/*
+ * The vCPUs that may be running the target of a session just queued back to their loop, where
+ * it is looked at: for an address-space target, those in it (any other reaches its loop on its
+ * way there); for a task, all.
+ */
+static void kick(int kind, uint64_t target)
 {
     CPUState *cs;
 
-    /* Every vCPU back to its loop, where the session is looked at */
     WITH_RCU_READ_LOCK_GUARD() {
         CPU_FOREACH(cs) {
+#ifndef INJ_ASID_PER_CPU
+            if (kind == PANDA_INJECT_TARGET_ASID && panda_current_asid(cs) != target) {
+                continue;
+            }
+#endif
             cpu_exit(cs);
         }
     }
@@ -381,7 +576,7 @@ int panda_inject_submit(int kind, uint64_t target, uint64_t timeout_ns,
     s->opaque = opaque;
     r = submit_common(s, timeout_ns, id);
     if (r == PANDA_INJECT_QUEUED) {
-        kick_all();
+        kick(kind, target);
     }
     return r;
 }
@@ -421,9 +616,6 @@ bool panda_inject_cancel(uint64_t id)
     update_loop_bit();
     qemu_mutex_unlock(&lock);
     complete(&d);
-    if (s) {
-        kick_all();
-    }
     return s != NULL;
 }
 
@@ -513,25 +705,6 @@ static void touch_page(CPUState *cs, uint64_t addr, bool write)
                  cs->cc->tcg_ops->user_mmu_index(cs), 0);
 }
 
-/* lock held: does @s target the thread at this boundary? */
-static bool session_matches(CPUState *cs, Session *s, uint64_t asid)
-{
-    uint64_t key;
-
-    if (s->inflight || s->cancelled) {
-        return false;
-    }
-    if (s->kind == PANDA_INJECT_TARGET_ASID) {
-        return s->target == asid;
-    }
-    switch (panda_task_key(cs, &key)) {
-    case PANDA_TASK_KEY_REG:
-    case PANDA_TASK_KEY_WORD:
-        return key == s->target;
-    }
-    return false;
-}
-
 static bool task_key(CPUState *cs, uint64_t *key)
 {
     switch (panda_task_key(cs, key)) {
@@ -540,6 +713,22 @@ static bool task_key(CPUState *cs, uint64_t *key)
         return true;
     }
     return false;
+}
+
+/* lock held: does @s target the thread at this boundary? The task key is read once (@keyed) */
+static bool session_matches(CPUState *cs, Session *s, uint64_t asid, int64_t now, int *keyed,
+                            uint64_t *key)
+{
+    if (s->inflight || s->cancelled || (s->deadline && now > s->deadline)) {
+        return false;
+    }
+    if (s->kind == PANDA_INJECT_TARGET_ASID) {
+        return s->target == asid;
+    }
+    if (*keyed < 0) {
+        *keyed = task_key(cs, key);
+    }
+    return *keyed && *key == s->target;
 }
 
 /* Inject @h's call. Drops the lock; does not return. */
@@ -558,6 +747,7 @@ static G_NORETURN void go(CPUState *cs, Held *h, DoneList *d)
     if (h->token) {
         inj_marker_set(cs, h->abi, h->token);
     }
+    h->out = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 #if defined(TARGET_MIPS)
     cpu_env(cs)->active_tc.gpr[29] = h->csp;
 #endif
@@ -841,6 +1031,31 @@ void panda_inject_service(CPUState *cs)
     }
     inject_init();
     user = inj_user(cs, &sp, &abi);
+    if (replay_analysis_write_allowed()) {
+        bool pass = true;
+
+        /*
+         * Without the lock: nothing happens in kernel mode, nor in an address space or task that
+         * no session targets and no thread inside a call is in.
+         */
+        if (user == 0) {
+            return;
+        }
+        asid = panda_current_asid(cs);
+        WITH_RCU_READ_LOCK_GUARD() {
+            Filt *f = qatomic_rcu_read(&filt);
+
+            if (!f || f->all || in_set(f->v, f->nasid, asid)) {
+                pass = false;
+            } else if (f->nkey) {
+                keyed = task_key(cs, &key);
+                pass = keyed ? !in_set(f->v + f->nasid, f->nkey, key) : !f->key_strict;
+            }
+        }
+        if (pass) {
+            return;
+        }
+    }
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     qemu_mutex_lock(&lock);
 
@@ -860,28 +1075,6 @@ void panda_inject_service(CPUState *cs)
         }
     }
 
-    /* Past their deadline: the session ends now (a thread inside one of its calls gets its
-     * registers back when it returns), unless next() is running */
-    QTAILQ_FOREACH_SAFE(s, &sessions, next, sn) {
-        if (s->deadline && now > s->deadline) {
-            if (!s->busy) {
-                finish(s, s->cancelled ? PANDA_INJECT_ECANCELED : PANDA_INJECT_ETIMEDOUT, &d);
-            } else if (!s->cancelled) {
-                s->cancelled = s->timedout = true;
-            }
-        }
-    }
-    /* Threads that never came back from a call of a session that is long over */
-    QTAILQ_FOREACH_SAFE(h, &held, next, hn) {
-        if (h->orphaned && now - h->orphaned > orphan_ns) {
-            DBG("asid %#" PRIx64 ": a thread never came back to %#" PRIx64 ": dropped\n",
-                h->asid, h->ret_pc);
-            QTAILQ_REMOVE(&held, h, next);
-            nheld--;
-            st.leaked++;
-            g_free(h);
-        }
-    }
     if (user == 0) {
         goto out;
     }
@@ -1010,7 +1203,7 @@ void panda_inject_service(CPUState *cs)
 
     /* A session for this boundary */
     QTAILQ_FOREACH(s, &sessions, next) {
-        if (session_matches(cs, s, asid)) {
+        if (session_matches(cs, s, asid, now, &keyed, &key)) {
             break;
         }
     }

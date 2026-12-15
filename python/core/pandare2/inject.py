@@ -481,7 +481,8 @@ class Inject:
         Target: ``asid`` (any thread of that address space), ``task`` (the engine task key of
         one thread: syscalls2 must be loaded) or ``cpu`` (the address space current on that
         vCPU). ``timeout``: guest seconds until it has to have finished
-        (default 5; ``float("inf")``: none).
+        (default 5; ``float("inf")``: none, though a thread not back from one of its calls
+        within 30 guest seconds, ``PANDA_INJECT_ORPHAN_MS``, ends it as abandoned).
         '''
         p = self._panda
         ffi, C = p.ffi, p.libpanda

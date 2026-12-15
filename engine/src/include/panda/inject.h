@@ -42,8 +42,10 @@
  *
  * A thread that never comes back (killed, or a handler that longjmp'd to another frame): its
  * saved registers are dropped 30 s (guest time; PANDA_INJECT_ORPHAN_MS) after its session ended
- * (stats.leaked). One that comes back later keeps the injected call's registers: give a session
- * whose calls block longer a longer timeout. Until then, starting a recording is refused.
+ * (stats.leaked). In a session without a deadline, they are dropped 30 s after the call went out,
+ * and the session ends with PANDA_INJECT_EABANDONED. One that comes back later keeps the injected
+ * call's registers: give a session whose calls block longer a longer timeout (or, without one, a
+ * longer PANDA_INJECT_ORPHAN_MS). Until then, starting a recording is refused.
  *
  * Not saved: vector state a system call may discard. AArch64 system calls drop the SVE state
  * above the 128-bit V registers, and RISC-V ones the vector registers: a thread injected inside
@@ -190,12 +192,14 @@ enum {
 typedef int (*panda_inject_next_fn)(void *opaque, struct CPUState *cpu, PandaInjectStep *step,
                                     PandaInjectCall *call);
 /* Exactly once per accepted session: on the vCPU thread after the registers went back (or,
- * under REPLACE, were dropped), or on the thread that cancelled it. */
+ * under REPLACE, were dropped), on the thread that cancelled it, or on the main loop's thread
+ * when a deadline passes or a thread is taken as gone. */
 typedef void (*panda_inject_done_fn)(void *opaque, uint64_t id, int status);
 
 /*
  * Queue a session for @target (PANDA_INJECT_TARGET_*). @timeout_ns: guest (virtual clock)
- * nanoseconds until it has to have finished, 0 for the default (5 s), UINT64_MAX for none.
+ * nanoseconds until it has to have finished, 0 for the default (5 s), UINT64_MAX for none (a
+ * thread inside one of its calls is still taken as gone after the orphan time, above).
  * Returns PANDA_INJECT_QUEUED and sets *@id, or a refusal (done() never runs). Any thread.
  */
 int panda_inject_submit(int target_kind, uint64_t target, uint64_t timeout_ns,
