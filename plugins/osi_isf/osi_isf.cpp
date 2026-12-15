@@ -768,14 +768,24 @@ bool paired(CPUState *cpu) {
         return true;
     }
     std::string got;
-    if (banner ? banner_ok(cpu, banner, &got) && init_task_ok(cpu, 0) : init_task_ok(cpu, 0)) {
+    bool at_isf = banner ? banner_ok(cpu, banner, &got) && init_task_ok(cpu, 0) : init_task_ok(cpu, 0);
+    bool in_kernel = panda_in_kernel_mode(cpu);
+    uint64_t pc = in_kernel ? panda_current_pc(cpu) : 0;
+    uint64_t stext = sym_or("_stext", "_text"), etext = sym_or("_etext", "__end_rodata");
+    // A relocatable MIPS kernel (CONFIG_RELOCATABLE) copies itself higher and runs there, the
+    // image it was loaded as staying in memory, banner and init_task included: when the kernel's
+    // pc is outside the ISF's text, a slide that puts it inside is the running kernel's.
+    bool pc_elsewhere = pc && is_kernel_ptr(pc) && stext && etext > stext && (pc < stext || pc > etext);
+    auto done_at_isf = [&]() {
         pair_done(cpu, 0, banner ? (isf_banner.empty() ? "banner version" : "banner") + std::string(", init_task")
                                  : "init_task");
         return true;
-    }
+    };
+    // Such a kernel (it has _relocation_start) is paired from a pc in its text while one may come.
+    bool relocatable = syms.get("_relocation_start").has_value();
+    bool may_move = at_isf && !pc && relocatable && pair_tries < 200;
+    if (at_isf && !pc_elsewhere && !may_move) return done_at_isf();
     pair_tries++;
-    bool in_kernel = panda_in_kernel_mode(cpu);
-    uint64_t pc = in_kernel ? panda_current_pc(cpu) : 0;
 #if defined(TARGET_LOONGARCH64)
     // LoongArch has no address-space change callback, so pairing is asked for in user mode too.
     // The exception entry (CSR.EENTRY) is the kernel's exception_handlers array (in .bss, not in
@@ -797,7 +807,6 @@ bool paired(CPUState *cpu) {
 #endif
     if (pc && is_kernel_ptr(pc)) {
         // The kernel image moved by s: [_stext, _etext] + s holds the pc.
-        uint64_t stext = sym_or("_stext", "_text"), etext = sym_or("_etext", "__end_rodata");
         uint64_t lo, hi;
         if (stext && etext > stext) {
             lo = pc - etext;
@@ -815,8 +824,11 @@ bool paired(CPUState *cpu) {
                 return true;
             }
         }
-        // A pc outside the kernel image (a module, the vDSO) proves nothing; a few tries.
-        if (++kernel_searches >= 20) {
+        // A pc outside the kernel image (a module, the vDSO, the exception vectors) proves
+        // nothing; a few tries.
+        bool give_up = ++kernel_searches >= 20;
+        if (at_isf && (!relocatable || give_up)) return done_at_isf();
+        if (give_up) {
             pair_fail(banner_seen ? "linux_banner differs from the ISF's (\"" + got.substr(0, got.find('\n')) +
                                         "\" against \"" + isf_banner + "\") and no KASLR slide fits"
                                   : "linux_banner is unreadable at its ISF address and no KASLR slide fits");
