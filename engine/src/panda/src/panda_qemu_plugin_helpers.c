@@ -80,9 +80,10 @@ static const panda_cb_type block_cb_types[] = {
     PANDA_CB_END_BLOCK_EXEC, PANDA_CB_BEFORE_BLOCK_EXEC_INVALIDATE_OPT,
 };
 
-/* Block instrumentation (both gates, and the end's address store) is one shape: on from the first
- * registration of any block callback, entry or end kind, and on for the rest of the run, however
- * many are later unregistered. Enabling, disabling, registering and unregistering after that
+/* Block instrumentation has two parts, each on from the first registration of a callback of its
+ * kind and on for the rest of the run, however many are later unregistered: entry sites (entry
+ * kind) and end sites with the end's address store (end kind). Registering one kind and later the
+ * other flushes twice. Enabling, disabling, registering and unregistering after that
  * change only the gates: no flush, no retranslation, and translations made after any later flush
  * (a full code buffer, loadvm) carry it too. With no block callback ever registered, blocks carry
  * nothing. */
