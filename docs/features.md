@@ -482,7 +482,8 @@ copy-on-write page another process shares. All of it or nothing. A read the same
 
 A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
 boundary, and then goes on with its own registers. Python generators choose the calls
-(panda.inject), HyDE style.
+(panda.inject), HyDE style: buffer arguments (In/Out) through a per-session scratch area, file
+helpers, and panda.inject.coopt to borrow the next task whose system-call entry matches.
 
 **Limits.** TCG only; refused during record/replay, and a recording does not start while a session is running.
 The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
@@ -491,11 +492,11 @@ is encoded. Address-space targets are refused on MIPS machines with several CPUs
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
 dropped 30 s (guest time) after its session ended.
 
-**Use it:** `panda_inject_submit`, `panda_inject_cancel`, `Inject.__call__`
+**Use it:** `panda_inject_submit`, `panda_inject_cancel`, `Inject.__call__`, `Inject.coopt`
 
 **Docs:** [docs/guides/python.md#system-calls-injected-into-a-task](guides/python.md#system-calls-injected-into-a-task)
 
-**Tests:** `tests/inject.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
+**Tests:** `tests/inject.py`, `tests/inject_helpers.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
 
 **Engine patches:** 0122 ([series](reference/patches.md))
 

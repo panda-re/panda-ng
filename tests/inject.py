@@ -3,9 +3,9 @@
 Run: panda-python tests/inject.py <dir>/busybox-<arch>.json [--smp N] [--stress N] [--json OUT]
 (the machine is tests/testmachine.py's)
 
-A sleeping task (every arch with an injector): a busybox `sleep` runs with its pid in a file. From
-the syscalls2 entry callback of its nanosleep (clock_nanosleep), a session is queued for its
-address space; it runs at the task's next user-mode boundary, HyDE's way: getpid and getppid, an
+A sleeping task (every arch with an injector): a busybox `sleep` runs with its pid in a file.
+panda.inject.coopt borrows it at its nanosleep's (clock_nanosleep's) entry: a session for the
+thread (its task key), run at its next user-mode boundary, HyDE's way: getpid and getppid, an
 anonymous mapping, a path written into it, openat/read of a file the test wrote, write() of those
 bytes to the task's own stdout, close, and an openat that fails (ENOENT, with check=True raising
 in the generator). Checks:
@@ -108,17 +108,19 @@ from pandare2.inject_numbers import NUMBERS  # noqa: E402
 # from its loop, and a session that timed out on one it left is submitted again.
 BY_TASK = arch.startswith("mips")
 REFRESH = arch == "loongarch64"
-if BY_TASK:       # the engine's panda_task_key, which the bindings don't declare
-    import cffi  # noqa: E402
-    tk_ffi = cffi.FFI()
-    tk_ffi.cdef("uint32_t panda_task_key(void *cpu, uint64_t *key);")
-    tk_lib = tk_ffi.dlopen(panda.libpanda_path)
 
-st = dict(lock=threading.Lock(), sleeper=None,
+
+def nowhere(asid):
+    """A target no thread runs: an unused ASID, or a task key on a MIPS machine with several
+    CPUs (whose ASIDs are per CPU: the engine refuses an address-space target there)"""
+    return dict(task=asid) if BY_TASK and opt.smp > 1 else dict(asid=asid)
+
+
+st = dict(lock=threading.Lock(),
           pt_asid=None, pt_task=None, ready=threading.Event(), done=threading.Event(),
           done_args=None,
           counts={}, outstanding=0, alldone=threading.Event(), k_budget=0, kb_budget=0, pids=set(),
-          fork_refused=None, arms={}, kaddr=None)
+          fork_refused=None, kaddr=None)
 
 
 @panda.cb_start_block_exec(name="kaddr")
@@ -235,29 +237,14 @@ def is_our_sleep(cpu, callno, secs=SLEEP):
                     int.from_bytes(b[4:], "big"))
 
 
-def enter(cpu, pc, callno):
-    for secs, fn in list(st["arms"].items()):
-        if is_our_sleep(cpu, callno, secs):
-            del st["arms"][secs]
-            fn(cpu)
-    h = st["sleeper"]
-    if h is None or "session" in h or not is_our_sleep(cpu, callno):
-        return
-    try:
-        # the task's address space: served when it is back in user mode from this call
-        s = panda.inject(hyde("/tmp/inj.txt", want_fork_refusal=True, args6=True), cpu=cpu,
-                         timeout=30)
-    except Exception as e:
-        h["error"] = e
-        h["event"].set()
-        st["sleeper"] = None
-        return
-    h["session"] = s
-    s.done(lambda r, e: (h.update(result=r, error=e), h["event"].set()))
+SLEEPS = ["nanosleep", "clock_nanosleep", "clock_nanosleep_time64", "clock_nanosleep_time32"]
 
 
-if SC2:
-    panda.ppp("syscalls2", "on_all_sys_enter")(enter)
+def coopt_sleep(secs, gen, timeout=30):
+    """Borrow the sleep of @secs seconds at its nanosleep's entry: @gen runs in it once that call
+    is back"""
+    return panda.inject.coopt(SLEEPS, gen, predicate=lambda cpu, n: is_our_sleep(cpu, n, secs),
+                              timeout=timeout)
 
 
 @panda.hypercall(MAGIC, mutates=True)
@@ -266,10 +253,9 @@ def hc(cpu):
     if op == 1:                                          # READY
         st["pt_asid"] = panda.current_asid(cpu)
         if BY_TASK:
-            k = tk_ffi.new("uint64_t *")
-            c = tk_ffi.cast("void *", int(panda.ffi.cast("uintptr_t", cpu)))
-            if tk_lib.panda_task_key(c, k) in (2, 3):                # REG, WORD
-                st["pt_task"] = k[0]
+            kind, key = panda.task_key(cpu)
+            if kind in ("reg", "word"):
+                st["pt_task"] = key
         st["ready"].set()
     elif op == 3:                                        # ALIVE (loongarch64): its ASID now
         st["pt_asid"] = panda.current_asid(cpu)
@@ -367,17 +353,17 @@ def other_thread(n):
 
 
 def sleeper():
-    """A session in a busybox sleep's address space, queued from its nanosleep's entry"""
+    """A busybox sleep borrowed at its nanosleep's entry (coopt)"""
     h = dict(event=threading.Event())
-    st["sleeper"] = h
+    coopt_sleep(SLEEP, hyde("/tmp/inj.txt", want_fork_refusal=True, args6=True)).done(
+        lambda r, e: (h.update(result=r, error=e), h["event"].set()))
     agent.run(f"(sh -c 'echo $$ > /tmp/sleep.pid; exec sleep {SLEEP}' > /tmp/sleep.out 2>&1 "
               "< /dev/null; echo exit=$? >> /tmp/sleep.out) &")
     ok = h["event"].wait(120)
-    C.check("sleeper: a session ran in the sleep's address space", ok, "no session")
+    C.check("sleeper: a session ran in the sleep", ok, "no session")
     if not ok:
         return
     st_, out = agent.run(f"sleep 1; cat /tmp/sleep.pid; echo ==; cat /tmp/sleep.out")
-    st["sleeper"] = None
     pidtxt, _, sout = out.partition(b"==\n")
     progress(f"inject: sleeper: {h.get('result')} error {h.get('error')!r}; stdout {sout!r}")
     r, e = h.get("result"), h.get("error")
@@ -439,12 +425,10 @@ def long_calls():
     # killed inside the call
     k = dict(inside=threading.Event(), ev=threading.Event())
 
-    def arm_kill(cpu):
-        # served once the sleep is back from its own 5 s: the timeout counts from now
-        s = panda.inject(long_call(20, k["inside"]), cpu=cpu, timeout=9)
-        s.done(lambda r, e: (k.update(r=r, e=e), k["ev"].set()))
     leaked0 = panda.inject.stats()["leaked"]
-    st["arms"][5] = arm_kill
+    # served once the sleep is back from its own 5 s: the timeout counts from its entry
+    coopt_sleep(5, long_call(20, k["inside"]), timeout=9).done(
+        lambda r, e: (k.update(r=r, e=e), k["ev"].set()))
     guest_sleep(5, "/tmp/kill.pid")
     ok = k["inside"].wait(60)
     C.check("killed: a thread is inside an injected 20 s nanosleep", ok)
@@ -463,17 +447,14 @@ def long_calls():
         c.update(r=r, e=e, held=panda.inject.stats()["held"], t=time.monotonic())
         c["ev"].set()
 
-    def arm_cancel(cpu):
-        c["s"] = panda.inject(long_call(2, c["inside"]), cpu=cpu, timeout=60)
-        c["s"].done(done_c)
-    st["arms"][6] = arm_cancel
+    c["c"] = coopt_sleep(6, long_call(2, c["inside"]), timeout=60).done(done_c)
     guest_sleep(6, "/tmp/cancel.pid")
     ok = c["inside"].wait(60)
     C.check("cancelled: a thread is inside an injected 2 s nanosleep", ok)
     if ok:
         time.sleep(0.3)
         t0 = time.monotonic()
-        c["s"].cancel()
+        c["c"].session.cancel()
         got = c["ev"].wait(60)
         C.check("cancelled: done(ECANCELED) once the thread is back with its registers",
                 got and isinstance(c.get("e"), InjectCancelled) and c.get("held") == 0,
@@ -486,14 +467,12 @@ def long_calls():
 
     def burst():
         for _ in range(40):
-            panda.inject(lambda ctx: (yield syscall("getpid")), asid=0x1230000 + 0x1000,
+            panda.inject(lambda ctx: (yield syscall("getpid")), **nowhere(0x1230000 + 0x1000),
                          timeout=1.0).done(lambda r, e: (lk.acquire(), b["res"].append(e),
                                                          lk.release()))
 
-    def arm_burst(cpu):
-        panda.inject(long_call(1, b["inside"], burst), cpu=cpu, timeout=30).done(
-            lambda r, e: (b.update(r=r, e=e), b["ev"].set()))
-    st["arms"][8] = arm_burst
+    coopt_sleep(8, long_call(1, b["inside"], burst)).done(
+        lambda r, e: (b.update(r=r, e=e), b["ev"].set()))
     guest_sleep(8, "/tmp/burst.pid")
     ok = b["ev"].wait(90)
     t = time.monotonic()
@@ -551,18 +530,12 @@ def replacements():
     ev = {name: threading.Event() for name, _ in cases.values()}
     stats0 = panda.inject.stats()
 
-    def arm(name, gen):
-        def go(cpu):
-            try:
-                s = panda.inject(gen, cpu=cpu, timeout=30)
-            except Exception as e:
-                box[name] = (None, e, None)
-                ev[name].set()
-                return
-            s.done(lambda r, e: (box.__setitem__(name, (r, e, s.replaced)), ev[name].set()))
-        return go
+    def arm(name, gen, secs):
+        c = coopt_sleep(secs, gen)
+        c.done(lambda r, e: (box.__setitem__(name, (r, e, getattr(c.session, "replaced", None))),
+                             ev[name].set()))
     for secs, (name, gen) in cases.items():
-        st["arms"][secs] = arm(name, gen)
+        arm(name, gen, secs)
         guest_sleep(secs, f"/tmp/repl{secs}.pid")
     for name in ev:
         ev[name].wait(90)
@@ -676,7 +649,7 @@ def boundary():
         pid0 = None
     forks()
     try:
-        panda.inject(ids, asid=0x1230000, timeout=0.2).result(60)
+        panda.inject(ids, **nowhere(0x1230000), timeout=0.2).result(60)
         C.check("an address space that never runs: InjectTimeout", False, "completed")
     except InjectTimeout:
         C.check("an address space that never runs: InjectTimeout", True)

@@ -167,6 +167,33 @@ s = panda.inject(hostname, asid=asid)       # from any callback, the main loop o
 s.done(lambda result, error: print(result, error))
 ```
 
+The approach follows HyDE (Fasano et al., ACSAC '24).
+
+Arguments that point at memory can be buffers instead: `In(data)` (a `str` gets a NUL) is copied
+into a scratch area the session maps in the task before the call, `Out(size)` is zeroed before
+it and holds the bytes after it (`.data`), and `InOut(data)` does both. `ctx.read_file(path)` and
+`ctx.write_file(path, data)` are built on them:
+
+```python
+from pandare2.inject import syscall, In, Out
+
+def hostname(ctx):
+    fd = yield syscall("openat", -100, In("/etc/hostname"), 0, check=True)
+    n = yield syscall("read", fd, buf := Out(256), 256)
+    yield syscall("close", fd)
+    return buf.data[:n]             # or: return (yield from ctx.read_file("/etc/hostname"))
+```
+
+`panda.inject.coopt(match, gen)` borrows the next task whose system-call entry matches (a call
+name, a number, a list of them, or `None` for any call; `predicate=f(cpu, callno)` narrows it)
+and runs `gen` in that thread once the matched call is back. Raising `Decline` in the generator
+gives the task back and waits for another one (not one that declined): HyDE's programs check
+`geteuid()` first this way. It returns a `Coopt` with `done(cb)`, `result(timeout)`, `cancel()`
+and `session`. It uses syscalls2's `on_all_sys_enter` (and loads syscalls2 if it isn't loaded);
+a task that blocks in its call longer than the session's `timeout` is let go and the next match
+tried. `python/examples/inject_ps.py` and `inject_pwreset.py` are HyDE's process lister and
+password reset on it.
+
 Where the calls run:
 
 - `asid=` (or `cpu=`, its current address space): the next time any thread of the process runs
