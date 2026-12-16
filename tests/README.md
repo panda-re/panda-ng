@@ -111,7 +111,9 @@ three PowerPC ones. Several vCPUs need more on two of them (`smp_args` in `testm
   `CONFIG_MIPS_MT_SMP` (a release 2 kernel) and enough `CONFIG_NR_CPUS`, read from its embedded
   config. linux_builder's mipsel/mipseb kernels are release 1, so with `smp` > 1 the machine boots
   the SMP variant beside the image's kernel (`vmlinux.mipsel_smp`, its ISF
-  `cosi.mipsel_smp.json.xz`) when there is one. QEMU's Coherent Processing System (P5600, I6400) puts every CPU in one core, which a
+  `cosi.mipsel_smp.json.xz`) when there is one. linux_builder doesn't ship those: the flake's
+  `kernels-mips-smp` (`nix/kernels-mips-smp`) builds them from its source, and `busybox.sh` copies
+  them into its download directory. QEMU's Coherent Processing System (P5600, I6400) puts every CPU in one core, which a
   kernel boots only through MT or R6 VPs. The VPEs run round-robin (`thread=single`): QEMU's MT
   model halts and wakes them across vCPU threads, which loses wake-ups. Without such a kernel, and always on mips64, the machine
   boots one CPU and the `smp` variant skips it.
