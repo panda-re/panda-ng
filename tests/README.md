@@ -109,7 +109,9 @@ Machines exist for x86_64, i386, aarch64, arm (busybox-armel), riscv64, the four
 three PowerPC ones. Several vCPUs need more on two of them (`smp_args` in `testmachine.py`):
 - 32-bit MIPS (malta): the other CPUs are MT VPEs of a 34Kf. The kernel needs
   `CONFIG_MIPS_MT_SMP` (a release 2 kernel) and enough `CONFIG_NR_CPUS`, read from its embedded
-  config. QEMU's Coherent Processing System (P5600, I6400) puts every CPU in one core, which a
+  config. linux_builder's mipsel/mipseb kernels are release 1, so with `smp` > 1 the machine boots
+  the SMP variant beside the image's kernel (`vmlinux.mipsel_smp`, its ISF
+  `cosi.mipsel_smp.json.xz`) when there is one. QEMU's Coherent Processing System (P5600, I6400) puts every CPU in one core, which a
   kernel boots only through MT or R6 VPs. The VPEs run round-robin (`thread=single`): QEMU's MT
   model halts and wakes them across vCPU threads, which loses wake-ups. Without such a kernel, and always on mips64, the machine
   boots one CPU and the `smp` variant skips it.

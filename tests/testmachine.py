@@ -131,6 +131,24 @@ def kernel_config(kernel):
     return dict(line.split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
 
 
+def mips_mt_smp(kernel, smp):
+    """Whether a 32-bit MIPS kernel boots `smp` VPEs: release 2, CONFIG_MIPS_MT_SMP and
+    CONFIG_NR_CPUS >= smp."""
+    cfg = kernel_config(kernel)
+    r2 = cfg.get("CONFIG_CPU_MIPSR2") == "y" or cfg.get("CONFIG_CPU_MIPSR5") == "y"
+    return r2 and cfg.get("CONFIG_MIPS_MT_SMP") == "y" and int(cfg.get("CONFIG_NR_CPUS", "1")) >= smp
+
+
+def smp_kernel(arch, kernel, smp):
+    """The kernel a machine boots `smp` vCPUs with: the image's own, or on 32-bit MIPS, where
+    linux_builder's mipsel/mipseb kernels are release 1 (one CPU), its SMP variant beside it
+    (vmlinux.mipsel -> vmlinux.mipsel_smp) when there is one."""
+    if smp > 1 and arch in ("mips", "mipsel") and not mips_mt_smp(kernel, smp) and \
+            os.path.isfile(kernel + "_smp"):
+        return kernel + "_smp"
+    return kernel
+
+
 def smp_args(arch, args, smp):
     """The machine arguments that let an image boot `smp` vCPUs, beyond its own.
 
@@ -147,9 +165,7 @@ def smp_args(arch, args, smp):
     if smp <= 1:
         return []
     if arch in ("mips", "mipsel"):
-        cfg = kernel_config(arg_after(args, "-kernel"))
-        r2 = cfg.get("CONFIG_CPU_MIPSR2") == "y" or cfg.get("CONFIG_CPU_MIPSR5") == "y"
-        if not r2 or cfg.get("CONFIG_MIPS_MT_SMP") != "y" or int(cfg.get("CONFIG_NR_CPUS", "1")) < smp:
+        if not mips_mt_smp(arg_after(args, "-kernel"), smp):
             raise NotImplementedError(
                 f"testmachine: {arch} boots one CPU with this kernel (it needs a release 2 kernel with "
                 f"CONFIG_MIPS_MT_SMP and CONFIG_NR_CPUS >= {smp}; tests/README.md, \"Test machines\")")
@@ -174,10 +190,13 @@ class Machine:
             raise NotImplementedError(f"testmachine: no agent for {self.arch} (tests/README.md, "
                                       "\"Test machines\")")
         args = list(self.image["extra_args"])
-        self.smp_args = smp_args(self.arch, args, smp)
         self.initrd_src = arg_after(args, "-initrd")
         if not self.initrd_src or not arg_after(args, "-kernel"):
             raise ValueError(f"{image}: not a tests/mkbusybox.py image (no -kernel and -initrd)")
+        # The machine's kernel is the image's from here on (tests take its ISF from it).
+        args[args.index("-kernel") + 1] = smp_kernel(self.arch, arg_after(args, "-kernel"), smp)
+        self.image["extra_args"] = args
+        self.smp_args = smp_args(self.arch, args, smp)
         self.smp, self.intel, self.append = smp, intel, append
         self.mem = mem or self.image["default_mem"]
         with open(self.initrd_src, "rb") as f:
