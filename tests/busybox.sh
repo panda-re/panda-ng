@@ -184,6 +184,16 @@ if [ ${#mips_smp[@]} -gt 0 ]; then
   fi
 fi
 
+# hooks builds tests/hooks_c.c on the host, and the CI runners have no C compiler: the flake's
+# nixpkgs has one (in the public binary cache).
+case " $TESTS " in *" hooks "*)
+  if ! command -v cc >/dev/null; then
+    echo ">>> cc: nixpkgs#stdenv.cc"
+    cc_out=$(nix build --no-link --print-out-paths --inputs-from "$HERE/.." 'nixpkgs#stdenv.cc^out')
+    export PATH="$cc_out/bin:$PATH"
+  fi
+esac
+
 # shellcheck disable=SC2086
 "$PANDA_PYTHON" "$HERE/mkbusybox.py" $ARCHES -o "$IMAGES" --kernels "$DL/kernels" --busybox "$DL/busybox"
 # shellcheck disable=SC2046

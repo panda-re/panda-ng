@@ -186,6 +186,8 @@ hookc = None
 def load_hookc(churn_addr=0):
     """Build tests/hooks_c.c and point it at the hooks plugin's add_hook (loaded already)."""
     global hookc
+    if shutil.which("cc") is None:
+        raise RuntimeError("no cc on PATH: the C hooks are built from tests/hooks_c.c on the host")
     tmp = tempfile.mkdtemp(prefix="hooksc-")
     so = os.path.join(tmp, "hookc.so")
     subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-o", so, os.path.join(HERE, "hooks_c.c")],
