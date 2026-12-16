@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Wed, 16 Dec 2026 17:12:16 -0500
+Subject: [PATCH] target/riscv: debug accesses from S-mode read user pages
+
+riscv_cpu_translate_for_debug() walks with the CPU's current MMU index.
+In S-mode (and VS-mode) that index has sstatus.SUM in it: with SUM
+clear, the walk refuses every page whose PTE has U set.
+
+Linux keeps SUM clear while it runs and sets it only inside its
+user-copy routines (__enable_user_access). While the CPU runs kernel
+code, every debug read or write of a user address (gdbstub,
+cpu_memory_rw_debug, the plugin API's qemu_plugin_read_memory_vaddr)
+fails, though the address translates and the kernel itself reaches it
+through the same tables.
+
+SUM decides whether supervisor code may touch a user page, not where an
+address goes. For a debug access, walk an S-mode index as if SUM were
+set (MMUIdx_S_SUM, keeping the two-stage bit for VS-mode). A supervisor
+page translates the same with SUM set, so this only adds the user pages
+the kernel can reach with its user-copy routines; U-mode and M-mode are
+unchanged, as are accesses that are not debug ones.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/riscv/tcg/cpu_helper.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/target/riscv/tcg/cpu_helper.c b/target/riscv/tcg/cpu_helper.c
+index 54711335b80a5018bebf3d40b1269f0faabca156..6dee816ed862406ebfd97f6ffa2ad18cbe2fd95b 100644
+--- a/target/riscv/tcg/cpu_helper.c
++++ b/target/riscv/tcg/cpu_helper.c
+@@ -1580,14 +1580,24 @@ static bool riscv_translate_for_debug_idx(CPURISCVState *env, vaddr addr,
+     return true;
+ }
+ 
++/*
++ * A debug access from S-mode (or VS-mode) walks as if sstatus.SUM were set.
++ * SUM only decides whether supervisor code may touch user pages, not where
++ * an address goes, and a kernel such as Linux keeps it clear except inside
++ * its user-copy routines: with the current index, a debugger stopped in the
++ * kernel could read no user page.  Supervisor pages translate the same with
++ * SUM set, so this only adds the user pages the kernel can reach.
++ */
+ bool riscv_cpu_translate_for_debug(CPUState *cs, vaddr addr,
+                                    TranslateForDebugResult *result)
+ {
+     CPURISCVState *env = cpu_env(cs);
++    int mmu_idx = riscv_env_mmu_index(env, false);
+ 
+-    return riscv_translate_for_debug_idx(env, addr,
+-                                         riscv_env_mmu_index(env, false),
+-                                         result);
++    if ((mmu_idx & 3) == MMUIdx_S) {
++        mmu_idx = (mmu_idx & ~3) | MMUIdx_S_SUM;
++    }
++    return riscv_translate_for_debug_idx(env, addr, mmu_idx, result);
+ }
+ 
+ /*

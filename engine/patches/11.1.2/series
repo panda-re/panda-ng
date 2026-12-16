@@ -121,3 +121,4 @@
 11.1.2/0121-plugins-let-the-embedding-emit-block-instrumentation.patch
 11.1.2/0122-accel-tcg-target-arm-target-i386-serve-injection-ses.patch
 11.1.2/0123-target-arm-debug-accesses-ignore-a-no-access-domain.patch
+11.1.2/0124-target-riscv-debug-accesses-from-S-mode-read-user-pa.patch

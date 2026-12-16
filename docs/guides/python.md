@@ -140,6 +140,14 @@ in (`marker`), and a kernel symbol's address (`banner_addr`):
 - `virtual_memory_read(cpu, addr, length)` and `virtual_memory_write(cpu, addr, data)` go through
   the guest's page tables; `fmt="int"` returns an integer instead of bytes. They raise
   `ValueError` when the address isn't mapped.
+- On MIPS the guest's kernel refills the TLB in software, and the page tables are its own
+  structure: the only walker the architecture defines (the optional hardware page walker,
+  CP0 PWCtl) is on no CPU model a consumer runs, and not at all on 64-bit. So a read of a mapped
+  address (kuseg, kseg2/3, xuseg, xkseg) sees only the pages the TLB holds; the unmapped segments
+  (kseg0, kseg1, xkphys) always translate. A user page the task has but the TLB doesn't hold
+  raises `ValueError`. Read such a page where the guest has just used it (at the return of the
+  system call that copied it), through an injection session (`ctx.read` pages it in, below), or
+  walk the process's page tables yourself from the kernel's structures (OSI).
 - `physical_memory_read(addr, length)` and `physical_memory_write(addr, data)` take guest
   physical addresses; `virt_to_phys(cpu, addr)` translates one.
 - `read_str(cpu, addr)` reads a C string.

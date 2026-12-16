@@ -38,8 +38,9 @@ docs = ["docs/guides/getting-started.md", "docs/guides/python.md", "python/core/
 tests = ["tests/smoke.py", "tests/static/refs.py", "tests/api.py", "tests/kernel_read.py", "tests/reset.py", "tests/teardown.py",
          "tests/static/capabilities.py", "tests/static/capability_policy.py",
          "tests/static/startup_capabilities.py", "tests/static/capability_admission.py",
-         "tests/arm_dacr_read.py", "tests/arm_dacr_bare.py"]
-patches = ["0040", "0086", "0110", "0123"]
+         "tests/arm_dacr_read.py", "tests/arm_dacr_bare.py", "tests/riscv_sum_read.py",
+         "tests/riscv_sum_bare.py"]
+patches = ["0040", "0086", "0110", "0123", "0124"]
 
 [[feature]]
 id = "callbacks"
