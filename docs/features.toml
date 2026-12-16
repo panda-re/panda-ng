@@ -37,8 +37,9 @@ api = ["py:Panda", "py:Panda.queue_blocking", "py:Panda.run_serial_cmd", "py:Pan
 docs = ["docs/guides/getting-started.md", "docs/guides/python.md", "python/core/README.md", "tests/README.md"]
 tests = ["tests/smoke.py", "tests/static/refs.py", "tests/api.py", "tests/kernel_read.py", "tests/reset.py", "tests/teardown.py",
          "tests/static/capabilities.py", "tests/static/capability_policy.py",
-         "tests/static/startup_capabilities.py", "tests/static/capability_admission.py"]
-patches = ["0040", "0086", "0110"]
+         "tests/static/startup_capabilities.py", "tests/static/capability_admission.py",
+         "tests/arm_dacr_read.py", "tests/arm_dacr_bare.py"]
+patches = ["0040", "0086", "0110", "0123"]
 
 [[feature]]
 id = "callbacks"
