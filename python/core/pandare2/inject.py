@@ -52,7 +52,9 @@ the task makes, and the access retried; only a fault costs anything:
 
 - ``madvise(MADV_POPULATE_READ/WRITE)`` (Linux 5.14+), over the rest of the access at once. On an
   older kernel the first ``-EINVAL`` is told apart from a refusal by an empty ``madvise``, and the
-  answer kept per ABI;
+  answer kept per ABI. Pages are taken to be 4 KiB until a ``madvise`` is refused for its start;
+  then empty ``madvise`` calls at 4 KiB, 8 KiB, ... find the kernel's page size (16 KiB on
+  LoongArch, 64 KiB on many PowerPC and some arm64 kernels), kept per ABI (``ctx.page_size``);
 - before 5.14 (or with ``panda.inject.page_in = "fallback"``): for a read, ``faccessat`` on the
   page (the kernel reads a path from it; nothing changes); for a write, ``futex(FUTEX_WAKE_OP)``
   adding 0 to the page's first word, atomically, through a write fault (the contents stay as
@@ -133,9 +135,13 @@ PROT_READ, PROT_WRITE = 1, 2
 # page-in (Context._page_in): madvise advice (5.14; the same on every ABI here), errnos that are
 # the same on every ABI here, and FUTEX_WAKE_OP's operation "add 0, then compare with an unknown
 # comparison" (FUTEX_OP_ADD << 28 | 15 << 24)
-MADV_POPULATE_READ, MADV_POPULATE_WRITE = 22, 23
+MADV_NORMAL, MADV_POPULATE_READ, MADV_POPULATE_WRITE = 0, 22, 23
 EINTR, EFAULT, EINVAL = 4, 14, 22
 FUTEX_WAKE_OP, FUTEX_PRIVATE_FLAG, FUTEX_OP_ADD_ZERO = 5, 128, 0x1f000000
+# page sizes: the smallest any ABI here has (assumed until a page-in needs the kernel's), and the
+# usual one per ABI where an empty madvise doesn't tell
+PAGE_MIN = 4096
+_PAGE_DEFAULT = {"loongarch64": 16384}
 
 
 class InjectError(RuntimeError):
@@ -347,11 +353,31 @@ class Context:
     def _owned(self, addr, n):
         return any(a <= addr and addr + n <= a + size for a, size in self._allocs)
 
-    @staticmethod
-    def _pages(addr, n):
+    @property
+    def page_size(self):
+        '''The task's page size as known so far: the kernel's, once a page-in had to ask (a
+        madvise refused its start), else 4096, which every larger page size is a multiple of'''
+        return self.session._inject._page_size.get(self.abi, PAGE_MIN)
+
+    def _probe_page_size(self):
+        '''The kernel's page size, from empty madvise calls (which only check that the start is
+        page aligned) at 4 KiB, 8 KiB, ... 1 MiB; kept per ABI'''
+        size = _PAGE_DEFAULT.get(self.abi, PAGE_MIN)
+        for shift in range(12, 21):
+            r = yield from self._call("madvise", 1 << shift, 0, MADV_NORMAL)
+            if r == 0:
+                size = 1 << shift
+                break
+            if r != -EINVAL:
+                break               # no answer (filtered, say): the ABI's usual size
+        self.session._inject._page_size[self.abi] = size
+        return size
+
+    def _pages(self, addr, n):
         '''(address, length) of each page-bounded piece of [addr, addr + n)'''
         while n > 0:
-            k = min(n, 4096 - (addr & 4095))
+            pg = self.page_size
+            k = min(n, pg - (addr & (pg - 1)))
             yield addr, k
             addr, n = addr + k, n - k
 
@@ -382,7 +408,7 @@ class Context:
         return r
 
     def _note(self, a, write, how, ret):
-        self.session.page_ins.append((a & ~4095, write, how, ret))
+        self.session.page_ins.append((a & ~(self.page_size - 1), write, how, ret))
 
     def _page_in(self, addr, n, write, attempt):
         '''The page at ``addr`` (and, with madvise, the rest of [addr, addr + n)) made present,
@@ -390,11 +416,19 @@ class Context:
         mapped with that access.'''
         inj = self.session._inject
         mode = inj.page_in
-        page = addr & ~4095
-        length = ((addr + n + 4095) & ~4095) - page
+        pg = self.page_size
+        page = addr & ~(pg - 1)
+        length = ((addr + n + pg - 1) & ~(pg - 1)) - page
         if mode != "fallback" and inj._populate.get(self.abi) is not False:
             adv = MADV_POPULATE_WRITE if write else MADV_POPULATE_READ
             r = yield from self._call("madvise", page, length, adv)
+            if r == -EINVAL and self.abi not in inj._page_size:
+                # pages bigger than 4 KiB, and a start that isn't aligned? Asked once per ABI
+                pg = yield from self._probe_page_size()
+                if page & (pg - 1):
+                    page = addr & ~(pg - 1)
+                    length = ((addr + n + pg - 1) & ~(pg - 1)) - page
+                    r = yield from self._call("madvise", page, length, adv)
             if r == -EINTR:
                 r = yield from self._call("madvise", page, length, adv)
             if r == -EINVAL and self.abi not in inj._populate:
@@ -404,8 +438,8 @@ class Context:
                 inj._populate[self.abi] = p != -EINVAL
             if r == 0 or inj._populate.get(self.abi) is not False:
                 self._note(page, write, "madvise", r)
-                if r != 0 and length > 4096:        # a page further on: this one alone
-                    r = yield from self._call("madvise", page, 4096, adv)
+                if r != 0 and length > pg:          # a page further on: this one alone
+                    r = yield from self._call("madvise", page, pg, adv)
                 return r == 0
         if mode == "madvise":
             return False
@@ -433,7 +467,7 @@ class Context:
                 break
         if self._owned(addr, 1):
             # ours (ctx.alloc): random bytes where the caller's are about to go
-            k = min(n, 4096 - (addr & 4095))
+            k = min(n, pg - (addr & (pg - 1)))
             r = yield from self._call("getrandom", addr, k, 1)        # GRND_NONBLOCK
             self._note(page, write, "getrandom", r)
             return r == k
@@ -897,6 +931,7 @@ class Inject:
         # (no page-in: EFAULT)
         self.page_in = "auto"
         self._populate = {}         # ABI -> whether the kernel has MADV_POPULATE_* (once seen)
+        self._page_size = {}        # ABI -> the kernel's page size (once a page-in asked)
 
     def _callbacks(self):
         ffi = self._panda.ffi

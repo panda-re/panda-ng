@@ -75,7 +75,7 @@ class Driver:
         self.held = held                # a held session: (nr, args) of the task's own call
         self.panda = panda or FakePanda()
         self.inj = inj or SimpleNamespace(_panda=self.panda, _lock=threading.Lock(),
-                                          page_in="auto", _populate={})
+                                          page_in="auto", _populate={}, _page_size={})
         self.s = inject.Session(self.inj, gen)
         self.s.ctx = inject.Context(self.panda, self.s)
         self.abi = inject.ABIS.index(abi)
@@ -436,17 +436,19 @@ class PagingIn(unittest.TestCase):
             d, made, r = self.run_gen(gen, answers, abi, panda=p)
             self.assertEqual(made, [(mad, [0x7000, 4096, 23, 0, 0, 0]),
                                     (mad, [0x9000, 4096, 23, 0, 0, 0]),
+                                    (mad, [0x1000, 0, 0, 0, 0, 0]),     # 4 KiB pages
                                     (mad, [0x9000, 0, 22, 0, 0, 0])], abi)
             self.assertEqual((r, d.s.value, p.mem[0x7010], p.mem[0x7011]), (DONE, 14, 97, 98),
                              abi)
             self.assertNotIn(0x9000, p.mem)
-            self.assertEqual(d.inj._populate, {abi: True})
+            self.assertEqual((d.inj._populate, d.inj._page_size), ({abi: True}, {abi: 4096}))
 
     def test_old_kernel_falls_back_once_per_abi(self):
         p = FakePanda()
         p.missing = {0x7000, 0x8000, 0xa000}
         p.mem[0x8004] = 9
-        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="auto", _populate={})
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="auto", _populate={},
+                              _page_size={})
 
         def gen(ctx):
             a = yield from ctx.read(0x7000, 4)
@@ -458,6 +460,8 @@ class PagingIn(unittest.TestCase):
 
         def answers(c):
             nr, args = c
+            if nr == 28 and args[1:3] == [0, 0]:
+                return 0 if args[0] % 4096 == 0 else -22    # the page-size probe
             if nr == 28:
                 return -22                          # madvise: unknown advice (< 5.14)
             if nr == 269 and args[1] != 0xa000:     # faccessat
@@ -470,8 +474,9 @@ class PagingIn(unittest.TestCase):
                 p.missing.discard(args[0])
                 return -38
         d, made, r = self.run_gen(gen, answers, panda=p, inj=inj)
-        self.assertEqual([m[0] for m in made], [28, 28, 269, 202, 269])
-        self.assertEqual(made[1][1][:3], [0x7000, 0, 22])
+        self.assertEqual([m[0] for m in made], [28, 28, 28, 269, 202, 269])
+        self.assertEqual(made[1][1][:3], [0x1000, 0, 0])
+        self.assertEqual(made[2][1][:3], [0x7000, 0, 22])
         self.assertEqual((r, d.s.value), (DONE, (bytes(4), 14)))
         self.assertEqual((p.mem[0x8000], p.mem[0x8001], p.mem[0x8004]), (0x7a, 0x7a, 9))
         self.assertEqual(inj._populate, {"x86_64": False})
@@ -482,7 +487,8 @@ class PagingIn(unittest.TestCase):
 
     def test_fallback_futex_readonly_and_owned_scratch(self):
         p = FakePanda()
-        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="fallback", _populate={})
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="fallback", _populate={},
+                              _page_size={})
 
         def gen(ctx):
             buf = yield from ctx.alloc(4096)
@@ -537,10 +543,70 @@ class PagingIn(unittest.TestCase):
                                   panda=p)
         self.assertEqual([m[0] for m in made], [N["mips_o32"]["madvise"][0]])
 
+    def test_bigger_pages(self):
+        """64 KiB pages (ppc64, say): an unaligned madvise's -EINVAL asks the page size once,
+        and from then on page-ins and chunks use it"""
+        PG = 0x10000
+        p = FakePanda()
+        p.missing = {a for a in range(0x10000, 0x40000, 0x1000)}
+        p.mem.update({0x17000: 5, 0x30000: 6})
+        mad = N["ppc64"]["madvise"][0]
+
+        def answers(c):
+            nr, args = c
+            if nr != mad:
+                return -38
+            if args[0] % PG:
+                return -22
+            if args[1] == 0:
+                return 0
+            p.missing -= set(range(args[0], args[0] + args[1], 0x1000))
+            return 0
+
+        def gen(ctx):
+            a = yield from ctx.read(0x17000, 1)
+            yield from ctx.write(0x30000, b"w")
+            return a, ctx.page_size
+        d, made, r = self.run_gen(gen, answers, "ppc64", panda=p)
+        self.assertEqual([m[1][:3] for m in made],
+                         [[0x17000, 0x1000, 22], [0x1000, 0, 0], [0x2000, 0, 0], [0x4000, 0, 0],
+                          [0x8000, 0, 0], [0x10000, 0, 0], [0x10000, PG, 22],
+                          [0x30000, PG, 23]])
+        self.assertEqual((r, d.s.value), (DONE, (b"\x05", PG)))
+        self.assertEqual(d.s.page_ins, [(0x10000, False, "madvise", 0),
+                                        (0x30000, True, "madvise", 0)])
+        self.assertEqual(p.mem[0x30000], ord("w"))
+        # an aligned start: the kernel never asked (4 KiB assumed; nothing differs)
+        p.missing = {0x50000}
+        d, made, r = self.run_gen(lambda ctx: ctx.read(0x50000, 2), answers, "aarch64", panda=p)
+        self.assertEqual([m[1][:3] for m in made], [[0x50000, 0x1000, 22]])
+        self.assertEqual(d.inj._page_size, {})
+
+    def test_page_size_probe_refused(self):
+        """An empty madvise that doesn't answer (filtered): the ABI's usual page size"""
+        p = FakePanda()
+        p.missing = {0x7000}
+        mad = N["loongarch64"]["madvise"][0]
+
+        def answers(c):
+            nr, args = c
+            if nr == mad and args[1:3] == [0, 0]:
+                return -1                           # EPERM
+            if nr == mad and args[0] % 0x4000 == 0:
+                p.missing.discard(0x7000)
+                return 0
+            return -22 if nr == mad else 0
+        d, made, r = self.run_gen(lambda ctx: ctx.read(0x7000, 2), answers, "loongarch64",
+                                  panda=p)
+        self.assertEqual([m[1][:3] for m in made if m[0] != "touch"],
+                         [[0x7000, 0x1000, 22], [0x1000, 0, 0], [0x4000, 0x4000, 22]])
+        self.assertEqual((r, d.inj._page_size), (DONE, {"loongarch64": 0x4000}))
+
     def test_off(self):
         p = FakePanda()
         p.missing = {0x7000}
-        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in=None, _populate={})
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in=None, _populate={},
+                              _page_size={})
 
         def gen(ctx):
             try:

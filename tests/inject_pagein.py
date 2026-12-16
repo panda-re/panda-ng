@@ -11,6 +11,11 @@ Three phases, each on its own set of the program's regions (pagein.c's comment h
      and ctx.read_file there too;
   1  an ordinary session (task= or asid=) at the program's next boundary, "auto";
   2  the same with page_in = "fallback".
+On LoongArch (no syscalls2 there: no holds, no task key) phase 0 is an ordinary session too, on
+the program's ASID, found from a marker the program writes (and found again when a session times
+out: the kernel moves an address space to a new ASID).
+Pages are the guest kernel's (the program says): 4 KiB, 16 KiB or 64 KiB; with pages bigger than
+4 KiB the session finds the size (``ctx.page_size``) at the write across a page boundary.
 In each: an untouched anonymous page reads as zero; a write to the next one, one across a page
 boundary, one to a private writable file mapping (not the file) and one to a page shared
 copy-on-write with a forked child (the child's copy keeps its bytes) land, and the program sees
@@ -24,7 +29,9 @@ import argparse
 import base64
 import gzip
 import re
+import struct
 import sys
+import threading
 import time
 
 from testlib import Checks, progress
@@ -32,7 +39,7 @@ from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64"],
+                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
                   variants=dict(smp=[1, 4]), timeout=600)
 
@@ -48,17 +55,19 @@ m = Machine(opt.image, smp=opt.smp)
 panda = m.panda()
 C = Checks(m.arch)
 agent = Agent(panda)
-panda.load_plugin("syscalls2", {"load-info": False})
+SC2 = m.arch != "loongarch64"       # syscalls2 has no loongarch64 profile
+if SC2:
+    panda.load_plugin("syscalls2", {"load-info": False})
 
 from programs.pagein_programs import PROGRAMS  # noqa: E402
-from pandare2.inject import syscall, InjectFailed  # noqa: E402
+from pandare2.inject import syscall, InjectFailed, InjectTimeout  # noqa: E402
 
-PG = 4096
+PG = 4096           # the guest's page size: the program says (pagein.c)
 NPHASE = 3
 SLEEPS = ["nanosleep", "clock_nanosleep", "clock_nanosleep_time64", "clock_nanosleep_time32"]
 NAP = 123456789
 REGIONS = ["fresh", "span", "filer", "filew", "ro", "cow", "hole"]
-FILE = bytes((i * 13 + i // PG) & 0xff for i in range(3 * PG))
+FILE = bytes((i * 13 + i // 4096) & 0xff for i in range(3 * 65536))
 prog = "ppc64le" if m.arch == "ppc64" and "64le" in str(m.image.get("extra_args")) else m.arch
 
 
@@ -68,18 +77,59 @@ def data(r, p):
 
 
 def napping(cpu, callno):
-    """The program's nanosleep: a timespec of 0 s and NAP ns at one of the first 4 arguments"""
+    """The program's nanosleep: a timespec of 0 s and NAP ns (32- or 64-bit fields, either byte
+    order) at one of the first 4 arguments"""
     for i in range(4):
         try:
             b = bytes(panda.virtual_memory_read(
                 cpu, panda.arch.get_arg(cpu, i, convention="syscall"), 16))
         except (ValueError, Exception):
             continue
-        for off in (4, 8):
+        for off in (4, 8, 12):
             if NAP in (int.from_bytes(b[off:off + 4], "little"),
                        int.from_bytes(b[off:off + 4], "big")):
                 return True
     return False
+
+
+found = dict(marker=None, want=None, asid=None, ev=threading.Event())
+
+
+@panda.cb_start_block_exec(name="pagein_find", enabled=False)
+def find_program(cpu, tb):
+    """Without syscalls2: the program's ASID, where its marker reads as the parent's"""
+    if panda.in_kernel_mode(cpu) or found["ev"].is_set():
+        return
+    try:
+        b = bytes(panda.virtual_memory_read(cpu, found["marker"], 16))
+    except Exception:
+        return
+    if b == found["want"]:
+        found["asid"] = panda.current_asid(cpu)
+        found["ev"].set()
+
+
+def program_asid():
+    found["ev"].clear()
+    panda.enable_callback("pagein_find")
+    ok = found["ev"].wait(60)
+    panda.disable_callback("pagein_find")
+    return dict(asid=found["asid"]) if ok else None
+
+
+def run_session(gen, target):
+    """An ordinary session; without syscalls2, again on the program's ASID while one times out"""
+    for _ in range(1 if SC2 else 5):
+        s = panda.inject(gen, timeout=30 if SC2 else 5, **(target or program_asid() or {}))
+        try:
+            return s, s.result(120), None
+        except InjectTimeout as e:
+            err = e
+            if SC2:
+                break
+        except Exception as e:
+            return s, None, e
+    return s, None, err
 
 
 def errno_of(g):
@@ -107,6 +157,7 @@ def phase(p, A, read_file=False):
         out["hole_w"] = yield from errno_of(ctx.write(a["hole"], b"x"))
         if read_file:
             out["read_file"] = yield from ctx.read_file("/tmp/pagein.dat", limit=100)
+        out["page_size"] = ctx.page_size
         return out
     return gen
 
@@ -118,7 +169,7 @@ def kernel_version():
 
 
 def check_phase(p, r, err, sess, mode, populate):
-    tag = f"phase {p} ({['hold', 'session', 'session'][p]}, {mode})"
+    tag = f"phase {p} ({'hold' if p == 0 and SC2 else 'session'}, {mode})"
     C.check(f"{tag}: completed", err is None and r, repr(err))
     if not r:
         return
@@ -135,7 +186,15 @@ def check_phase(p, r, err, sess, mode, populate):
         C.check(f"{tag}: ctx.read_file in a held session", r["read_file"] == FILE[:100],
                 repr(r["read_file"][:16]))
     hows = {h for _, _, h, _ in sess.page_ins}
-    progress(f"{tag}: page-ins {len(sess.page_ins)} by {sorted(hows)}")
+    progress(f"{tag}: page-ins {len(sess.page_ins)} by {sorted(hows)}, page size "
+             f"{r['page_size']} (the program's {PG})")
+    C.check(f"{tag}: the pages paged in are aligned to the page size the session used",
+            all(a % r["page_size"] == 0 for a, _, _, _ in sess.page_ins), str(sess.page_ins))
+    if PG != 4096:
+        # phase 0's write across a page boundary starts in an unaligned 4 KiB piece: madvise
+        # refuses it, and the page size is found (and kept for the later phases)
+        C.check(f"{tag}: the session knows the page size ({PG})", r["page_size"] == PG,
+                str(r["page_size"]))
     if mode == "fallback" or not populate:
         C.check(f"{tag}: paged in by the older calls (no madvise)",
                 hows and not hows & {"madvise"} and hows <= {"faccessat", "futex"}, str(hows))
@@ -145,6 +204,7 @@ def check_phase(p, r, err, sess, mode, populate):
 
 @panda.queue_blocking
 def drive():
+    global PG
     try:
         m.revert(panda, agent)
         kv = kernel_version()
@@ -163,32 +223,39 @@ def drive():
         A = {}
         for ln in out.decode(errors="replace").splitlines():
             f = ln.split()
+            if len(f) == 2 and f[0] == "pagesize":
+                PG = int(f[1])
+            if len(f) == 2 and f[0] == "marker":
+                found["marker"] = int(f[1], 16)
             if len(f) == 4 and f[0] == "addr":
                 A[(int(f[1]), f[2])] = int(f[3], 16)
         C.check("program ready", b"ready" in out and len(A) == NPHASE * len(REGIONS), repr(out))
         if b"ready" not in out:
             return
-        # 0: held at its nanosleep
-        c = panda.inject.coopt(SLEEPS, phase(0, A, read_file=True), predicate=napping,
-                               timeout=30, before_syscall=True)
-        try:
-            r, err = c.result(120), None
-        except Exception as e:
-            r, err = None, e
-        s0 = c.session
+        if SC2:
+            # 0: held at its nanosleep
+            c = panda.inject.coopt(SLEEPS, phase(0, A, read_file=True), predicate=napping,
+                                   timeout=30, before_syscall=True)
+            try:
+                r, err = c.result(120), None
+            except Exception as e:
+                r, err = None, e
+            s0 = c.session
+            held = c.session is not None and c.session.held
+            target = c.target
+        else:
+            pid = int(re.search(rb"ready (\d+)", out)[1])
+            found["want"] = b"PAGEINPA" + struct.pack("<Q", pid)       # loongarch64
+            s0, r, err = run_session(phase(0, A, read_file=True), None)
+            held, target = True, None
         check_phase(0, r, err, s0, "auto", populate)
-        C.check("phase 0: ran in the program, held", r and c.session.held and
+        C.check("phase 0: ran in the program" + (", held" if SC2 else ""), r and held and
                 b"ready %d" % r["pid"] in out, f"{r and r['pid']}")
-        target = c.target
         progress(f"target {target}")
         # 1, 2: ordinary sessions at its next boundary
         for p, mode in ((1, "auto"), (2, "fallback")):
             panda.inject.page_in = mode
-            s = panda.inject(phase(p, A), timeout=30, **target)
-            try:
-                r, err = s.result(120), None
-            except Exception as e:
-                r, err = None, e
+            s, r, err = run_session(phase(p, A), target)
             panda.inject.page_in = "auto"
             check_phase(p, r, err, s, mode, populate)
         agent.run("touch /tmp/pagein.go")

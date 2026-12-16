@@ -234,11 +234,15 @@ from it; nothing changes), and a write uses `futex(FUTEX_WAKE_OP)` adding 0 to t
 word: atomic, through a write fault, contents unchanged, and with an unknown comparison it ends
 before any waiter is woken. A `ctx.alloc` range of the session's own also falls back to
 `getrandom` over the bytes about to be written. The kernel's support is found out once per ABI
-(an empty `madvise` tells unknown advice from a refused range). What the task can't access
-(no mapping, a read-only page for a write) still raises `InjectFailed` with errno 14 (EFAULT),
-and a read-only or shared copy-on-write page is never written. `panda.inject.page_in = None`
-turns page-in off; `session.page_ins` lists the pages paged in. This works the same in ordinary
-sessions, `coopt` and holds, and for `In`/`Out` buffers and `ctx.read_file`/`ctx.write_file`.
+(an empty `madvise` tells unknown advice from a refused range), and so is the page size when it
+isn't 4 KiB (16 KiB on LoongArch, 64 KiB on many PowerPC and some arm64 kernels): a `madvise`
+refused for an unaligned start is followed by empty `madvise` calls at 4 KiB, 8 KiB, ... until
+one is aligned, and the page-in, its range and the access's pieces use that size from then on
+(`ctx.page_size`). What the task can't access (no mapping, a read-only page for a write) still
+raises `InjectFailed` with errno 14 (EFAULT), and a read-only or shared copy-on-write page is
+never written. `panda.inject.page_in = None` turns page-in off; `session.page_ins` lists the
+pages paged in. This works the same in ordinary sessions, `coopt` and holds, and for `In`/`Out`
+buffers and `ctx.read_file`/`ctx.write_file`.
 Where the guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), a page the debug walk
 still misses (or one of a `ctx.alloc` range) is first accessed by the task itself. Call numbers
 come from the task's ABI (`ctx.abi`: `"x86_64"`, `"i386"`, `"aarch64"`, `"arm"`, `"riscv64"`,
