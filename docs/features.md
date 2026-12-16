@@ -486,7 +486,9 @@ boundary, and then goes on with its own registers. Python generators choose the 
 helpers, and panda.inject.coopt to borrow the next task whose system-call entry matches. A task
 can be held at its own system-call entry (panda_inject_hold, coopt(before_syscall=True)): the
 session runs before the call, which then goes on as it was, with changed arguments, or is
-skipped with a chosen value.
+skipped with a chosen value. A session's reads and writes of a page the task doesn't have present
+page it in by a call in the task (madvise(MADV_POPULATE_*), or faccessat and a futex add of 0
+before Linux 5.14).
 
 **Limits.** TCG only; refused during record/replay, and a recording does not start while a session is running.
 The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
@@ -500,7 +502,7 @@ not held.
 
 **Docs:** [docs/guides/python.md#system-calls-injected-into-a-task](guides/python.md#system-calls-injected-into-a-task)
 
-**Tests:** `tests/inject.py`, `tests/inject_helpers.py`, `tests/inject_hold.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
+**Tests:** `tests/inject.py`, `tests/inject_helpers.py`, `tests/inject_hold.py`, `tests/inject_pagein.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
 
 **Engine patches:** 0122 ([series](reference/patches.md))
 
