@@ -225,11 +225,22 @@ Where the calls run:
 
 Between calls the generator runs on the vCPU's thread with the task current. `ctx.read` and
 `ctx.write` use the task's memory (a write never reaches a read-only or shared copy-on-write
-page: `panda.guest.write_virt_user`). Both need pages the task has present (`ctx.alloc` maps
-with `MAP_POPULATE`); otherwise they raise `InjectFailed` with errno 14 (EFAULT). Where the
-guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), the task first accesses a page
-of a `ctx.alloc` range itself; nothing else is paged in (paging in belongs at a system call's
-entry or return, not inside a session). Call numbers
+page: `panda.guest.write_virt_user`). A page the task doesn't have present (never touched,
+dropped, or for a write, copy-on-write) is paged in by a call the task makes, and the access is
+retried; nothing is called unless an access faults. That call is `madvise(MADV_POPULATE_READ)` or
+`MADV_POPULATE_WRITE` (Linux 5.14+, over the rest of the access at once). Before 5.14, or with
+`panda.inject.page_in = "fallback"`, a read uses `faccessat` on the page (the kernel reads a path
+from it; nothing changes), and a write uses `futex(FUTEX_WAKE_OP)` adding 0 to the page's first
+word: atomic, through a write fault, contents unchanged, and with an unknown comparison it ends
+before any waiter is woken. A `ctx.alloc` range of the session's own also falls back to
+`getrandom` over the bytes about to be written. The kernel's support is found out once per ABI
+(an empty `madvise` tells unknown advice from a refused range). What the task can't access
+(no mapping, a read-only page for a write) still raises `InjectFailed` with errno 14 (EFAULT),
+and a read-only or shared copy-on-write page is never written. `panda.inject.page_in = None`
+turns page-in off; `session.page_ins` lists the pages paged in. This works the same in ordinary
+sessions, `coopt` and holds, and for `In`/`Out` buffers and `ctx.read_file`/`ctx.write_file`.
+Where the guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), a page the debug walk
+still misses (or one of a `ctx.alloc` range) is first accessed by the task itself. Call numbers
 come from the task's ABI (`ctx.abi`: `"x86_64"`, `"i386"`, `"aarch64"`, `"arm"`, `"riscv64"`,
 `"mips_o32"`, `"mips_n64"`, `"ppc"`, `"ppc64"`, `"loongarch64"`); give a number instead of a name
 for a call the table lacks. Names are the kernel's: on the 32-bit ABIs a call with a 64-bit time

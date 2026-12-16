@@ -39,6 +39,7 @@ class FakePanda:
     def __init__(self):
         self.mem = {}
         self.missing = set()        # page addresses that fault until the task touches them
+        self.readonly = set()       # page addresses a write faults on
         self.libpanda = SimpleNamespace(panda_guest_write_virt_user=self._write,
                                         panda_guest_read_virt_user=self._read)
         self.ffi = SimpleNamespace(from_buffer=lambda t, d: bytes(d), new=lambda t, n: bytearray(n),
@@ -60,7 +61,7 @@ class FakePanda:
         return 0
 
     def _write(self, cpu, addr, buf, n):
-        if any(self._page(a) in self.missing for a in range(addr, addr + n)):
+        if any(self._page(a) in self.missing | self.readonly for a in range(addr, addr + n)):
             return 3
         for i, b in enumerate(buf):
             self.mem[addr + i] = b
@@ -70,10 +71,12 @@ class FakePanda:
 class Driver:
     """Runs a session's _next by hand: step.calls > 0 after a call, its value in step.ret"""
 
-    def __init__(self, gen, abi="x86_64", panda=None, held=None):
+    def __init__(self, gen, abi="x86_64", panda=None, held=None, inj=None):
         self.held = held                # a held session: (nr, args) of the task's own call
         self.panda = panda or FakePanda()
-        self.s = inject.Session(SimpleNamespace(_panda=self.panda, _lock=threading.Lock()), gen)
+        self.inj = inj or SimpleNamespace(_panda=self.panda, _lock=threading.Lock(),
+                                          page_in="auto", _populate={})
+        self.s = inject.Session(self.inj, gen)
         self.s.ctx = inject.Context(self.panda, self.s)
         self.abi = inject.ABIS.index(abi)
         self.calls = 0
@@ -259,11 +262,18 @@ class Driving(unittest.TestCase):
             self.assertEqual((r, c.nr, c.args[1], c.args[3]), (CALL, N[abi][name][0], 8192, flags),
                              abi)
             r, c, _ = d.step(0x10000)                      # mmap's address
+            # 0x7000 isn't present: page-in by madvise(MADV_POPULATE_READ), which fails (ENOMEM)
+            self.assertEqual((r, c.nr, c.args[0], c.args[1], c.args[2]),
+                             (CALL, N[abi]["madvise"][0], 0x7000, 4096, 22), abi)
+            r, c, _ = d.step(-12)
             if soft:
                 # a software-refilled TLB: the task touches the alloc page first, then the read
                 self.assertEqual((r, d.s._pending.addr), (AGAIN, 0x11008), abi)
                 p.missing.discard(0x11000)
                 r, c, _ = d.step()
+            else:
+                self.assertEqual((r, c.nr, c.args[0]), (CALL, N[abi]["madvise"][0], 0x11000), abi)
+                r, c, _ = d.step(-12)
             # the cleanup: munmap of what alloc mapped, then done
             self.assertEqual((r, c.nr, c.args[0], c.args[1]), (CALL, N[abi]["munmap"][0], 0x10000,
                                                                8192), abi)
@@ -363,6 +373,182 @@ class Driving(unittest.TestCase):
         r, c, _ = d.step(0)                                 # munmap
         self.assertEqual(r, DONE)
         self.assertEqual(d.s.value, (b"hello world", 5000, 2))
+
+
+class PagingIn(unittest.TestCase):
+    """ctx.read/ctx.write on a page that isn't present: a call in the task pages it in"""
+
+    def run_gen(self, gen, answers, abi="x86_64", panda=None, inj=None):
+        """Drives gen; answers(call) -> the call's value (and may page things in); returns
+        the driver and the calls made (nr, args)"""
+        d = Driver(gen, abi, panda=panda, inj=inj)
+        made = []
+        r, c, _ = d.step()
+        while r in (CALL, AGAIN):
+            if r == AGAIN:
+                made.append(("touch", d.s._pending.addr))
+                answers(("touch", d.s._pending.addr))
+                r, c, _ = d.step()
+                continue
+            made.append((c.nr, list(c.args)))
+            r, c, _ = d.step(answers((c.nr, list(c.args))))
+        return d, made, r
+
+    def test_madvise_whole_range_once(self):
+        p = FakePanda()
+        p.missing = {0x7000, 0x8000, 0x9000}
+        p.mem.update({0x7ffe: 1, 0x8000: 2})
+
+        def gen(ctx):
+            return (yield from ctx.read(0x7ffe, 0x1002))
+
+        def answers(c):
+            if c[0] == N["x86_64"]["madvise"][0]:
+                p.missing -= {0x7000, 0x8000}
+                return 0
+        d, made, r = self.run_gen(gen, answers, panda=p)
+        self.assertEqual(made, [(28, [0x7000, 0x2000, 22, 0, 0, 0])])
+        self.assertEqual((r, d.s.value[:3]), (DONE, b"\x01\x00\x02"))
+        self.assertEqual(d.s.page_ins, [(0x7000, False, "madvise", 0)])
+
+    def test_write_populates_writable_and_respects_readonly(self):
+        for abi in ("x86_64", "aarch64", "mips_o32"):
+            p = FakePanda()
+            p.missing = {0x7000}
+            p.readonly = {0x9000}
+            mad = N[abi]["madvise"][0]
+
+            def gen(ctx):
+                yield from ctx.write(0x7010, b"ab")
+                try:
+                    yield from ctx.write(0x9000, b"x")
+                    return "wrote"
+                except inject.InjectFailed as e:
+                    return e.errno
+
+            def answers(c):
+                if c[0] == mad and c[1][0] == 0x7000:
+                    p.missing.discard(0x7000)
+                    return 0
+                if c[0] == mad and c[1][1] == 0:
+                    return 0            # the probe: the kernel has MADV_POPULATE_*
+                return -22              # a read-only mapping
+            d, made, r = self.run_gen(gen, answers, abi, panda=p)
+            self.assertEqual(made, [(mad, [0x7000, 4096, 23, 0, 0, 0]),
+                                    (mad, [0x9000, 4096, 23, 0, 0, 0]),
+                                    (mad, [0x9000, 0, 22, 0, 0, 0])], abi)
+            self.assertEqual((r, d.s.value, p.mem[0x7010], p.mem[0x7011]), (DONE, 14, 97, 98),
+                             abi)
+            self.assertNotIn(0x9000, p.mem)
+            self.assertEqual(d.inj._populate, {abi: True})
+
+    def test_old_kernel_falls_back_once_per_abi(self):
+        p = FakePanda()
+        p.missing = {0x7000, 0x8000, 0xa000}
+        p.mem[0x8004] = 9
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="auto", _populate={})
+
+        def gen(ctx):
+            a = yield from ctx.read(0x7000, 4)
+            yield from ctx.write(0x8000, b"zz")
+            try:
+                yield from ctx.read(0xa000, 1)      # a hole: EFAULT, no touch
+            except inject.InjectFailed as e:
+                return a, e.errno
+
+        def answers(c):
+            nr, args = c
+            if nr == 28:
+                return -22                          # madvise: unknown advice (< 5.14)
+            if nr == 269 and args[1] != 0xa000:     # faccessat
+                p.missing.discard(args[1])
+                return -2
+            if nr == 269:
+                return -14
+            if nr == 202:                           # futex: add 0 -> write fault
+                self.assertEqual(args, [0x8000, 133, 0, 0, 0x8000, 0x1f000000])
+                p.missing.discard(args[0])
+                return -38
+        d, made, r = self.run_gen(gen, answers, panda=p, inj=inj)
+        self.assertEqual([m[0] for m in made], [28, 28, 269, 202, 269])
+        self.assertEqual(made[1][1][:3], [0x7000, 0, 22])
+        self.assertEqual((r, d.s.value), (DONE, (bytes(4), 14)))
+        self.assertEqual((p.mem[0x8000], p.mem[0x8001], p.mem[0x8004]), (0x7a, 0x7a, 9))
+        self.assertEqual(inj._populate, {"x86_64": False})
+        self.assertEqual([x[2] for x in d.s.page_ins], ["faccessat", "futex", "faccessat"])
+        # a second session: no madvise any more
+        d, made, r = self.run_gen(lambda ctx: ctx.read(0xa000, 1), answers, panda=p, inj=inj)
+        self.assertEqual([m[0] for m in made], [269])
+
+    def test_fallback_futex_readonly_and_owned_scratch(self):
+        p = FakePanda()
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in="fallback", _populate={})
+
+        def gen(ctx):
+            buf = yield from ctx.alloc(4096)
+            p.missing.add(buf)          # swapped out, say
+            p.readonly.add(0x9000)
+            out = []
+            for a in (0x9000, buf + 8):
+                try:
+                    yield from ctx.write(a, b"q")
+                    out.append("ok")
+                except inject.InjectFailed as e:
+                    out.append(e.errno)
+            return out
+        t = N["mips_o32"]
+
+        def answers(c):
+            nr, args = c
+            if nr == t["mmap2"][0]:
+                return 0x10000
+            if nr in (t["futex_time32"][0], t["futex"][0]):
+                return -14 if args[0] == 0x9000 else -89        # ENOSYS: no change
+            if nr == t["getrandom"][0]:
+                self.assertEqual(args[:3], [0x10008, 1, 1])
+                p.missing.discard(0x10000)
+                return 1
+            return 0
+        d, made, r = self.run_gen(gen, answers, "mips_o32", panda=p, inj=inj)
+        nrs = [m[0] for m in made]
+        # the alloc page: the task touches it first (a TLB refill), then the page-in
+        self.assertEqual(nrs, [t["mmap2"][0], t["futex_time32"][0]] + ["touch"] * 4 +
+                         [t["futex_time32"][0], t["futex"][0], t["getrandom"][0],
+                          t["munmap"][0]])
+        self.assertEqual((r, d.s.value), (DONE, [14, "ok"]))
+
+    def test_soft_tlb_touch_after_page_in(self):
+        p = FakePanda()
+        p.missing = {0x7000}
+        state = {"tlb": False}
+
+        def answers(c):
+            if c[0] == "touch":
+                p.missing.discard(0x7000)       # the task's own access: a TLB refill
+                return None
+            return 0                            # madvise: paged in, the TLB still misses
+        d, made, r = self.run_gen(lambda ctx: ctx.read(0x7000, 2), answers, "mips_o32",
+                                  panda=p)
+        self.assertEqual([m[0] for m in made], [N["mips_o32"]["madvise"][0], "touch"])
+        self.assertEqual((r, d.s.value), (DONE, bytes(2)))
+        # no page-in on a hole: no touch either
+        p.missing = {0x7000}
+        d, made, r = self.run_gen(lambda ctx: ctx.read(0x7000, 2), lambda c: -12, "mips_o32",
+                                  panda=p)
+        self.assertEqual([m[0] for m in made], [N["mips_o32"]["madvise"][0]])
+
+    def test_off(self):
+        p = FakePanda()
+        p.missing = {0x7000}
+        inj = SimpleNamespace(_panda=p, _lock=threading.Lock(), page_in=None, _populate={})
+
+        def gen(ctx):
+            try:
+                yield from ctx.read(0x7000, 1)
+            except inject.InjectFailed as e:
+                return e.errno
+        d, made, r = self.run_gen(gen, lambda c: 0, panda=p, inj=inj)
+        self.assertEqual((made, d.s.value), ([], 14))
 
 
 class Holding(unittest.TestCase):

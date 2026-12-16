@@ -46,13 +46,26 @@ one. The idea and the two examples built on it (``python/examples/inject_ps.py``
 ``inject_pwreset.py``) are from HyDE (Fasano et al., ACSAC '24).
 
 Between calls the generator runs on the vCPU's thread with the task current: ``ctx.read`` and
-``ctx.write`` reach its memory (``yield from``). They need the page present in the task's page
-tables (``ctx.alloc``'s are: it maps with MAP_POPULATE); otherwise they raise
-:class:`InjectFailed` with errno 14 (EFAULT). Where the guest's kernel refills the TLB itself
-(MIPS, LoongArch, PowerPC), a page of a ``ctx.alloc`` range the TLB doesn't hold yet is first
-accessed by the task itself (``Touch``). Nothing else is paged in: that belongs to page-in at a
-system call's entry or return, not to a session. The registers the generator sees through
-``ctx.cpu`` are the injected call's, not the task's: read what you need before ``panda.inject``.
+``ctx.write`` reach its memory (``yield from``), with the task's own permissions. A page the task
+doesn't have present (never touched, dropped, or for a write, copy-on-write) is paged in by a call
+the task makes, and the access retried; only a fault costs anything:
+
+- ``madvise(MADV_POPULATE_READ/WRITE)`` (Linux 5.14+), over the rest of the access at once. On an
+  older kernel the first ``-EINVAL`` is told apart from a refusal by an empty ``madvise``, and the
+  answer kept per ABI;
+- before 5.14 (or with ``panda.inject.page_in = "fallback"``): for a read, ``faccessat`` on the
+  page (the kernel reads a path from it; nothing changes); for a write, ``futex(FUTEX_WAKE_OP)``
+  adding 0 to the page's first word, atomically, through a write fault (the contents stay as
+  they are; an unknown comparison ends it before any waiter is woken). In a ``ctx.alloc`` range
+  of the session's own, ``getrandom`` over the bytes about to be written is the last resort.
+
+A page the task couldn't access that way (no mapping, a read-only page for a write) still raises
+:class:`InjectFailed` with errno 14 (EFAULT), and is never written. ``panda.inject.page_in =
+None`` turns page-in off; ``session.page_ins`` lists the pages paged in (page, write, call,
+value). Where the guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), a page the
+debug walk misses after that (or in a ``ctx.alloc`` range) is first accessed by the task itself
+(``Touch``). The registers the generator sees through ``ctx.cpu`` are the injected call's, not
+the task's: read what you need before ``panda.inject``.
 
 Refused: record/replay (:class:`InjectRefused`; starting a recording is refused while a session
 is running), KVM, targets without an injector, ``fork``/``vfork``/``clone``/``clone3`` (the child
@@ -117,6 +130,12 @@ _REPLACEABLE = {"exit", "exit_group", "execve", "execveat"}
 _SOFT_TLB = {"mips_o32", "mips_n64", "loongarch64", "ppc", "ppc64"}
 
 PROT_READ, PROT_WRITE = 1, 2
+# page-in (Context._page_in): madvise advice (5.14; the same on every ABI here), errnos that are
+# the same on every ABI here, and FUTEX_WAKE_OP's operation "add 0, then compare with an unknown
+# comparison" (FUTEX_OP_ADD << 28 | 15 << 24)
+MADV_POPULATE_READ, MADV_POPULATE_WRITE = 22, 23
+EINTR, EFAULT, EINVAL = 4, 14, 22
+FUTEX_WAKE_OP, FUTEX_PRIVATE_FLAG, FUTEX_OP_ADD_ZERO = 5, 128, 0x1f000000
 
 
 class InjectError(RuntimeError):
@@ -323,8 +342,10 @@ class Context:
     def _may_touch(self, addr, n):
         '''Whether the task may access [addr, addr + n) itself: only where its kernel refills the
         TLB, and only in what ctx.alloc mapped (an address with no mapping would kill the task)'''
-        return self.abi in _SOFT_TLB and any(a <= addr and addr + n <= a + size
-                                             for a, size in self._allocs)
+        return self.abi in _SOFT_TLB and self._owned(addr, n)
+
+    def _owned(self, addr, n):
+        return any(a <= addr and addr + n <= a + size for a, size in self._allocs)
 
     @staticmethod
     def _pages(addr, n):
@@ -334,35 +355,122 @@ class Context:
             yield addr, k
             addr, n = addr + k, n - k
 
+    def _access(self, a, k, end, write, attempt):
+        '''The piece [a, a + k) of an access that ends at ``end``: ``attempt()`` (None on a fault),
+        retried after the task touches it (a ctx.alloc page, software-refilled TLB) or after the
+        page is paged in by a call in the task (``panda.inject.page_in``)'''
+        r = attempt()
+        if r is not None:
+            return r
+        if self._may_touch(a, k):
+            for _ in range(4):
+                yield Touch(a, write)       # the task's own access: a TLB refill
+                r = attempt()
+                if r is not None:
+                    return r
+        if not self.session._inject.page_in:
+            return None
+        ok = yield from self._page_in(a, end - a, write, attempt)
+        r = attempt()
+        if r is None and ok and self.abi in _SOFT_TLB:
+            # paged in (so mapped with that access): the TLB may still miss it
+            for _ in range(4):
+                yield Touch(a, write)
+                r = attempt()
+                if r is not None:
+                    break
+        return r
+
+    def _note(self, a, write, how, ret):
+        self.session.page_ins.append((a & ~4095, write, how, ret))
+
+    def _page_in(self, addr, n, write, attempt):
+        '''The page at ``addr`` (and, with madvise, the rest of [addr, addr + n)) made present,
+        writable for ``write``, by a call in the task. True: the call says the page is now
+        mapped with that access.'''
+        inj = self.session._inject
+        mode = inj.page_in
+        page = addr & ~4095
+        length = ((addr + n + 4095) & ~4095) - page
+        if mode != "fallback" and inj._populate.get(self.abi) is not False:
+            adv = MADV_POPULATE_WRITE if write else MADV_POPULATE_READ
+            r = yield from self._call("madvise", page, length, adv)
+            if r == -EINTR:
+                r = yield from self._call("madvise", page, length, adv)
+            if r == -EINVAL and self.abi not in inj._populate:
+                # also the answer for advice the kernel doesn't know (< 5.14): an empty range
+                # tells them apart
+                p = yield from self._call("madvise", page, 0, MADV_POPULATE_READ)
+                inj._populate[self.abi] = p != -EINVAL
+            if r == 0 or inj._populate.get(self.abi) is not False:
+                self._note(page, write, "madvise", r)
+                if r != 0 and length > 4096:        # a page further on: this one alone
+                    r = yield from self._call("madvise", page, 4096, adv)
+                return r == 0
+        if mode == "madvise":
+            return False
+        if not write:
+            # the kernel reads a path from the page (a missing name, or one that exists: no
+            # change either way); only a fault on the page fails it, which the retry sees
+            r = yield from self._call("faccessat", AT_FDCWD, page, 0)
+            self._note(page, write, "faccessat", r)
+            return r != -EFAULT
+        # FUTEX_WAKE_OP adds 0 to the word at the page, atomically, through a write fault (the
+        # contents stay as they are, whatever another thread does meanwhile); an unknown
+        # comparison then ends it with -ENOSYS before any waiter is woken. So -ENOSYS is also
+        # what a kernel without the call answers: the write itself tells.
+        for name in ("futex_time32", "futex"):
+            if name not in NUMBERS[self.abi]:
+                continue
+            r = yield from self._call(name, page, FUTEX_WAKE_OP | FUTEX_PRIVATE_FLAG, 0, 0, page,
+                                      FUTEX_OP_ADD_ZERO)
+            self._note(page, write, "futex", r)
+            if r == -EFAULT:
+                break               # not writable by the task
+            if attempt() is not None:
+                return True
+            if r != -(89 if self.abi.startswith("mips") else 38):      # ENOSYS
+                break
+        if self._owned(addr, 1):
+            # ours (ctx.alloc): random bytes where the caller's are about to go
+            k = min(n, 4096 - (addr & 4095))
+            r = yield from self._call("getrandom", addr, k, 1)        # GRND_NONBLOCK
+            self._note(page, write, "getrandom", r)
+            return r == k
+        return False
+
+    def _call(self, name, *args):
+        return _signed((yield Syscall(name, list(args))), self.bits)
+
     def read(self, addr, n):
-        '''``data = yield from ctx.read(addr, n)``: the task's memory; EFAULT (InjectFailed) if a
-        page isn't present'''
+        '''``data = yield from ctx.read(addr, n)``: the task's memory. A page that isn't present
+        is paged in by a call in the task (``panda.inject.page_in``); EFAULT (InjectFailed) if
+        it can't be read'''
         if n <= 0:
             return b""
         out = []
+        end = addr + n
         for a, k in self._pages(addr, n):
-            for _ in range(4):
-                data = self._direct_read(a, k)
-                if data is not None or not self._may_touch(a, k):
-                    break
-                yield Touch(a)      # the task's own access: a TLB refill
+            data = yield from self._access(a, k, end, False, lambda a=a, k=k:
+                                           self._direct_read(a, k))
             if data is None:
                 raise InjectFailed(f"read({addr:#x}, {n})", 14)
             out.append(bytes(data))
         return b"".join(out)
 
     def write(self, addr, data):
-        '''``yield from ctx.write(addr, data)``: with the task's own permissions, to pages the
-        task has present and writable (``ctx.alloc``'s are); EFAULT (InjectFailed) otherwise'''
+        '''``yield from ctx.write(addr, data)``: with the task's own permissions: a read-only
+        page, or a copy-on-write page another process shares, is never written. A page that isn't
+        present (or is copy-on-write) is first faulted in writable by a call in the task
+        (``panda.inject.page_in``); EFAULT (InjectFailed) where the task couldn't write'''
         data = bytes(data)
         off = 0
+        end = addr + len(data)
         for a, k in self._pages(addr, len(data)):
-            for _ in range(4):
-                ok = self._direct_write(a, data[off:off + k])
-                if ok or not self._may_touch(a, k):
-                    break
-                yield Touch(a, write=True)
-            if not ok:
+            piece = data[off:off + k]
+            ok = yield from self._access(a, k, end, True, lambda a=a, piece=piece:
+                                         True if self._direct_write(a, piece) else None)
+            if ok is None:
                 raise InjectFailed(f"write({addr:#x}, {len(data)})", 14)
             off += k
 
@@ -519,6 +627,7 @@ class Session:
         self._over = False          # the generator returned: only the cleanup's calls remain
         self.held = False           # panda.inject.hold: at the task's own call
         self.skipped = None         # held: the value its call returned without being made
+        self.page_ins = []          # (page, write, call, its value): pages ctx.read/write paged in
         self._step = None
 
     def done(self, cb):
@@ -783,6 +892,11 @@ class Inject:
         self._coopts = []           # pending coopt()s, oldest first
         self._entry_cb = None       # the syscalls2 entry callback (made once, kept)
         self._entry_on = False      # subscribed: while a coopt() is pending
+        # ctx.read/ctx.write on a page that isn't present: "auto" (madvise(MADV_POPULATE_*),
+        # else the older calls), "madvise" (only it), "fallback" (only the older calls), None
+        # (no page-in: EFAULT)
+        self.page_in = "auto"
+        self._populate = {}         # ABI -> whether the kernel has MADV_POPULATE_* (once seen)
 
     def _callbacks(self):
         ffi = self._panda.ffi
