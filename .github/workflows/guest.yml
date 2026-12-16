@@ -170,8 +170,8 @@ jobs:
           TESTS: taint taint_mmio taint_errors syscall_truth hooks
         run: tests/busybox.sh
       # The 32-bit MIPS machines with 4 vCPUs (MT VPEs of a 34Kf), booting the SMP kernels
-      # busybox.sh copied in (the flake's kernels-mips-smp; ci.yml's busybox-dist keeps them in
-      # pandare): syscalls2 on every vCPU, process filters, and system calls against the kernel.
+      # busybox.sh copied in (the flake's kernels-mips-smp; kernels.yml keeps them in pandare):
+      # syscalls2 on every vCPU, process filters, and system calls against the kernel.
       - name: syscalls2 and process filters on 4 MIPS vCPUs
         if: always()
         env:
