@@ -1003,6 +1003,19 @@
           docs = docsSite system;
         }
         // p.qemuSystem
+        # tests/busybox.sh's 32-bit MIPS SMP kernels (vmlinux.mipsel_smp, vmlinux.mipseb_smp and their
+        # ISFs), which linux_builder doesn't ship: its kernels, release 2 with MT SMP
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") rec {
+          kernel-mipsel-smp = import ./nix/kernels-mips-smp { arch = "mipsel"; };
+          kernel-mipseb-smp = import ./nix/kernels-mips-smp { arch = "mipseb"; };
+          kernels-mips-smp = nixpkgs.legacyPackages.${system}.symlinkJoin {
+            name = "kernels-mips-smp";
+            paths = [
+              kernel-mipsel-smp
+              kernel-mipseb-smp
+            ];
+          };
+        }
       );
 
       apps = forAllSystems (

@@ -161,6 +161,28 @@ if [[ " $ARCHES " == *" riscv32 "* ]] && { [ ! -e "$DL/kernels/6.13/Image.riscv3
   chmod -R u+w "$DL/kernels/6.13" "$DL/busybox/riscv32"
 fi
 
+# linux_builder's mipsel/mipseb kernels are MIPS32 release 1 (one CPU). A machine with several
+# vCPUs boots the SMP kernel beside one (vmlinux.mipsel_smp; tests/testmachine.py): the flake's
+# kernels-mips-smp builds them from linux_builder's source (about half an hour; with
+# BUSYBOX_NO_BUILD, only from a binary cache: CI's busybox-dist job keeps them in pandare).
+# Without them, those machines boot one CPU and their --smp tests skip.
+mips_smp=()
+for a in mipsel mipseb; do
+  if [[ " $ARCHES " == *" $a "* ]] && [ ! -e "$DL/kernels/6.13/vmlinux.${a}_smp" ]; then mips_smp+=("$a"); fi
+done
+if [ ${#mips_smp[@]} -gt 0 ]; then
+  echo ">>> ${mips_smp[*]}: the flake's kernels-mips-smp"
+  nix_flags=()
+  if [ -n "${BUSYBOX_NO_BUILD:-}" ]; then nix_flags=(--max-jobs 0); fi
+  if g=$(nix build --no-link --print-out-paths "${nix_flags[@]}" "$HERE/..#kernels-mips-smp"); then
+    for a in "${mips_smp[@]}"; do cp -L "$g"/kernels/6.13/*."${a}_smp"* "$DL/kernels/6.13/"; done
+    chmod -R u+w "$DL/kernels/6.13"
+  else
+    echo "busybox.sh: no .#kernels-mips-smp (with BUSYBOX_NO_BUILD: in no binary cache): the" \
+      "32-bit MIPS machines boot one CPU" >&2
+  fi
+fi
+
 # shellcheck disable=SC2086
 "$PANDA_PYTHON" "$HERE/mkbusybox.py" $ARCHES -o "$IMAGES" --kernels "$DL/kernels" --busybox "$DL/busybox"
 # shellcheck disable=SC2046
