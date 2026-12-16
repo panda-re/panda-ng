@@ -36,7 +36,7 @@ ubuntu-24.04 images (see
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
 | [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | x86_64, aarch64 |
-| [System calls injected into a task](#syscall-injection) | engine API | TCG | x86_64, aarch64 |
+| [System calls injected into a task](#syscall-injection) | engine API | TCG | x86_64, aarch64, mipsel, loongarch64 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | x86_64, aarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | x86_64, aarch64 |
 | [The embedding API](#embedding) | engine API | TCG, KVM | **untested** |
@@ -493,7 +493,8 @@ before Linux 5.14).
 **Limits.** TCG only; refused during record/replay, and a recording does not start while a session is running.
 The engine refuses fork, vfork, clone and clone3 (the child would return with the injected
 registers) and exit, exit_group, execve, execveat, sigreturn and rt_sigreturn, however the number
-is encoded. Address-space targets are refused on MIPS machines with several CPUs (per-CPU ASIDs).
+is encoded. Address-space targets are refused on MIPS and LoongArch machines with several CPUs
+(per-CPU ASIDs).
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
 dropped 30 s (guest time) after its session ended. Entries from AArch32 SVC and x86 INT 0x80 are
 not held.

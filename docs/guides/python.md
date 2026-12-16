@@ -218,10 +218,10 @@ Where the calls run:
 
 - `asid=` (or `cpu=`, its current address space): the next time any thread of the process runs
   in user mode. `task=` targets one thread by the engine's task key (syscalls2 declares it). On
-  a MIPS machine with several CPUs, ASIDs are per CPU, so `asid=` is refused there: use `task=`.
-  On MIPS and LoongArch the kernel also gives a running process a new ASID when it flushes a
-  large range of it (an `munmap` can) and at rollover, so an `asid=` session can time out: use
-  `task=` on MIPS, and on LoongArch (no task key) submit again on the current ASID.
+  a MIPS or LoongArch machine with several CPUs, ASIDs are per CPU, so `asid=` is refused there:
+  use `task=`. On MIPS and LoongArch the kernel also gives a running process a new ASID when it
+  flushes a large range of it (an `munmap` can) and at rollover, so an `asid=` session can time
+  out: use `task=` there.
 
 Between calls the generator runs on the vCPU's thread with the task current. `ctx.read` and
 `ctx.write` use the task's memory (a write never reaches a read-only or shared copy-on-write
@@ -293,8 +293,7 @@ s = panda.inject(run_instead, task=key)     # s.replaced: "execed" or "exited", 
   mode in its new image, with `s.replaced == "execed"`, and the generator is closed. The old
   image's other threads inside injected calls are dropped, and sessions queued for its address
   space end `InjectCancelled` (not on MIPS and LoongArch). The task is recognized by its task key,
-  so `execve` with `replace=True` needs syscalls2 with a task locator; without one (LoongArch) it
-  is refused.
+  so `execve` with `replace=True` needs syscalls2 with a task locator; without one it is refused.
 - An `execve` that fails returns to the generator like any call (a negative `errno`, or
   `InjectFailed` with `check=True`); the session goes on and puts the registers back at its end.
 - `sigreturn` and `rt_sigreturn` are refused even with `replace=True`: they load every register

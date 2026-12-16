@@ -26,10 +26,9 @@ from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                   # not arm: reverting its busybox machine's snapshot with the record capability
-                  # hangs (the agent never polls again), without injection too. Not loongarch64:
-                  # no syscalls2 there.
+                  # hangs (the agent never polls again), without injection too.
                   arches=["x86_64", "aarch64", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64"],
+                          "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2"], timeout=600)
 
 os.environ["PANDA_INJECT_ORPHAN_MS"] = "3000"      # read at the first session

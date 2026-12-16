@@ -28,7 +28,7 @@ from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                   arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64"],
+                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
                   variants=dict(smp=[1, 4]), timeout=600)
 
