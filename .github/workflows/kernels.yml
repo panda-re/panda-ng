@@ -1,0 +1,65 @@
+name: Guest kernels
+
+# The 32-bit MIPS SMP kernels (the flake's kernels-mips-smp: linux_builder's mipsel and mipseb
+# kernels built for MIPS32 release 2 with MT SMP) take about half an hour to build and rarely
+# change, so PR CI never builds them: it only fetches them from pandare. This workflow builds them
+# on a cache miss, pushes and pins them. It runs weekly (which also renews the pin), when a push
+# to main changes them, and by hand.
+on:
+  schedule:
+    - cron: "0 4 * * 0" # weekly, Sunday 04:00 UTC
+  push:
+    branches: [main]
+    paths:
+      - "nix/kernels-mips-smp/**"
+      - "flake.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mips-smp:
+    runs-on: panda-arc
+    timeout-minutes: 240
+    env:
+      USER: runner
+      LOGNAME: runner
+      TMPDIR: /home/runner/_work/_temp
+      XDG_CACHE_HOME: /home/runner/_work/.cache
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare runner directories
+        run: mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
+      - name: Set up Nix
+        uses: rehosting/ci/actions/nix-setup@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache-backend: cachix
+          cachix-name: pandare
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          enable-kvm: false
+      - name: Fetch (or build) the MIPS SMP kernels
+        id: build
+        run: |
+          out=$(nix eval --raw .#kernels-mips-smp.outPath)
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          if nix path-info --store https://pandare.cachix.org "$out" > /dev/null 2>&1; then
+            echo ".#kernels-mips-smp: $out is in pandare"
+          else
+            nix build -L --no-link --max-jobs 1 --cores 6 .#kernels-mips-smp
+            echo built=1 >> "$GITHUB_OUTPUT"
+          fi
+      - name: Push and pin them in pandare
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          OUT: ${{ steps.build.outputs.out }}
+          BUILT: ${{ steps.build.outputs.built }}
+        run: |
+          if [ -n "$BUILT" ]; then cachix push pandare "$OUT"; fi
+          cachix pin pandare "kernels-mips-smp-$(basename "$OUT" | cut -c1-32)" "$OUT" ||
+            echo "::warning::cachix pin failed: pandare may garbage-collect $OUT"

@@ -164,7 +164,8 @@ fi
 # linux_builder's mipsel/mipseb kernels are MIPS32 release 1 (one CPU). A machine with several
 # vCPUs boots the SMP kernel beside one (vmlinux.mipsel_smp; tests/testmachine.py): the flake's
 # kernels-mips-smp builds them from linux_builder's source (about half an hour; with
-# BUSYBOX_NO_BUILD, only from a binary cache: CI's busybox-dist job keeps them in pandare).
+# BUSYBOX_NO_BUILD, only from a binary cache: the weekly kernels.yml workflow keeps them in
+# pandare).
 # Without them, those machines boot one CPU and their --smp tests skip.
 mips_smp=()
 for a in mipsel mipseb; do
