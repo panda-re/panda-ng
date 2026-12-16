@@ -48128,6 +48128,8 @@ pub const PANDA_INJECT_EABANDONED: PandaInjectStatus = -9;
 pub const PANDA_INJECT_EFAILED: PandaInjectStatus = -10;
 pub const PANDA_INJECT_EFORK: PandaInjectStatus = -11;
 pub const PANDA_INJECT_ENORETURN: PandaInjectStatus = -12;
+pub const PANDA_INJECT_ENOTHERE: PandaInjectStatus = -13;
+pub const PANDA_INJECT_ERESUMED: PandaInjectStatus = -14;
 pub type PandaInjectStatus = ::std::os::raw::c_int;
 pub const PANDA_INJECT_ABI_X86_64: PandaInjectAbi = 0;
 pub const PANDA_INJECT_ABI_I386: PandaInjectAbi = 1;
@@ -48170,10 +48172,16 @@ pub struct PandaInjectStep {
     pub ret: i64,
     pub touch: u64,
     pub touch_write: i32,
+    pub held: i32,
+    pub verdict: i32,
+    pub call: PandaInjectCall,
+    pub ret_value: i64,
+    pub set_args: u32,
+    pub args: [u64; 6usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of PandaInjectStep"][::std::mem::size_of::<PandaInjectStep>() - 40usize];
+    ["Size of PandaInjectStep"][::std::mem::size_of::<PandaInjectStep>() - 176usize];
     ["Alignment of PandaInjectStep"][::std::mem::align_of::<PandaInjectStep>() - 8usize];
     ["Offset of field: PandaInjectStep::id"][::std::mem::offset_of!(PandaInjectStep, id) - 0usize];
     ["Offset of field: PandaInjectStep::abi"]
@@ -48186,13 +48194,28 @@ const _: () = {
         [::std::mem::offset_of!(PandaInjectStep, touch) - 24usize];
     ["Offset of field: PandaInjectStep::touch_write"]
         [::std::mem::offset_of!(PandaInjectStep, touch_write) - 32usize];
+    ["Offset of field: PandaInjectStep::held"]
+        [::std::mem::offset_of!(PandaInjectStep, held) - 36usize];
+    ["Offset of field: PandaInjectStep::verdict"]
+        [::std::mem::offset_of!(PandaInjectStep, verdict) - 40usize];
+    ["Offset of field: PandaInjectStep::call"]
+        [::std::mem::offset_of!(PandaInjectStep, call) - 48usize];
+    ["Offset of field: PandaInjectStep::ret_value"]
+        [::std::mem::offset_of!(PandaInjectStep, ret_value) - 112usize];
+    ["Offset of field: PandaInjectStep::set_args"]
+        [::std::mem::offset_of!(PandaInjectStep, set_args) - 120usize];
+    ["Offset of field: PandaInjectStep::args"]
+        [::std::mem::offset_of!(PandaInjectStep, args) - 128usize];
 };
-pub const PANDA_INJECT_DONE: _bindgen_ty_628 = 0;
-pub const PANDA_INJECT_CALL: _bindgen_ty_628 = 1;
-pub const PANDA_INJECT_AGAIN: _bindgen_ty_628 = 2;
-pub const PANDA_INJECT_FAIL: _bindgen_ty_628 = 3;
-pub const PANDA_INJECT_REPLACE: _bindgen_ty_628 = 4;
+pub const PANDA_INJECT_RESUME: _bindgen_ty_628 = 0;
+pub const PANDA_INJECT_SKIP: _bindgen_ty_628 = 1;
 pub type _bindgen_ty_628 = ::std::os::raw::c_uint;
+pub const PANDA_INJECT_DONE: _bindgen_ty_629 = 0;
+pub const PANDA_INJECT_CALL: _bindgen_ty_629 = 1;
+pub const PANDA_INJECT_AGAIN: _bindgen_ty_629 = 2;
+pub const PANDA_INJECT_FAIL: _bindgen_ty_629 = 3;
+pub const PANDA_INJECT_REPLACE: _bindgen_ty_629 = 4;
+pub type _bindgen_ty_629 = ::std::os::raw::c_uint;
 pub type panda_inject_next_fn = ::std::option::Option<
     unsafe extern "C" fn(
         opaque: *mut ::std::os::raw::c_void,
@@ -48220,6 +48243,19 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    pub fn panda_inject_hold(
+        cpu: *mut CPUState,
+        timeout_ns: u64,
+        next: panda_inject_next_fn,
+        done: panda_inject_done_fn,
+        opaque: *mut ::std::os::raw::c_void,
+        id: *mut u64,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_inject_entry_state() -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn panda_inject_cancel(id: u64) -> bool;
 }
 unsafe extern "C" {
@@ -48245,10 +48281,13 @@ pub struct PandaInjectStats {
     pub held: u64,
     pub queued: u64,
     pub replaced: u64,
+    pub holds: u64,
+    pub skipped: u64,
+    pub resumed: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of PandaInjectStats"][::std::mem::size_of::<PandaInjectStats>() - 88usize];
+    ["Size of PandaInjectStats"][::std::mem::size_of::<PandaInjectStats>() - 112usize];
     ["Alignment of PandaInjectStats"][::std::mem::align_of::<PandaInjectStats>() - 8usize];
     ["Offset of field: PandaInjectStats::submitted"]
         [::std::mem::offset_of!(PandaInjectStats, submitted) - 0usize];
@@ -48272,6 +48311,12 @@ const _: () = {
         [::std::mem::offset_of!(PandaInjectStats, queued) - 72usize];
     ["Offset of field: PandaInjectStats::replaced"]
         [::std::mem::offset_of!(PandaInjectStats, replaced) - 80usize];
+    ["Offset of field: PandaInjectStats::holds"]
+        [::std::mem::offset_of!(PandaInjectStats, holds) - 88usize];
+    ["Offset of field: PandaInjectStats::skipped"]
+        [::std::mem::offset_of!(PandaInjectStats, skipped) - 96usize];
+    ["Offset of field: PandaInjectStats::resumed"]
+        [::std::mem::offset_of!(PandaInjectStats, resumed) - 104usize];
 };
 unsafe extern "C" {
     pub fn panda_inject_stats(out: *mut PandaInjectStats);
@@ -48884,8 +48929,8 @@ const _: () = {
     ["Offset of field: PandaCovEdge::from"][::std::mem::offset_of!(PandaCovEdge, from) - 8usize];
     ["Offset of field: PandaCovEdge::to"][::std::mem::offset_of!(PandaCovEdge, to) - 16usize];
 };
-pub const PANDA_COV_BLOCKS_EDGES: _bindgen_ty_629 = 1;
-pub type _bindgen_ty_629 = ::std::os::raw::c_uint;
+pub const PANDA_COV_BLOCKS_EDGES: _bindgen_ty_630 = 1;
+pub type _bindgen_ty_630 = ::std::os::raw::c_uint;
 unsafe extern "C" {
     pub fn panda_cov_blocks_enable(lo: u64, hi: u64, flags: u32) -> ::std::os::raw::c_int;
 }

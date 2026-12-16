@@ -155,6 +155,9 @@ enum {
     PANDA_SYSCALL_MOVED   = 1u << 3,    /* returned on another vCPU than it entered */
     PANDA_SYSCALL_CHILD   = 1u << 4,    /* a shared_child call's child: the call stays pending */
     PANDA_SYSCALL_ENDED   = 1u << 5,    /* a ctx_replace call ended elsewhere: no return value */
+    PANDA_SYSCALL_RESUMED = 1u << 6,    /* an entry: the call an entry callback held
+                                         * (panda_inject_hold) is made now, after the hold, or
+                                         * again after the kernel restarted it */
 };
 
 /*

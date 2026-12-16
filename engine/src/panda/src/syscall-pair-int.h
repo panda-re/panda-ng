@@ -186,6 +186,19 @@ typedef struct ScState {
 } ScState;
 
 extern ScState *sc G_GNUC_INTERNAL;
+
+/*
+ * The entry being delivered on this thread from a translated trap site (panda_inject_hold):
+ * panda_sc_entry_st is SC_ENTRY_ON during the delivery, with SC_ENTRY_HELD once a callback held
+ * the call, and PANDA_SYSCALL_RESUMED when the call is a held one made now. Outside: 0.
+ */
+enum { SC_ENTRY_ON = 1, SC_ENTRY_HELD = 2 };
+extern __thread uint32_t panda_sc_entry_st;
+extern __thread PandaSyscallCall *panda_sc_entry_call;
+/* inject.c: threads let go after a hold, whose next entry is the held call's (0: none) */
+extern uint32_t panda_inject_resumed_n;
+uint32_t panda_inject_resumed_take(CPUState *cpu, uint64_t pc);
+void panda_sc_hold_end(CPUState *cpu);
 extern const uint64_t sc_zero_word G_GNUC_INTERNAL;
 
 static inline uint64_t sc_mix(uint64_t ka, uint64_t kb)
@@ -237,6 +250,14 @@ static inline QEMU_ALWAYS_INLINE void sc_deliver(ScAbi *A, CPUState *cpu, PandaS
     const ScRoute *R = &A->route[sc_index(&A->abi, c->nr)];
 
     R->fn[flags & PANDA_SYSCALL_RETURN](R->ctx, cpu, c, ret, flags);
+}
+
+/* An entry's delivery (panda_sc_entry_call names it for panda_inject_hold) */
+static inline QEMU_ALWAYS_INLINE void sc_deliver_entry(ScAbi *A, CPUState *cpu,
+                                                       PandaSyscallCall *c)
+{
+    panda_sc_entry_call = c;
+    sc_deliver(A, cpu, c, 0, panda_sc_entry_st & PANDA_SYSCALL_RESUMED);
 }
 
 /* --- Architecture ------------------------------------------------------------------------ */

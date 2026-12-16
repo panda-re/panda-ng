@@ -19,6 +19,8 @@
  *   PANDA_INJECT_TARGET_ASID  any thread of the address space (panda_current_asid())
  *   PANDA_INJECT_TARGET_TASK  the thread whose task key (panda_task_key(), declared by the
  *                             syscall consumer: REG or WORD keys) is @target
+ *   panda_inject_hold()       the task of a system-call entry callback, before its own call
+ *                             (below)
  *
  * On MIPS and LoongArch an address space's ASID is not fixed: Linux gives the running address
  * space a new one when it flushes a large range of it (an munmap can) and at rollover, and the
@@ -96,7 +98,28 @@
  * nothing changes: these calls are refused with PANDA_INJECT_ENORETURN. Record/replay rules are
  * the same as for any session.
  *
- * Refused at submission, with their own status: during record/replay (a recording would not
+ * Holding a task at its own system-call entry (panda_inject_hold). From the consumer's entry
+ * callback (syscalls2's, pandare2's) the task's call is held: it does not enter the kernel now,
+ * and the task stays at its trap instruction, where the session runs at once (step.held is 1,
+ * step.call the held call). The session ends with a verdict for the held call (next()'s DONE):
+ *   PANDA_INJECT_RESUME   (the default) the registers go back, with the arguments set in
+ *                         step.args (step.set_args: bit i for argument i) in place; the task
+ *                         executes its trap again, and that entry is delivered flagged
+ *                         PANDA_SYSCALL_RESUMED (so is its entry again when the kernel restarts
+ *                         it). Its return is that call's, as usual.
+ *   PANDA_INJECT_SKIP     the registers go back, the call is not made: the task continues
+ *                         after its trap with step.ret_value (-errno on failure) as the call's
+ *                         value, in the ABI's registers (MIPS a3, PowerPC CR0.SO). No return is
+ *                         delivered for it.
+ * HyDE's "finish with the task's own call" is an injected call with the held call's number and
+ * arguments whose value is then the SKIP value. A session that does not end with DONE (failed,
+ * cancelled, timed out, abandoned) resumes the call as it was. A signal that arrives during
+ * the hold is delivered before the session runs (the task is at its trap in user mode): its
+ * handler runs, and the session runs when the task is back at the trap. A task killed during
+ * the hold ends the session at its deadline (ETIMEDOUT). Only entries from translated trap
+ * sites are held: AArch32 SVC and x86 INT 0x80 are refused with PANDA_INJECT_ENOTHERE.
+ *
+ (a recording would not
  * hold the calls; see docs/design/rr-guest-mutation-api.md), under KVM, on targets without an
  * injector. Starting a recording is refused while any thread is inside an injected call or a
  * session is choosing one. On a MIPS machine with several CPUs an address-space target is
@@ -130,6 +153,8 @@ typedef enum PandaInjectStatus {
     PANDA_INJECT_EFORK = -11,       /* next() gave fork, vfork, clone or clone3 */
     PANDA_INJECT_ENORETURN = -12,   /* next() gave exit, exit_group, execve(at) or sigreturn
                                      * without REPLACE, or sigreturn with it */
+    PANDA_INJECT_ENOTHERE = -13,    /* panda_inject_hold() outside an entry it can hold */
+    PANDA_INJECT_ERESUMED = -14,    /* panda_inject_hold() at a held call made after its hold */
 } PandaInjectStatus;
 
 #define PANDA_INJECT_MAX_OUTSTANDING 256
@@ -169,7 +194,20 @@ typedef struct PandaInjectStep {
     uint64_t touch;                 /* AGAIN: a user address the thread accesses (and may fault
                                      * on) once its registers are back, or -1 (the default) */
     int32_t touch_write;            /* that access is a write */
+    /* a held entry (panda_inject_hold) */
+    int32_t held;                   /* 1 in a held session */
+    int32_t verdict;                /* DONE: PANDA_INJECT_RESUME (0, the default) or _SKIP */
+    PandaInjectCall call;           /* the held call (nargs -1) */
+    int64_t ret_value;              /* SKIP: its value, -errno on failure */
+    uint32_t set_args;              /* RESUME: bit i, args[i] replaces its argument i */
+    uint64_t args[6];
 } PandaInjectStep;
+
+/* PandaInjectStep.verdict */
+enum {
+    PANDA_INJECT_RESUME,
+    PANDA_INJECT_SKIP,
+};
 
 /* next()'s answers */
 enum {
@@ -206,6 +244,20 @@ int panda_inject_submit(int target_kind, uint64_t target, uint64_t timeout_ns,
                         panda_inject_next_fn next, panda_inject_done_fn done, void *opaque,
                         uint64_t *id);
 
+/*
+ * From a system-call entry callback of the consumer (on its vCPU's thread), hold the task at the
+ * call being delivered and run a session there (see above). @timeout_ns as for submit. Returns
+ * PANDA_INJECT_QUEUED and sets *@id, or a refusal (done() never runs; the call goes on):
+ * ENOTHERE outside an entry callback or at an entry that cannot be held, ERESUMED at a held call
+ * made after its hold, EBUSY when this entry is held already, or submit's.
+ */
+int panda_inject_hold(struct CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn next,
+                      panda_inject_done_fn done, void *opaque, uint64_t *id);
+
+/* In a system-call entry callback: 1 if the call could be held, 2 if it is a held call made
+ * after its hold (PANDA_SYSCALL_RESUMED), 0 otherwise (not in one, or a site that can't hold) */
+int panda_inject_entry_state(void);
+
 /* Cancel a session: true if it was found. One whose thread is inside a call ends when the
  * thread is back and its registers are (or at the session's deadline, if the thread isn't back
  * by then: the registers go back whenever it is); done(ECANCELED). */
@@ -234,6 +286,9 @@ typedef struct PandaInjectStats {
     uint64_t held;                  /* threads inside an injected call now */
     uint64_t queued;                /* sessions waiting now */
     uint64_t replaced;              /* threads that exited, or exec'd, under REPLACE */
+    uint64_t holds;                 /* calls held at their entry (panda_inject_hold) */
+    uint64_t skipped;               /* of those, the ones a session skipped */
+    uint64_t resumed;               /* entries delivered RESUMED */
 } PandaInjectStats;
 
 void panda_inject_stats(PandaInjectStats *out);

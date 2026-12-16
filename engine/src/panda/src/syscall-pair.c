@@ -531,7 +531,7 @@ static void sc_enter(ScState *P, ScAbi *A, CPUState *cpu, CPUArchState *env, uns
         qatomic_set(&v->dlv, r);
         qatomic_store_release(&P->sets[s].tag[cl & 0xff], tag);
         if (w & SC_W_ENTRY) {
-            sc_deliver(P->by_id[c->abi], cpu, c, 0, 0);
+            sc_deliver_entry(P->by_id[c->abi], cpu, c);
         }
         return;
     }
@@ -539,7 +539,7 @@ not_kept:
     c = v->slot;
     sc_fill(false, A, v, ci, env, c, nr, pc, len);
     if (w & SC_W_ENTRY) {
-        sc_deliver(P->by_id[c->abi], cpu, c, 0, 0);
+        sc_deliver_entry(P->by_id[c->abi], cpu, c);
     }
 }
 
@@ -571,6 +571,20 @@ void panda_sc_enter_c(CPUState *cpu, unsigned form, uint64_t pc, uint32_t len)
         } else {
             sc_enter_c_call(env, w, nr, pc);
         }
+    }
+}
+
+__thread uint32_t panda_sc_entry_st;
+__thread PandaSyscallCall *panda_sc_entry_call;
+
+/* After a delivery whose callback held the call: it is not made now, so it has no return */
+void panda_sc_hold_end(CPUState *cpu)
+{
+    PandaSyscallCall *c = panda_sc_entry_call;
+
+    panda_sc_entry_call = NULL;
+    if (c && c->keytype != PANDA_TASK_KEY_NONE) {
+        panda_syscall_keep(cpu, c, false);
     }
 }
 

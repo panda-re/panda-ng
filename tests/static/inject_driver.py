@@ -70,7 +70,8 @@ class FakePanda:
 class Driver:
     """Runs a session's _next by hand: step.calls > 0 after a call, its value in step.ret"""
 
-    def __init__(self, gen, abi="x86_64", panda=None):
+    def __init__(self, gen, abi="x86_64", panda=None, held=None):
+        self.held = held                # a held session: (nr, args) of the task's own call
         self.panda = panda or FakePanda()
         self.s = inject.Session(SimpleNamespace(_panda=self.panda, _lock=threading.Lock()), gen)
         self.s.ctx = inject.Context(self.panda, self.s)
@@ -83,7 +84,12 @@ class Driver:
         if ret is not None:
             self.calls += 1
             self.ret = ret
-        step = SimpleNamespace(id=1, abi=self.abi, calls=self.calls, ret=self.ret, touch=2**64 - 1)
+        step = SimpleNamespace(id=1, abi=self.abi, calls=self.calls, ret=self.ret, touch=2**64 - 1,
+                               held=int(self.held is not None), verdict=0, ret_value=0,
+                               set_args=0, args=[0] * 6,
+                               call=SimpleNamespace(nr=self.held[0] if self.held else 0,
+                                                    args=list(self.held[1]) if self.held
+                                                    else [0] * 6))
         call = SimpleNamespace(nr=0, args=[0] * 6, nargs=-1)
         r = self.s._next("cpu", step, call)
         if r == AGAIN:
@@ -359,6 +365,70 @@ class Driving(unittest.TestCase):
         self.assertEqual(d.s.value, (b"hello world", 5000, 2))
 
 
+class Holding(unittest.TestCase):
+    """A held session's verdict for the task's own call"""
+    READ = N["x86_64"]["read"][0]
+
+    def test_resume_by_default(self):
+        seen = {}
+
+        def gen(ctx):
+            seen["call"] = (ctx.call.name, ctx.call.args[:3])
+            yield inject.syscall("getpid")
+        d = Driver(gen, held=(self.READ, [3, 0x1000, 64, 0, 0, 0]))
+        r, c, st = d.step()
+        self.assertEqual((r, c.nr), (CALL, N["x86_64"]["getpid"][0]))
+        r, c, st = d.step(42)
+        self.assertEqual((r, st.verdict, st.set_args), (DONE, 0, 0))
+        self.assertEqual(seen["call"], ("read", [3, 0x1000, 64]))
+
+    def test_set_arg_and_skip(self):
+        def resume(ctx):
+            ctx.set_arg(2, 5)
+            ctx.set_arg(0, -1)
+            return
+            yield
+        r, _, st = Driver(resume, held=(self.READ, [3, 0x1000, 64, 0, 0, 0])).step()
+        self.assertEqual((r, st.verdict, st.set_args, st.args[2], st.args[0]),
+                         (DONE, 0, 0b101, 5, 2**64 - 1))
+
+        def skip(ctx):
+            ctx.skip(-13)
+            return
+            yield
+        d = Driver(skip, held=(self.READ, [3, 0x1000, 64, 0, 0, 0]))
+        r, _, st = d.step()
+        self.assertEqual((r, st.verdict, st.ret_value, d.s.skipped), (DONE, 1, -13, -13))
+
+    def test_finish_with_original(self):
+        def gen(ctx):
+            ctx.set_arg(2, 10)
+            ret = yield ctx.original()
+            ctx.skip(ret)
+        d = Driver(gen, held=(self.READ, [3, 0x1000, 64, 0, 0, 0]))
+        r, c, _ = d.step()
+        self.assertEqual((r, c.nr, list(c.args[:3])), (CALL, self.READ, [3, 0x1000, 10]))
+        r, _, st = d.step(7)
+        self.assertEqual((r, st.verdict, st.ret_value), (DONE, 1, 7))
+
+    def test_failure_resumes(self):
+        def gen(ctx):
+            ctx.skip(0)
+            raise ValueError("x")
+            yield
+        r, _, st = Driver(gen, held=(self.READ, [0] * 6)).step()
+        self.assertEqual((r, st.verdict), (FAIL, 0))
+
+    def test_not_held(self):
+        def gen(ctx):
+            ctx.skip(0)
+            yield
+        d = Driver(gen)
+        r, _, _ = d.step()
+        self.assertEqual(r, FAIL)
+        self.assertIsInstance(d.s.error, RuntimeError)
+
+
 class Coopting(unittest.TestCase):
     """coopt's matching and retries, with a fake panda.inject"""
 
@@ -370,17 +440,46 @@ class Coopting(unittest.TestCase):
             self.subs.append((s, target))
             return s
 
+        def hold(self, gen, cpu, timeout=None):
+            s = inject.Session(self, gen)
+            self.subs.append((s, "held"))
+            return s
+
+        def _subscribe(self):
+            if bool(self._coopts) != self._entry_on:
+                self._entry_on = bool(self._coopts)
+                self.toggles += 1
+
         def abi(self, cpu):
             return cpu[0]
 
-    def make(self, match, predicate=None):
+    def make(self, match, predicate=None, before_syscall=False, state=1):
+        lib = SimpleNamespace(panda_inject_entry_state=lambda: self.state)
+        self.state = state
         panda = SimpleNamespace(_needs_engine=lambda w: None, plugins={"syscalls2": 1},
-                                ppp=lambda *a, **k: (lambda f: f),
-                                task_key=lambda cpu: ("word", cpu[1]))
+                                libpanda=lib, task_key=lambda cpu: ("word", cpu[1]))
         inj = self.FakeInject(panda)
         inj.subs = []
-        c = inj.coopt(match, lambda ctx: iter(()), predicate=predicate)
+        inj.toggles = 0
+        c = inj.coopt(match, lambda ctx: iter(()), predicate=predicate,
+                      before_syscall=before_syscall)
         return inj, c, inj.subs
+
+    def test_hold_at_entry(self):
+        inj, c, subs = self.make(None, before_syscall=None)     # any call: held by default
+        self.assertTrue(c.before_syscall and inj._entry_on)
+        self.state = 2                                          # a resumed call: not again
+        self.entry(inj, "x86_64", 5, 0, subs)
+        self.state = 0                                          # a site that can't hold
+        self.entry(inj, "x86_64", 5, 0, subs)
+        self.assertEqual(subs, [])
+        self.state = 1
+        self.entry(inj, "x86_64", 5, 0, subs)
+        self.assertEqual(subs[0][1], "held")
+        subs[0][0]._finish(inject.OK)
+        self.assertEqual((c.over, inj._entry_on, inj.toggles), (True, False, 2))
+        inj2, c2, _ = self.make("read")
+        self.assertFalse(c2.before_syscall)                    # named calls: after, by default
 
     def entry(self, inj, abi, task, callno, subs):
         inj._coopt_entry((abi, task), 0, callno)
