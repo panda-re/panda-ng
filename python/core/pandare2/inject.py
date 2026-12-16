@@ -76,6 +76,17 @@ to what it was doing, and its saved registers are dropped:
 
 ``ctx.alloc`` ranges are not unmapped after a replacement: the image goes with them, except after
 a plain ``exit`` of one thread of several (``ctx.free`` them first).
+
+Holding a task at its own system call (``panda.inject.hold`` from a syscalls2 entry callback, or
+``coopt(..., before_syscall=True)``): the call does not enter the kernel yet; the generator runs
+first, with ``ctx.call`` the held call (``nr``, ``name``, ``args``). At its end the call goes on:
+as it was, with the arguments ``ctx.set_arg(i, value)`` set, or not at all with
+``ctx.skip(value)`` (the task continues after its trap with that value, -errno for an error).
+HyDE's "finish with the task's own call" is ``ret = yield ctx.original(); ctx.skip(ret)``.
+A call made after its hold is delivered again to syscalls2's entry callbacks; there
+``panda.inject.entry_resumed()`` is True. A generator that fails resumes the call as it was.
+``panda.inject.skip(cpu, value)`` and ``panda.inject.set_args(cpu, {i: value})`` do the same
+without a generator.
 '''
 
 import threading
@@ -85,6 +96,8 @@ from .inject_numbers import ABIS, NUMBERS
 # PandaInjectStatus
 OK, QUEUED, ETIMEDOUT, ECANCELED, ERECORD, EACCEL, EARCH, EINVAL, EBUSY, EABANDONED, EFAILED, \
     EFORK, ENORETURN = 0, 1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12
+ENOTHERE, ERESUMED = -13, -14   # panda.inject.hold: not at a holdable entry; a resumed call
+_RESUME, _SKIP = 0, 1           # a held session's verdict
 EXITED, EXECED = 2, 3       # replace=True: the thread exited, or runs a new image
 # next()'s answers
 _DONE, _CALL, _AGAIN, _FAIL, _REPLACE = 0, 1, 2, 3, 4
@@ -224,6 +237,26 @@ class Decline(Exception):
 AT_FDCWD, O_RDONLY, O_WRONLY, O_TRUNC = -100, 0, 1, 0o1000
 
 
+class HeldCall:
+    '''The task's own call in a held session: ``nr``, ``name`` (or None), ``args`` (6)'''
+
+    def __init__(self, nr, args, abi):
+        self.nr = nr
+        self.args = list(args)
+        self.name = _NAMES.get(abi, {}).get(nr)
+
+    def __repr__(self):
+        return f"HeldCall({self.name or self.nr}, {[hex(a) for a in self.args]})"
+
+
+def _names(abi):
+    t = NUMBERS.get(abi, {})
+    return {e[0]: n for n, e in t.items()}
+
+
+_NAMES = {a: _names(a) for a in ABIS}
+
+
 class Context:
     '''What a session's generator gets: the task's vCPU, ABI and memory helpers'''
 
@@ -234,6 +267,37 @@ class Context:
         self.abi = None             # "x86_64", "i386", "aarch64", "arm", "mips_o32", ...
         self._allocs = []
         self._scratch = None        # (address, size): In/Out arguments
+        self.call = None            # a held session: the task's own call (HeldCall)
+        self._skip = None           # ctx.skip's value
+        self._set = {}              # ctx.set_arg's
+
+    def set_arg(self, i, value):
+        '''A held session: argument ``i`` (0-5) of the task's own call, when it is made'''
+        if self.call is None:
+            raise RuntimeError("ctx.set_arg: not a held session (panda.inject.hold, "
+                               "coopt(before_syscall=True))")
+        if not 0 <= i < 6:
+            raise IndexError(f"ctx.set_arg: argument {i}")
+        self._set[i] = int(value) & ((1 << 64) - 1)
+        self.call.args[i] = int(value)
+
+    def skip(self, value):
+        '''A held session: the task's own call is not made; it returns ``value`` (-errno: an
+        error) when the generator ends'''
+        if self.call is None:
+            raise RuntimeError("ctx.skip: not a held session")
+        self._skip = int(value)
+
+    def resume(self):
+        '''A held session: make the task's own call after all (undo ``ctx.skip``)'''
+        self._skip = None
+
+    def original(self):
+        '''A held session: the task's own call (with ``ctx.set_arg``'s), as a call to yield:
+        ``ret = yield ctx.original()``. Then ``ctx.skip(ret)`` finishes with its value.'''
+        if self.call is None:
+            raise RuntimeError("ctx.original: not a held session")
+        return Syscall(self.call.nr, list(self.call.args))
 
     @property
     def bits(self):
@@ -453,6 +517,9 @@ class Session:
         self.ctx = None
         self.replaced = None        # "exited" or "execed": a replace=True call took the task
         self._over = False          # the generator returned: only the cleanup's calls remain
+        self.held = False           # panda.inject.hold: at the task's own call
+        self.skipped = None         # held: the value its call returned without being made
+        self._step = None
 
     def done(self, cb):
         '''``cb(result, error)`` once the session is over (at once if it is)'''
@@ -485,6 +552,10 @@ class Session:
         ctx = self.ctx
         ctx.cpu = cpu
         ctx.abi = ABIS[step.abi] if 0 <= step.abi < len(ABIS) else None
+        self._step = step
+        if step.held and ctx.call is None:
+            self.held = True
+            ctx.call = HeldCall(step.call.nr, [step.call.args[i] for i in range(6)], ctx.abi)
         if self._over:
             return self._cleanup(call)
         if self._gen is None:
@@ -571,7 +642,22 @@ class Session:
             call.args[0], call.args[1], call.nargs = a, size, 2
             self._pending = None
             return _CALL
-        return _FAIL if self.error is not None else _DONE
+        if self.error is not None:
+            return _FAIL
+        ctx, step = self.ctx, self._step
+        if self.held and step is not None:
+            if ctx._skip is not None:
+                step.verdict = _SKIP
+                step.ret_value = ctx._skip
+                self.skipped = ctx._skip
+            else:
+                step.verdict = _RESUME
+                mask = 0
+                for i, v in ctx._set.items():
+                    step.args[i] = v
+                    mask |= 1 << i
+                step.set_args = mask
+        return _DONE
 
     def _finish(self, status):
         p = self._inject._panda
@@ -603,11 +689,12 @@ class Coopt:
     ``session``: the session in the borrowed task (the last one tried, while it is not over);
     ``tries``: the tasks tried; ``declined``: the targets that raised Decline.'''
 
-    def __init__(self, inject, match, gen, predicate, timeout):
+    def __init__(self, inject, match, gen, predicate, timeout, before_syscall=False):
         self._inject = inject
         self._gen = gen
         self._predicate = predicate
         self._timeout = timeout
+        self.before_syscall = before_syscall
         if match is None or callable(match):
             self._names = None
             if callable(match):
@@ -694,7 +781,8 @@ class Inject:
         self._next_cb = None
         self._done_cb = None
         self._coopts = []           # pending coopt()s, oldest first
-        self._entry_cb = None       # the syscalls2 entry callback, from the first coopt()
+        self._entry_cb = None       # the syscalls2 entry callback (made once, kept)
+        self._entry_on = False      # subscribed: while a coopt() is pending
 
     def _callbacks(self):
         ffi = self._panda.ffi
@@ -744,10 +832,56 @@ class Inject:
         (default 5; ``float("inf")``: none, though a thread not back from one of its calls
         within 30 guest seconds, ``PANDA_INJECT_ORPHAN_MS``, ends it as abandoned).
         '''
+        if task is not None:
+            kind, target = TARGET_TASK, task
+        elif asid is not None:
+            kind, target = TARGET_ASID, asid
+        elif cpu is not None:
+            kind, target = TARGET_ASID, self._panda.current_asid(cpu)
+        else:
+            raise ValueError("panda.inject: give asid=, task= or cpu=")
+        return self._queue("panda.inject", gen, timeout, lambda C, tns, op, sid:
+                           C.panda_inject_submit(kind, target & (2**64 - 1), tns, self._next_cb,
+                                                 self._done_cb, op, sid))
+
+    def hold(self, gen, cpu, timeout=None):
+        '''From a syscalls2 entry callback (on the vCPU's thread): hold the task at the call
+        being delivered and run ``gen`` there first (see the module's docstring: ``ctx.call``,
+        ``ctx.set_arg``, ``ctx.skip``, ``ctx.original``). Returns the :class:`Session`.
+        Raises :class:`InjectRefused` outside an entry callback (or at an AArch32 SVC or x86
+        INT 0x80 entry, which can't be held), and at a held call made after its hold
+        (``entry_resumed()``).'''
+        return self._queue("panda.inject.hold", gen, timeout, lambda C, tns, op, sid:
+                           C.panda_inject_hold(cpu, tns, self._next_cb, self._done_cb, op, sid))
+
+    def entry_resumed(self):
+        '''In a syscalls2 entry callback: whether the call is a held one, made after its hold'''
+        return self._panda.libpanda.panda_inject_entry_state() == 2
+
+    def skip(self, cpu, value, timeout=None):
+        '''From a syscalls2 entry callback: the task's call is not made, and returns ``value``
+        (-errno: an error). No call is injected.'''
+        def g(ctx):
+            ctx.skip(value)
+            return
+            yield
+        return self.hold(g, cpu, timeout)
+
+    def set_args(self, cpu, args, timeout=None):
+        '''From a syscalls2 entry callback: the task's call is made with ``args`` (``{index:
+        value}``) in place. No call is injected.'''
+        def g(ctx):
+            for i, v in args.items():
+                ctx.set_arg(i, v)
+            return
+            yield
+        return self.hold(g, cpu, timeout)
+
+    def _queue(self, what, gen, timeout, start):
         p = self._panda
         ffi, C = p.ffi, p.libpanda
-        p._needs_engine("panda.inject")
-        p._check_guest_mutation("panda.inject")
+        p._needs_engine(what)
+        p._check_guest_mutation(what)
         self._callbacks()
         s = Session(self, gen)
         s.ctx = Context(p, s)
@@ -763,25 +897,16 @@ class Inject:
             self._sessions[token] = s
         sid = ffi.new("uint64_t *")
         op = ffi.cast("void *", token)
-        if task is not None:
-            kind, target = TARGET_TASK, task
-        elif asid is not None:
-            kind, target = TARGET_ASID, asid
-        elif cpu is not None:
-            kind, target = TARGET_ASID, p.current_asid(cpu)
-        else:
-            raise ValueError("panda.inject: give asid=, task= or cpu=")
-        st = C.panda_inject_submit(kind, target & (2**64 - 1), tns, self._next_cb,
-                                   self._done_cb, op, sid)
+        st = start(C, tns, op, sid)
         if st != QUEUED:
             with self._lock:
                 self._sessions.pop(token, None)
             reason = ffi.string(C.panda_inject_strerror(st)).decode()
-            raise _CLASS.get(st, InjectRefused)("panda.inject", st, reason)
+            raise _CLASS.get(st, InjectRefused)(what, st, reason)
         s.id = int(sid[0])
         return s
 
-    def coopt(self, match, gen, predicate=None, timeout=None):
+    def coopt(self, match, gen, predicate=None, timeout=None, before_syscall=None):
         '''Borrow the next task whose system-call entry matches and run ``gen`` in it.
 
         ``match``: a call name (``"read"``), a number, a list of them, or None for any call;
@@ -789,32 +914,52 @@ class Inject:
         callno)`` (at the entry, the task's arguments in place: ``panda.arch.get_arg``) narrows
         a name match. Names are looked up per task ABI (``ctx.abi``'s names).
 
-        The session targets the thread by its task key (``task=``), or where there is none its
-        address space (``cpu=``), and runs at its next user-mode boundary: after the matched call
-        returns, the task's registers back as they were. ``timeout`` is the session's
-        (guest seconds; default 5): a task blocked in its call longer than that is let go and
-        the next match tried. The generator raises :class:`Decline` to give the task back: the
+        ``before_syscall=True``: the task is held at the matched call's entry (``hold``): the
+        generator runs before the call, and decides what becomes of it (``ctx.call``,
+        ``ctx.set_arg``, ``ctx.skip``, ``ctx.original``). Otherwise the session targets the
+        thread by its task key (``task=``), or where there is none its address space
+        (``cpu=``), and runs at its next user-mode boundary: after the matched call returns,
+        the task's registers back as they were; a task blocked in its call longer than
+        ``timeout`` (the session's, guest seconds; default 5) is let go and the next match
+        tried. The default (None) holds at the entry when ``match`` is None or a function (any
+        call: the task may be about to block), and runs after the call for named calls. The generator raises :class:`Decline` to give the task back: the
         next matching task, other than one that declined, gets a new generator (a function
         ``f(ctx)``; a generator object can't be restarted). Returns a :class:`Coopt`.
 
-        Uses syscalls2's ``on_all_sys_enter`` (loaded if it isn't): from the first coopt on,
-        every system-call entry runs a Python check, which returns at once while none is
-        pending.
+        Uses syscalls2's ``on_all_sys_enter`` (loaded if it isn't) while a coopt is pending:
+        each system-call entry runs a Python check then; with none pending the callback is
+        unsubscribed, and entries cost nothing.
         '''
         p = self._panda
         p._needs_engine("panda.inject.coopt")
-        c = Coopt(self, match, gen, predicate, timeout)
+        if before_syscall is None:
+            before_syscall = match is None or callable(match)
+        c = Coopt(self, match, gen, predicate, timeout, before_syscall)
+        if "syscalls2" not in p.plugins:
+            p.load_plugin("syscalls2", {"load-info": False})
         with self._lock:
             self._coopts.append(c)
-            first = self._entry_cb is None
-            if first:
-                self._entry_cb = True
-        if first:
-            if "syscalls2" not in p.plugins:
-                p.load_plugin("syscalls2", {"load-info": False})
-            self._entry_cb = p.ppp("syscalls2", "on_all_sys_enter",
-                                   name="_panda_inject_coopt")(self._coopt_entry)
+            self._subscribe()
         return c
+
+    def _subscribe(self):
+        '''(lock held) on_all_sys_enter while a coopt is pending, and only then. syscalls2
+        publishes its subscriber lists whole, so a change is safe from any thread; the callback
+        object is made once and kept, as a vCPU may still be about to call it.'''
+        want = bool(self._coopts)
+        if want == self._entry_on:
+            return
+        p = self._panda
+        if self._entry_cb is None:
+            ctype = p.ffi.typeof("on_all_sys_enter_t")
+            self._entry_cb = p.ffi.callback(ctype, p._catching(self._coopt_entry,
+                                                               len(ctype.args), ctype.result))
+        plugin = p.plugins["syscalls2"]
+        if want:
+            plugin.ppp_add_cb_on_all_sys_enter(self._entry_cb)
+        else:
+            plugin.ppp_remove_cb_on_all_sys_enter(self._entry_cb)
+        self._entry_on = want
 
     def _coopt_entry(self, cpu, pc, callno):
         if not self._coopts:
@@ -833,7 +978,14 @@ class Inject:
             target, tkey = dict(asid=asid), ("asid", asid)
         if tkey in busy:            # in a session of ours: its injected calls aren't matched
             return
+        C = self._panda.libpanda
+        state = None
         for c in waiting:
+            if c.before_syscall:
+                if state is None:
+                    state = C.panda_inject_entry_state()
+                if state != 1:      # a held call made now, or an entry that can't be held
+                    continue
             if tkey in c.declined or not c._matches(cpu, callno, abi):
                 continue
             with self._lock:
@@ -843,7 +995,10 @@ class Inject:
             c.tries += 1
             c.target, c.target_key = target, tkey
             try:
-                s = self(c._gen, timeout=c._timeout, **target)
+                if c.before_syscall:
+                    s = self.hold(c._gen, cpu, timeout=c._timeout)
+                else:
+                    s = self(c._gen, timeout=c._timeout, **target)
             except Exception as e:
                 self._coopt_end(c, None, e)
                 return
@@ -860,6 +1015,7 @@ class Inject:
             c.value, c.error = value, error
             if c in self._coopts:
                 self._coopts.remove(c)
+            self._subscribe()
             cbs, c._callbacks = c._callbacks, []
         c._event.set()
         for cb in cbs:
@@ -875,4 +1031,5 @@ class Inject:
         self._panda.libpanda.panda_inject_stats(st)
         return {k: getattr(st, k) for k in ("submitted", "calls", "restarts", "completed",
                                              "abandoned", "stale", "overframes", "leaked", "held",
-                                             "queued", "replaced")}
+                                             "queued", "replaced", "holds", "skipped",
+                                             "resumed")}

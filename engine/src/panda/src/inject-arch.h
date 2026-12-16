@@ -661,4 +661,38 @@ static G_NORETURN void inj_enter(CPUState *cs, int abi, uint64_t ret_pc, const P
 #define INJ_NO_INJECTOR 1
 #endif
 
+#ifndef INJ_NO_INJECTOR
+/* A call's value @ret (-errno on failure) in the ABI's registers, as the kernel leaves it */
+static void inj_set_ret(CPUState *cs, int abi, int64_t ret)
+{
+#if defined(TARGET_I386)
+    cpu_env(cs)->regs[R_EAX] = abi == PANDA_INJECT_ABI_I386 ? (uint32_t)ret : (uint64_t)ret;
+#elif defined(TARGET_ARM)
+    CPUARMState *env = cpu_env(cs);
+
+    if (is_a64(env)) {
+        env->xregs[0] = ret;
+    } else {
+        env->regs[0] = (uint32_t)ret;
+    }
+#elif defined(TARGET_MIPS)
+    CPUMIPSState *env = cpu_env(cs);
+    bool err = ret < 0 && ret > -4096;
+
+    env->active_tc.gpr[2] = (target_ulong)(err ? -ret : ret);
+    env->active_tc.gpr[7] = err;
+#elif defined(TARGET_PPC)
+    CPUPPCState *env = cpu_env(cs);
+    bool err = ret < 0 && ret > -4096;
+
+    env->gpr[3] = (target_ulong)(err ? -ret : ret);
+    env->crf[0] = err ? (env->crf[0] | 1) : (env->crf[0] & ~1);
+#elif defined(TARGET_RISCV64)
+    cpu_env(cs)->gpr[10] = ret;
+#elif defined(TARGET_LOONGARCH64)
+    cpu_env(cs)->gpr[4] = ret;
+#endif
+}
+#endif
+
 #endif

@@ -117,6 +117,16 @@ struct Session {
     int pending_kind;           /* its INJ_K_* under REPLACE, or 0 */
     PandaInjectCall pending;
     uint32_t calls;
+    /* panda_inject_hold: the thread is at the trap of its own call (hold_pc), with hold_sp */
+    bool hold;
+    bool hold_done;             /* its verdict was carried out at the thread's boundary */
+    bool hold_has_key;
+    int hold_verdict;           /* PANDA_INJECT_RESUME or _SKIP, from next()'s DONE */
+    uint32_t hold_set;          /* RESUME: arguments to change */
+    uint64_t hold_key, hold_asid, hold_sp, hold_pc, hold_ret_pc;
+    int64_t hold_ret;
+    uint64_t hold_args[6];
+    PandaInjectCall hold_call;
     panda_inject_next_fn next_fn;
     panda_inject_done_fn done_fn;
     void *opaque;
@@ -138,6 +148,23 @@ static uint64_t held_seq;
 static bool record_pending;     /* a recording passed its check and has not started or failed */
 static int64_t record_pending_since;    /* QEMU_CLOCK_REALTIME */
 static PandaInjectStats st;
+
+/*
+ * Threads let go after a hold (resuming their call): their entries at the trap are the held
+ * call's own (PANDA_SYSCALL_RESUMED) until the thread is seen at its stack pointer elsewhere (the
+ * call returned) or the orphan time passed. A restart of the call comes back to the trap at the
+ * same stack pointer, and is the held call's too.
+ */
+#define INJECT_RESUMED_MAX 64
+typedef struct Resumed {
+    uint64_t asid, key, sp, pc;
+    bool has_key;
+    int64_t t;                  /* QEMU_CLOCK_VIRTUAL when it was let go */
+} Resumed;
+static Resumed resumed[INJECT_RESUMED_MAX];
+static unsigned nresumed;
+extern uint32_t panda_inject_resumed_n;    /* nresumed, read without the lock */
+uint32_t panda_inject_resumed_take(CPUState *cpu, uint64_t pc);
 
 /*
  * What a vCPU may pass by without the lock, published (RCU) whenever the lists change. A user-mode
@@ -229,8 +256,8 @@ static void filt_update(void)
     Session *s;
     Held *h;
 
-    a = g_new(uint64_t, nsessions + nheld + 1);
-    k = g_new(uint64_t, nsessions + 2 * nheld + 1);
+    a = g_new(uint64_t, nsessions + nheld + nresumed + 1);
+    k = g_new(uint64_t, nsessions + 2 * nheld + nresumed + 1);
     QTAILQ_FOREACH(s, &sessions, next) {
         /* (one whose next() is running when its deadline passes ends when next() returns) */
         if (s->deadline && s->deadline < due && !(s->busy && s->cancelled)) {
@@ -266,6 +293,22 @@ static void filt_update(void)
         a[na++] = h->asid;
 #endif
     }
+    for (unsigned i = 0; i < nresumed; i++) {
+        Resumed *m = &resumed[i];
+
+        if (m->t + orphan_ns < due) {
+            due = m->t + orphan_ns;
+        }
+        if (m->has_key) {
+            k[nk++] = m->key;
+        } else {
+#ifdef INJ_ASID_PER_CPU
+            all = true;
+#else
+            a[na++] = m->asid;
+#endif
+        }
+    }
     qsort(a, na, sizeof(*a), u64cmp);
     qsort(k, nk, sizeof(*k), u64cmp);
     if (!old || old->all != all || old->key_strict != strict || old->nasid != na ||
@@ -299,11 +342,50 @@ static void filt_update(void)
 static void update_loop_bit(void)
 {
     filt_update();
-    if (QTAILQ_EMPTY(&sessions) && QTAILQ_EMPTY(&held)) {
+    if (QTAILQ_EMPTY(&sessions) && QTAILQ_EMPTY(&held) && !nresumed) {
         qatomic_and(&panda_loop_hooks, ~PANDA_LOOP_INJECT);
     } else {
         qatomic_or(&panda_loop_hooks, PANDA_LOOP_INJECT);
     }
+}
+
+/* lock held: @s's thread makes its held call now (a held entry's verdict RESUME) */
+static void resumed_add(Session *s)
+{
+    if (nresumed == INJECT_RESUMED_MAX) {
+        memmove(&resumed[0], &resumed[1], sizeof(resumed[0]) * (INJECT_RESUMED_MAX - 1));
+        nresumed--;
+    }
+    resumed[nresumed++] = (Resumed) {
+        .asid = s->hold_asid, .key = s->hold_key, .has_key = s->hold_has_key,
+        .sp = s->hold_sp, .pc = s->hold_pc, .t = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+    };
+    qatomic_set(&panda_inject_resumed_n, nresumed);
+}
+
+static void resumed_del(unsigned i)
+{
+    memmove(&resumed[i], &resumed[i + 1], sizeof(resumed[0]) * (nresumed - i - 1));
+    nresumed--;
+    qatomic_set(&panda_inject_resumed_n, nresumed);
+}
+
+static bool task_key(CPUState *cs, uint64_t *key);
+
+/* lock held: is the thread at this boundary @m's? */
+static bool resumed_is(CPUState *cs, Resumed *m, uint64_t asid, uint64_t sp, int *keyed,
+                       uint64_t *key)
+{
+    if (m->sp != sp) {
+        return false;
+    }
+    if (m->has_key) {
+        if (*keyed < 0) {
+            *keyed = task_key(cs, key);
+        }
+        return *keyed && *key == m->key;
+    }
+    return m->asid == asid;
 }
 
 /* lock held: take a session off the queue, to complete once the lock is dropped */
@@ -313,6 +395,11 @@ static void finish(Session *s, int status, DoneList *d)
 
     QTAILQ_REMOVE(&sessions, s, next);
     nsessions--;
+    if (s->hold && !s->hold_done && status != PANDA_INJECT_EXITED &&
+        status != PANDA_INJECT_EXECED) {
+        s->hold_done = true;
+        resumed_add(s);         /* its thread makes the call as it was, whenever it runs */
+    }
     QTAILQ_FOREACH(h, &held, next) {
         if (h->s == s) {
             h->s = NULL;        /* the registers still go back when the thread does */
@@ -348,6 +435,14 @@ static void sweep(int64_t now, DoneList *d)
 {
     Session *s, *sn;
     Held *h, *hn;
+
+    for (unsigned k = 0; k < nresumed;) {
+        if (now > resumed[k].t + orphan_ns) {
+            resumed_del(k);
+        } else {
+            k++;
+        }
+    }
 
     QTAILQ_FOREACH_SAFE(s, &sessions, next, sn) {
         if (s->deadline && now > s->deadline) {
@@ -405,6 +500,9 @@ const char *panda_inject_strerror(int status)
     case PANDA_INJECT_EABANDONED:
         return "the thread left the call by another path (longjmp, rseq abort)";
     case PANDA_INJECT_EFAILED: return "next() gave up";
+    case PANDA_INJECT_ENOTHERE:
+        return "refused: not in a system-call entry callback, or at an entry that can't be held";
+    case PANDA_INJECT_ERESUMED: return "refused: the entry is a held call made after its hold";
     case PANDA_INJECT_EFORK:
         return "refused: fork, vfork, clone, clone3 or MIPS o32 syscall (they return twice)";
     case PANDA_INJECT_ENORETURN:
@@ -717,10 +815,13 @@ static bool task_key(CPUState *cs, uint64_t *key)
 
 /* lock held: does @s target the thread at this boundary? The task key is read once (@keyed) */
 static bool session_matches(CPUState *cs, Session *s, uint64_t asid, int64_t now, int *keyed,
-                            uint64_t *key)
+                            uint64_t *key, uint64_t sp, uint64_t pc)
 {
     if (s->inflight || s->cancelled || (s->deadline && now > s->deadline)) {
         return false;
+    }
+    if (s->hold && (pc != s->hold_pc || sp != s->hold_sp)) {
+        return false;           /* a held thread: at its trap, with its stack pointer */
     }
     if (s->kind == PANDA_INJECT_TARGET_ASID) {
         return s->target == asid;
@@ -778,6 +879,7 @@ static void ask(CPUState *cs, Session *s, int abi, uint32_t calls, int64_t ret, 
 {
     PandaInjectStep step = {
         .id = s->id, .abi = abi, .calls = calls, .ret = ret, .touch = (uint64_t)-1,
+        .held = s->hold, .call = s->hold_call,
     };
     int why;
 
@@ -800,6 +902,13 @@ static void ask(CPUState *cs, Session *s, int abi, uint32_t calls, int64_t ret, 
         a->touch_write = step.touch_write;
         if (a->r < PANDA_INJECT_DONE || a->r > PANDA_INJECT_REPLACE) {
             a->r = PANDA_INJECT_FAIL;
+        }
+        if (s->hold && a->r == PANDA_INJECT_DONE) {
+            s->hold_verdict = step.verdict == PANDA_INJECT_SKIP ? PANDA_INJECT_SKIP
+                                                                : PANDA_INJECT_RESUME;
+            s->hold_ret = step.ret_value;
+            s->hold_set = step.set_args & 0x3f;
+            memcpy(s->hold_args, step.args, sizeof(s->hold_args));
         }
     }
     if (s->cancelled && (a->r == PANDA_INJECT_CALL || a->r == PANDA_INJECT_REPLACE)) {
@@ -909,6 +1018,51 @@ static void execed(Held *x, DoneList *d)
     g_free(x);
 }
 
+/*
+ * Lock held: a held session's thread, its registers back, leaves the session at its trap with
+ * next()'s final answer @r: the verdict. SKIP: past the trap with the value; otherwise the task
+ * makes its call (arguments changed, after a DONE that changed them).
+ */
+static void hold_end(CPUState *cs, Session *s, int r, int abi)
+{
+    bool ok = r == PANDA_INJECT_DONE && !s->cancelled;
+
+    s->hold_done = true;
+    if (ok && s->hold_verdict == PANDA_INJECT_SKIP) {
+        DBG("vcpu %d session %" PRIu64 " skips call %" PRId64 ": %" PRId64 "\n", cs->cpu_index,
+            s->id, s->hold_call.nr, s->hold_ret);
+        inj_set_ret(cs, abi, s->hold_ret);
+        inj_set_pc(cs, s->hold_ret_pc);
+        st.skipped++;
+        return;
+    }
+    if (ok && s->hold_set) {
+        PandaInjectCall c = s->hold_call;
+        int n = 0;
+
+        for (int i = 0; i < 6; i++) {
+            if (s->hold_set & (1u << i)) {
+                c.args[i] = s->hold_args[i];
+                n = i + 1;
+            }
+        }
+        c.nargs = n;
+#if defined(TARGET_MIPS)
+        if (abi == PANDA_INJECT_ABI_MIPS_O32) {
+            for (int i = 4; i < n; i++) {
+                uint32_t w = c.args[i];
+
+                if (s->hold_set & (1u << i)) {
+                    user_write(s->hold_sp + 16 + 4 * (i - 4), &w, 4);
+                }
+            }
+        }
+#endif
+        inj_set_call(cs, abi, &c);
+    }
+    resumed_add(s);
+}
+
 /* lock held: the session's state after its thread let go of it, with next()'s answer @r */
 static void settle(Session *s, int r, bool rec, DoneList *d)
 {
@@ -1008,6 +1162,9 @@ static G_NORETURN void back(CPUState *cs, Held *h, uint64_t pc, bool rec, DoneLi
         warn_rec();
     }
     release(cs, h, true);
+    if (s && s->hold && a.r != PANDA_INJECT_AGAIN) {
+        hold_end(cs, s, a.r, h->abi);
+    }
     if (s) {
         settle(s, a.r, rec || !replay_analysis_write_allowed(), d);
     }
@@ -1201,9 +1358,18 @@ void panda_inject_service(CPUState *cs)
         }
     }
 
+    /* A thread let go after a hold, back at its stack pointer past its call: no longer */
+    for (unsigned i = 0; user > 0 && i < nresumed;) {
+        if (resumed[i].pc != pc && resumed_is(cs, &resumed[i], asid, sp, &keyed, &key)) {
+            resumed_del(i);
+        } else {
+            i++;
+        }
+    }
+
     /* A session for this boundary */
     QTAILQ_FOREACH(s, &sessions, next) {
-        if (session_matches(cs, s, asid, now, &keyed, &key)) {
+        if (session_matches(cs, s, asid, now, &keyed, &key, sp, pc)) {
             break;
         }
     }
@@ -1214,7 +1380,14 @@ void panda_inject_service(CPUState *cs)
         finish(s, PANDA_INJECT_EARCH, &d);
         goto out;
     }
+    if (s->hold && !inj_can(cs, abi, pc)) {
+        finish(s, PANDA_INJECT_EARCH, &d);      /* the call goes on */
+        goto out;
+    }
     if (!may_start() || !inj_can(cs, abi, pc)) {
+        if (s->hold) {
+            leave(cs, &d, (uint64_t)-1, false); /* a held thread stays at its trap */
+        }
         goto out;
     }
     s->inflight = true;
@@ -1261,8 +1434,11 @@ void panda_inject_service(CPUState *cs)
         a.touch_write = true;
     }
     /* nothing injected: nothing to put back but what next() changed */
+    if (s->hold && a.r != PANDA_INJECT_AGAIN) {
+        hold_end(cs, s, a.r, abi);
+    }
     settle(s, a.r, !replay_analysis_write_allowed(), &d);
-    if (a.touch != (uint64_t)-1) {
+    if (a.touch != (uint64_t)-1 || (s->hold && a.r == PANDA_INJECT_AGAIN)) {
         /* the thread's own access, then this boundary again */
         leave(cs, &d, a.touch, a.touch_write);
     }
@@ -1272,13 +1448,123 @@ out:
     complete(&d);
 }
 
+/* syscall-pair.c: the entry being delivered on this thread */
+extern __thread uint32_t panda_sc_entry_st;
+extern __thread PandaSyscallCall *panda_sc_entry_call;
+#define SC_ENTRY_ON 1       /* as syscall-pair-int.h's */
+#define SC_ENTRY_HELD 2
+
+int panda_inject_entry_state(void)
+{
+    if (!(panda_sc_entry_st & SC_ENTRY_ON) || !panda_sc_entry_call) {
+        return 0;
+    }
+    return panda_sc_entry_st & PANDA_SYSCALL_RESUMED ? 2 : 1;
+}
+
+int panda_inject_hold(CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn next,
+                      panda_inject_done_fn done, void *opaque, uint64_t *id)
+{
+    PandaSyscallCall *c = panda_sc_entry_call;
+    uint64_t sp;
+    Session *s;
+    int abi, r;
+
+    switch (panda_inject_entry_state()) {
+    case 0:
+        return PANDA_INJECT_ENOTHERE;
+    case 2:
+        return PANDA_INJECT_ERESUMED;
+    }
+    if (!cpu || cpu != current_cpu) {
+        return PANDA_INJECT_ENOTHERE;
+    }
+    if (panda_sc_entry_st & SC_ENTRY_HELD) {
+        return PANDA_INJECT_EBUSY;
+    }
+    inject_init();
+    if (inj_user(cpu, &sp, &abi) != 1) {
+        return PANDA_INJECT_EARCH;
+    }
+    s = g_new0(Session, 1);
+    s->hold = true;
+    s->hold_has_key = task_key(cpu, &s->hold_key);
+    s->hold_asid = panda_current_asid(cpu);
+    s->hold_sp = sp;
+    s->hold_pc = c->pc;
+    s->hold_ret_pc = c->pc + c->len;
+    s->hold_call.nr = c->nr;
+    memcpy(s->hold_call.args, c->args, sizeof(s->hold_call.args));
+    s->hold_call.nargs = -1;
+    s->kind = s->hold_has_key ? PANDA_INJECT_TARGET_TASK : PANDA_INJECT_TARGET_ASID;
+    s->target = s->hold_has_key ? s->hold_key : s->hold_asid;
+    s->next_fn = next;
+    s->done_fn = done;
+    s->opaque = opaque;
+#if defined(TARGET_MIPS)
+    if (!s->hold_has_key && smp_many()) {
+        g_free(s);
+        return PANDA_INJECT_EARCH;      /* the thread can't be told on another vCPU */
+    }
+#endif
+    r = submit_common(s, timeout_ns, id);
+    if (r == PANDA_INJECT_QUEUED) {
+        panda_sc_entry_st |= SC_ENTRY_HELD;
+        qemu_mutex_lock(&lock);
+        st.holds++;
+        qemu_mutex_unlock(&lock);
+    }
+    return r;
+}
+
+/* At an entry from a translated trap site, while threads were let go after a hold */
+uint32_t panda_inject_resumed_take(CPUState *cpu, uint64_t pc)
+{
+    uint64_t sp, key = 0, asid;
+    int abi, keyed = -1;
+    uint32_t f = 0;
+
+    if (inj_user(cpu, &sp, &abi) != 1) {
+        return 0;
+    }
+    asid = panda_current_asid(cpu);
+    qemu_mutex_lock(&lock);
+    for (unsigned i = 0; i < nresumed; i++) {
+        if (resumed[i].pc == pc && resumed_is(cpu, &resumed[i], asid, sp, &keyed, &key)) {
+            f = PANDA_SYSCALL_RESUMED;  /* kept: a restart of the call is the call's too */
+            st.resumed++;
+            break;
+        }
+    }
+    qemu_mutex_unlock(&lock);
+    return f;
+}
+
 #else
 
 void panda_inject_service(CPUState *cs)
 {
 }
 
+int panda_inject_entry_state(void)
+{
+    return 0;
+}
+
+int panda_inject_hold(CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn next,
+                      panda_inject_done_fn done, void *opaque, uint64_t *id)
+{
+    return PANDA_INJECT_EARCH;
+}
+
+uint32_t panda_inject_resumed_take(CPUState *cpu, uint64_t pc)
+{
+    return 0;
+}
+
 #endif
+
+uint32_t panda_inject_resumed_n;
 
 /* A snapshot load or reset: the state the held registers belong to is gone */
 void panda_inject_cancel_all(void)
@@ -1299,6 +1585,8 @@ void panda_inject_cancel_all(void)
     while ((s = QTAILQ_FIRST(&sessions))) {
         finish(s, PANDA_INJECT_ECANCELED, &d);
     }
+    nresumed = 0;
+    qatomic_set(&panda_inject_resumed_n, 0);
     record_pending = false;
     update_loop_bit();
     qemu_mutex_unlock(&lock);

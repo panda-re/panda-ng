@@ -189,10 +189,30 @@ name, a number, a list of them, or `None` for any call; `predicate=f(cpu, callno
 and runs `gen` in that thread once the matched call is back. Raising `Decline` in the generator
 gives the task back and waits for another one (not one that declined): HyDE's programs check
 `geteuid()` first this way. It returns a `Coopt` with `done(cb)`, `result(timeout)`, `cancel()`
-and `session`. It uses syscalls2's `on_all_sys_enter` (and loads syscalls2 if it isn't loaded);
-a task that blocks in its call longer than the session's `timeout` is let go and the next match
-tried. `python/examples/inject_ps.py` and `inject_pwreset.py` are HyDE's process lister and
-password reset on it.
+and `session`. It uses syscalls2's `on_all_sys_enter` (and loads syscalls2 if it isn't loaded)
+while a coopt is pending, and unsubscribes when none is. `python/examples/inject_ps.py` and
+`inject_pwreset.py` are HyDE's process lister and password reset on it.
+
+`coopt(..., before_syscall=True)` holds the task at the matched call's entry: the call does not
+enter the kernel yet, and the generator runs first. `ctx.call` is the held call (`nr`, `name`,
+`args`). When the generator ends the call goes on as it was, with the arguments set by
+`ctx.set_arg(i, value)`, or not at all after `ctx.skip(value)` (the task continues after its
+system-call instruction with that value; -errno for an error). HyDE's "finish with the task's own
+call" is `ret = yield ctx.original()` then `ctx.skip(ret)`. A generator that fails, a timeout or
+a cancel resumes the call as it was. The default (`before_syscall=None`) holds for `match=None`
+or a function (any call: an after-call session would wait for a task about to block), and runs
+after the call for named calls, where a task that blocks in its call longer than the session's
+`timeout` is let go and the next match tried.
+
+From a syscalls2 entry callback, `panda.inject.hold(gen, cpu)` holds that call the same way,
+and `panda.inject.skip(cpu, value)` and `panda.inject.set_args(cpu, {index: value})` are the
+policies that need no injected call. The held call, made after its hold, is delivered to the
+entry callbacks again (and again if the kernel restarts it): there
+`panda.inject.entry_resumed()` is True, and coopt does not hold it. A signal during the hold runs
+its handler first, and the session then runs when the task is back at its call. Only
+system-call instructions the engine translates are held: AArch32 SVC and x86 `INT 0x80` entries
+are refused (`InjectRefused`). `tests/inject_hold.py` runs HyDE's no_root_socks, untrusted_root
+and file_access_log on it.
 
 Where the calls run:
 

@@ -513,7 +513,10 @@ summary = """
 A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
 boundary, and then goes on with its own registers. Python generators choose the calls
 (panda.inject), HyDE style: buffer arguments (In/Out) through a per-session scratch area, file
-helpers, and panda.inject.coopt to borrow the next task whose system-call entry matches.
+helpers, and panda.inject.coopt to borrow the next task whose system-call entry matches. A task
+can be held at its own system-call entry (panda_inject_hold, coopt(before_syscall=True)): the
+session runs before the call, which then goes on as it was, with changed arguments, or is
+skipped with a chosen value.
 """
 limits = """
 TCG only; refused during record/replay, and a recording does not start while a session is running.
@@ -521,11 +524,13 @@ The engine refuses fork, vfork, clone and clone3 (the child would return with th
 registers) and exit, exit_group, execve, execveat, sigreturn and rt_sigreturn, however the number
 is encoded. Address-space targets are refused on MIPS machines with several CPUs (per-CPU ASIDs).
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
-dropped 30 s (guest time) after its session ended.
+dropped 30 s (guest time) after its session ended. Entries from AArch32 SVC and x86 INT 0x80 are
+not held.
 """
-api = ["c:panda_inject_submit", "c:panda_inject_cancel", "py:Inject.__call__", "py:Inject.coopt"]
+api = ["c:panda_inject_submit", "c:panda_inject_cancel", "c:panda_inject_hold", "py:Inject.__call__",
+       "py:Inject.coopt", "py:Inject.hold", "py:Inject.skip", "py:Inject.set_args"]
 docs = ["docs/guides/python.md#system-calls-injected-into-a-task"]
-tests = ["tests/inject.py", "tests/inject_helpers.py", "tests/inject_rr.py",
+tests = ["tests/inject.py", "tests/inject_helpers.py", "tests/inject_hold.py", "tests/inject_rr.py",
          "tests/static/inject_driver.py", "tests/static/inject_forks.py"]
 patches = ["0122"]
 
