@@ -68,6 +68,10 @@ jobs:
         run: ./result-python/bin/python3 tests/timer_loadvm.py
       - name: arm debug reads through a no-access domain (bare metal, seconds)
         run: ./result-python/bin/python3 tests/arm_dacr_bare.py
+      - name: riscv debug reads of user pages from S-mode with SUM clear (bare metal, seconds)
+        run: |
+          ./result-python/bin/python3 tests/riscv_sum_bare.py --arch riscv64
+          ./result-python/bin/python3 tests/riscv_sum_bare.py --arch riscv32
       # Taint and the record/replay under it on 12 arches (tests/busybox.sh: small busybox guests,
       # about 3 minutes with the download), only when the PR touches what they depend on: the
       # engine (TCG, record/replay, the targets' snapshot state), pandare2's taint and disk set-up,

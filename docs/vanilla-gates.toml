@@ -2024,6 +2024,20 @@ required_action = "Explicit vanilla must keep upstream's domain fault for debug 
 vanilla_verified = false
 
 [[patch]]
+id = "0124"
+file = "engine/patches/11.1.2/0124-target-riscv-debug-accesses-from-S-mode-read-user-pa.patch"
+sha256 = "c63a351a3b424350c5e698328cd0529e33e3d9a5141ff37e713bab67913c3f12"
+class = "upstream-fix-needs-off-path"
+capability = "analysis-memory-access"
+paths = ["target/riscv/tcg/cpu_helper.c"]
+functions = ["riscv_cpu_translate_for_debug"]
+hunk_contexts = ["static bool riscv_translate_for_debug_idx(CPURISCVState *env, vaddr addr,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only debug walks (gdbstub, cpu_memory_rw_debug, the plugin API's vaddr reads, PANDA's guest memory reads) walk an S-mode or VS-mode index as if sstatus.SUM were set; the CPU's own accesses keep the current index."
+required_action = "Explicit vanilla must keep upstream's current-index debug walk on RISC-V."
+vanilla_verified = false
+
+[[patch]]
 id = "0116"
 file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
 sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"
