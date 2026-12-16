@@ -196,6 +196,17 @@ jobs:
             done
           done
           exit $rc
+      # System-call injection (tests/inject*.py) on each arch's test machine (tests/testmachine.py,
+      # on the images above), with every variant the tests declare: 1 and 4 vCPUs, Intel's
+      # SYSENTER on x86_64, Thumb-2 on arm. Their known failures (PANDA_TEST xfail) are listed.
+      - name: System-call injection on 12 arches
+        if: always()
+        env:
+          PANDA_PYTHON: ${{ github.workspace }}/result-python/bin/python3
+          OUT: ${{ github.workspace }}/out
+        run: >-
+          "$PANDA_PYTHON" tests/run_variants.py out/images
+          --tests "inject inject_helpers inject_hold inject_pagein inject_rr"
       - name: Results
         if: always()
         run: |

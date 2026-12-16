@@ -722,8 +722,6 @@ class Coopting(unittest.TestCase):
         self.assertTrue(c.before_syscall and inj._entry_on)
         self.state = 2                                          # a resumed call: not again
         self.entry(inj, "x86_64", 5, 0, subs)
-        self.state = 0                                          # a site that can't hold
-        self.entry(inj, "x86_64", 5, 0, subs)
         self.assertEqual(subs, [])
         self.state = 1
         self.entry(inj, "x86_64", 5, 0, subs)
@@ -732,6 +730,14 @@ class Coopting(unittest.TestCase):
         self.assertEqual((c.over, inj._entry_on, inj.toggles), (True, False, 2))
         inj2, c2, _ = self.make("read")
         self.assertFalse(c2.before_syscall)                    # named calls: after, by default
+        # a site that can't hold (AArch32 SVC, x86 INT 0x80): the default runs after the call
+        # there, before_syscall=True waits for an entry that can be held
+        inj3, c3, subs3 = self.make(None, before_syscall=None, state=0)
+        self.entry(inj3, "arm", 5, 0, subs3)
+        self.assertEqual(subs3[0][1], {"task": 5})
+        inj4, c4, subs4 = self.make(None, before_syscall=True, state=0)
+        self.entry(inj4, "arm", 5, 0, subs4)
+        self.assertEqual(subs4, [])
 
     def entry(self, inj, abi, task, callno, subs):
         inj._coopt_entry((abi, task), 0, callno)

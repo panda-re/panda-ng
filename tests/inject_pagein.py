@@ -29,14 +29,20 @@ import re
 import sys
 import time
 
-from testlib import Checks, progress
+from testlib import Checks, progress, skip_undeclared
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
-                  variants=dict(smp=[1, 4]), timeout=600)
+                  variants=dict(smp=dict(values=[1, 4],
+                                         arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
+                                                 "riscv64", "mipsel", "mips", "ppc", "ppc64",
+                                                 "ppc64le", "loongarch64"])),
+                  xfail=[dict(when=dict(arch="riscv32"),
+                              reason="the engine has no riscv32 system-call injector")],
+                  timeout=600)
 
 BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|segfault|"
                  r"Internal error|Call Trace)", re.I)
@@ -45,6 +51,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
 opt = ap.parse_args()
+skip_undeclared(opt.image, PANDA_TEST)
 
 m = Machine(opt.image, smp=opt.smp)
 panda = m.panda()
@@ -61,6 +68,7 @@ SLEEPS = ["nanosleep", "clock_nanosleep", "clock_nanosleep_time64", "clock_nanos
 NAP = 123456789
 REGIONS = ["fresh", "span", "filer", "filew", "ro", "cow", "hole"]
 FILE = bytes((i * 13 + i // 4096) & 0xff for i in range(3 * 65536))
+HOLD = m.arch != "arm"
 prog = "ppc64le" if m.arch == "ppc64" and "64le" in str(m.image.get("extra_args")) else m.arch
 
 
@@ -192,9 +200,9 @@ def drive():
         C.check("program ready", b"ready" in out and len(A) == NPHASE * len(REGIONS), repr(out))
         if b"ready" not in out:
             return
-        # 0: held at its nanosleep
+        # 0: held at its nanosleep (arm: AArch32 SVC entries are never held; after it instead)
         c = panda.inject.coopt(SLEEPS, phase(0, A, read_file=True), predicate=napping,
-                               timeout=30, before_syscall=True)
+                               timeout=30, before_syscall=HOLD)
         try:
             r, err = c.result(120), None
         except Exception as e:
@@ -203,7 +211,7 @@ def drive():
         held = c.session is not None and c.session.held
         target = c.target
         check_phase(0, r, err, s0, "auto", populate)
-        C.check("phase 0: ran in the program, held", r and held and
+        C.check("phase 0: ran in the program" + (", held" if HOLD else ""), r and held == HOLD and
                 b"ready %d" % r["pid"] in out, f"{r and r['pid']}")
         progress(f"target {target}")
         # 1, 2: ordinary sessions at its next boundary

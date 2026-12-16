@@ -328,6 +328,14 @@ class Context:
     def bits(self):
         return _BITS.get(self.abi, 64)
 
+    @property
+    def byteorder(self):
+        '''The task's byte order, "little" or "big": a little-endian PowerPC guest's is little
+        (MSR[LE]), though ``panda.endianness`` (the target's) is big'''
+        if self.abi in ("ppc", "ppc64") and self.cpu is not None:
+            return "little" if self.panda.arch.get_reg(self.cpu, "MSR") & 1 else "big"
+        return self.panda.endianness
+
     def number(self, name):
         '''A call's number for the task's ABI, or None'''
         e = NUMBERS[self.abi].get(name)
@@ -838,6 +846,7 @@ class Coopt:
         self._predicate = predicate
         self._timeout = timeout
         self.before_syscall = before_syscall
+        self.hold_preferred = False     # coopt() sets it: the default mode
         if match is None or callable(match):
             self._names = None
             if callable(match):
@@ -1071,9 +1080,12 @@ class Inject:
         the task's registers back as they were; a task blocked in its call longer than
         ``timeout`` (the session's, guest seconds; default 5) is let go and the next match
         tried. The default (None) holds at the entry when ``match`` is None or a function (any
-        call: the task may be about to block), and runs after the call for named calls. The generator raises :class:`Decline` to give the task back: the
-        next matching task, other than one that declined, gets a new generator (a function
-        ``f(ctx)``; a generator object can't be restarted). Returns a :class:`Coopt`.
+        call: the task may be about to block), and runs after the call for named calls; where
+        an entry can't be held (AArch32 SVC, x86 INT 0x80) the default runs after the call there
+        too, while ``before_syscall=True`` waits for an entry that can be held. The generator
+        raises :class:`Decline` to give the task back: the next matching task, other than one
+        that declined, gets a new generator (a function ``f(ctx)``; a generator object can't be
+        restarted). Returns a :class:`Coopt`.
 
         Uses syscalls2's ``on_all_sys_enter`` (loaded if it isn't) while a coopt is pending:
         each system-call entry runs a Python check then; with none pending the callback is
@@ -1081,9 +1093,11 @@ class Inject:
         '''
         p = self._panda
         p._needs_engine("panda.inject.coopt")
+        hold_preferred = before_syscall is None
         if before_syscall is None:
             before_syscall = match is None or callable(match)
         c = Coopt(self, match, gen, predicate, timeout, before_syscall)
+        c.hold_preferred = hold_preferred
         if "syscalls2" not in p.plugins:
             p.load_plugin("syscalls2", {"load-info": False})
         with self._lock:
@@ -1130,11 +1144,15 @@ class Inject:
         C = self._panda.libpanda
         state = None
         for c in waiting:
-            if c.before_syscall:
+            hold = c.before_syscall
+            if hold:
                 if state is None:
                     state = C.panda_inject_entry_state()
-                if state != 1:      # a held call made now, or an entry that can't be held
+                # a held call made now (2), or an entry that can't be held (0): the default
+                # mode runs after the call there instead
+                if state == 2 or (state == 0 and not c.hold_preferred):
                     continue
+                hold = state == 1
             if tkey in c.declined or not c._matches(cpu, callno, abi):
                 continue
             with self._lock:
@@ -1144,7 +1162,7 @@ class Inject:
             c.tries += 1
             c.target, c.target_key = target, tkey
             try:
-                if c.before_syscall:
+                if hold:
                     s = self.hold(c._gen, cpu, timeout=c._timeout)
                 else:
                     s = self(c._gen, timeout=c._timeout, **target)

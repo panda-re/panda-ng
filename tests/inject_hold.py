@@ -33,14 +33,20 @@ import time
 
 os.environ.setdefault("PANDA_INJECT_ORPHAN_MS", "3000")
 
-from testlib import Checks, progress  # noqa: E402
+from testlib import Checks, progress, skip_undeclared  # noqa: E402
 from testmachine import Agent, Machine  # noqa: E402
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "i386", "aarch64", "riscv32", "riscv64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
-                  variants=dict(smp=[1, 4]), timeout=900)
+                  variants=dict(smp=dict(values=[1, 4],
+                                         arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
+                                                 "riscv64", "mipsel", "mips", "ppc", "ppc64",
+                                                 "ppc64le", "loongarch64"])),
+                  xfail=[dict(when=dict(arch="riscv32"),
+                              reason="the engine has no riscv32 system-call injector")],
+                  timeout=900)
 
 BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|segfault|"
                  r"Internal error|Call Trace)", re.I)
@@ -51,6 +57,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
 opt = ap.parse_args()
+# arm: the engine never holds an AArch32 SVC entry (panda.inject.hold refuses it), so no policy
+# here can run
+skip_undeclared(opt.image, PANDA_TEST, {"arm": "AArch32 SVC entries are never held"})
 
 m = Machine(opt.image, smp=opt.smp)
 panda = m.panda()
@@ -76,13 +85,20 @@ def cstr(ctx, addr, limit=512):
 
 
 def timespec(ctx, secs, nsecs=0):
-    w = ">" if m.arch in ("mips", "mips64", "ppc", "ppc64") else "<"
+    w = ">" if ctx.byteorder == "big" else "<"
     return In(struct.pack(w + ("qq" if ctx.bits == 64 else "ii"), secs, nsecs))
 
 
 def arg(cpu, i):
     """Argument i (0-5) of the call at a syscalls2 entry (get_arg's 0 is the number)"""
     return panda.arch.get_arg(cpu, i + 1, convention="syscall")
+
+
+def read_raw(cpu, addr, n):
+    try:
+        return bytes(panda.virtual_memory_read(cpu, addr, n))
+    except ValueError:
+        return b"\0" * n
 
 
 def read_str(cpu, addr, n=64):
@@ -166,11 +182,21 @@ def upper_read(rets):
 def sleeps(secs):
     def pred(cpu, callno):
         for i in (0, 2):
-            b = read_str(cpu, arg(cpu, i), 8) + b"\0" * 8
+            b = read_raw(cpu, arg(cpu, i), 8)
             if secs in (b[0], b[3], b[7]):
                 return True
         return False
     return pred
+
+
+def inet_socket(cpu, callno):
+    """socket(AF_INET, ...), or i386's socketcall(SYS_SOCKET, {AF_INET, ...}) (glibc's)"""
+    if arg(cpu, 0) == 2:
+        return True
+    if arg(cpu, 0) != 1:
+        return False
+    b = read_str(cpu, arg(cpu, 1), 4) + b"\0" * 4
+    return b[0] == 2 and b[1:4] == b"\0\0\0"
 
 
 def held_sleep(inject_secs):
@@ -228,7 +254,7 @@ def drive():
         st0 = panda.inject.stats()
 
         # no_root_socks
-        p = Policy("socket", no_root_socks, predicate=lambda cpu, n: arg(cpu, 0) == 2)
+        p = Policy(["socket", "socketcall"], no_root_socks, predicate=inet_socket)
         if "wget" in applets:
             _, out = agent.run("wget -q -O /dev/null http://127.0.0.1:9/ 2>&1; echo rc=$?")
         else:
@@ -321,8 +347,11 @@ def drive():
                  f"{direct['resumed'] - r0} restarts {sp1['restarts'] - sp0['restarts']}")
         C.check("signals: the held sleep completes and exits 0",
                 out.strip() == b"exit=0" and err is None and r == 0, f"{out!r} {r} {err!r}")
+        # i386: the kernel restarts a SYSENTER call at the vDSO's INT 0x80, an entry that is
+        # never held, so only the call itself is RESUMED
         C.check("signals: its own call (and its restart) delivered RESUMED",
-                direct["resumed"] - r0 >= 2, str(direct["resumed"] - r0))
+                direct["resumed"] - r0 >= (1 if m.arch == "i386" else 2),
+                str(direct["resumed"] - r0))
 
         # exit during the hold
         c = panda.inject.coopt(SLEEPS, held_sleep(20), predicate=sleeps(7), before_syscall=True,

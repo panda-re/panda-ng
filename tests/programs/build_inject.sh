@@ -8,7 +8,7 @@ src=inject_target.c out=inject_programs.py
 zig=$(nix build --no-link --print-out-paths --max-jobs 1 nixpkgs#zig)/bin/zig
 zc=$(mktemp -d); export ZIG_GLOBAL_CACHE_DIR=$zc ZIG_LOCAL_CACHE_DIR=$zc
 specs="x86_64:x86_64-linux-musl i386:x86-linux-musl aarch64:aarch64-linux-musl
-riscv64:riscv64-linux-musl arm:arm-linux-musleabi thumb:arm-linux-musleabi
+riscv32:riscv32-linux-musl riscv64:riscv64-linux-musl arm:arm-linux-musleabi thumb:arm-linux-musleabi
 mipsel:mipsel-linux-musleabi mips:mips-linux-musleabi mips64el:mips64el-linux-muslabi64
 mips64:mips64-linux-muslabi64 ppc:powerpc-linux-musleabi ppc64:powerpc64-linux-musl
 ppc64le:powerpc64le-linux-musl loongarch64:loongarch64-linux-musl"
