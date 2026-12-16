@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Wed, 16 Dec 2026 15:27:19 -0500
+Subject: [PATCH] target/arm: debug accesses ignore a no-access domain
+
+A short-descriptor walk (get_phys_addr_v5, get_phys_addr_v6) takes a
+domain fault for a domain whose DACR field is "no access" (or the
+reserved value) before it reads the page's access permissions, also for a
+debug access, which checks no access permissions at all.
+
+Linux built with CONFIG_CPU_SW_DOMAIN_PAN sets the user domain to "no
+access" on every kernel entry and opens it only inside its user-access
+routines (uaccess_save_and_enable). While the CPU runs kernel code, every
+debug read or write of a user address (gdbstub, cpu_memory_rw_debug, and
+so every analysis read of a system call's buffer from a kernel hook)
+fails, though the address translates and the kernel itself reaches it
+through the same tables. Retrying with the EL0 regime does not help: the
+domain check does not depend on the regime's privilege.
+
+For a debug walk, treat such a domain as a client one, so that the AP bits
+give the page's protection. The address and the protection reported are
+what the guest's own user-access routines see. Writes go through the same
+debug translation, which already ignores the AP bits, so a debug write
+reaches the page as a debugger's breakpoint write does. Long-descriptor
+(LPAE) and AArch64 walks have no domains and are unchanged, as are
+accesses that are not debug ones (the guest's, and address translation
+instructions).
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/arm/ptw.c | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+index bfb5d372011695937b5fdf2d0f78c5afa3c9601c..76aeeab717964e2409a29d5d334446bae081bc6c 100644
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -1140,6 +1140,23 @@ static int simple_ap_to_rw_prot(CPUARMState *env, ARMMMUIdx mmu_idx, int ap)
+     return simple_ap_to_rw_prot_is_user(ap, regime_is_user(mmu_idx));
+ }
+ 
++/*
++ * A debug access (gdbstub, cpu_memory_rw_debug) checks no access
++ * permissions, and a domain's access field is one: a "no access" (or
++ * reserved) domain is walked as a client one, so that the descriptors'
++ * AP bits give the protection.  Kernels that keep the user domain "no
++ * access" outside their user-access routines (Linux built with
++ * CONFIG_CPU_SW_DOMAIN_PAN) would otherwise leave every user address
++ * untranslatable for a debug access while the CPU runs kernel code.
++ */
++static int debug_domain_prot(S1Translate *ptw, int domain_prot)
++{
++    if (ptw->in_debug && (domain_prot == 0 || domain_prot == 2)) {
++        return 1;
++    }
++    return domain_prot;
++}
++
+ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
+                              uint32_t address, MMUAccessType access_type,
+                              GetPhysAddrResult *result, ARMMMUFaultInfo *fi)
+@@ -1175,7 +1192,7 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
+     } else {
+         dacr = env->cp15.dacr_s;
+     }
+-    domain_prot = (dacr >> (domain * 2)) & 3;
++    domain_prot = debug_domain_prot(ptw, (dacr >> (domain * 2)) & 3);
+     if (type == 0) {
+         /* Section translation fault.  */
+         fi->type = ARMFault_Translation;
+@@ -1317,7 +1334,7 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
+     if (type == 1) {
+         level = 2;
+     }
+-    domain_prot = (dacr >> (domain * 2)) & 3;
++    domain_prot = debug_domain_prot(ptw, (dacr >> (domain * 2)) & 3);
+     if (domain_prot == 0 || domain_prot == 2) {
+         /* Section or Page domain fault */
+         fi->type = ARMFault_Domain;

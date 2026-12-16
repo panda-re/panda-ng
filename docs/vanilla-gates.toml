@@ -2010,6 +2010,20 @@ required_action = "Refuse declarations in vanilla, or prove the declared path's 
 vanilla_verified = false
 
 [[patch]]
+id = "0123"
+file = "engine/patches/11.1.2/0123-target-arm-debug-accesses-ignore-a-no-access-domain.patch"
+sha256 = "2596b790ad5e3f484cb2953de4881c2e694b67ad6ab82a1e21cc4e5012a4fa76"
+class = "upstream-fix-needs-off-path"
+capability = "analysis-memory-access"
+paths = ["target/arm/ptw.c"]
+functions = ["debug_domain_prot", "get_phys_addr_v5", "get_phys_addr_v6"]
+hunk_contexts = ["static int simple_ap_to_rw_prot(CPUARMState *env, ARMMMUIdx mmu_idx, int ap)", "static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,", "static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only debug walks (ptw->in_debug: gdbstub, cpu_memory_rw_debug, PANDA's guest memory reads) treat a no-access or reserved domain as a client one; the CPU's own accesses and address translation instructions take the domain fault as before."
+required_action = "Explicit vanilla must keep upstream's domain fault for debug walks."
+vanilla_verified = false
+
+[[patch]]
 id = "0116"
 file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
 sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"
