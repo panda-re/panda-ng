@@ -16,12 +16,10 @@
  *          this process; the child's copy must keep 0xc0 + p
  *   hole   the middle page of 3, unmapped (mapped after all the others, so that none fills it)
  * DATA for region r (the index in the list above) and phase p: 50 47 r p a5 5a r^p 77.
- * After the fork the parent puts "PAGEINPA" and its pid in marker (for a test without system-call
- * entries to find it by). It prints "pagesize <bytes>", "marker <hex>", "addr <p> <name> <hex>"
- * lines and "ready", then sleeps in 123456789 ns naps (the
- * child in 987654321 ns naps) until /tmp/pagein.go exists. Then each checks its memory and the
- * file and prints "check <p> <name> ok|bad" and, last, "done <bad>" (the parent, after the
- * child's "child <bad>").
+ * After the fork the parent prints "pagesize <bytes>", "addr <p> <name> <hex>" lines and
+ * "ready", then sleeps in 123456789 ns naps (the child in 987654321 ns naps) until /tmp/pagein.go
+ * exists. Then each checks its memory and the file and prints "check <p> <name> ok|bad" and,
+ * last, "done <bad>" (the parent, after the child's "child <bad>").
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -39,7 +37,6 @@ enum { FRESH, SPAN, FILER, FILEW, RO, COW, HOLE, NREG };
 static const char *names[NREG] = {"fresh", "span", "filer", "filew", "ro", "cow", "hole"};
 static unsigned char *reg[MAXP][NREG];
 static long PG;
-static volatile unsigned long long marker[2];
 
 static void data(unsigned char *d, int r, int p)
 {
@@ -136,9 +133,7 @@ int main(int argc, char **argv)
         fflush(stdout);
         return bad ? 1 : 0;
     }
-    memcpy((void *)marker, "PAGEINPA", 8);
-    marker[1] = getpid();
-    printf("pagesize %ld\nmarker %lx\n", PG, (unsigned long)marker);
+    printf("pagesize %ld\n", PG);
     for (int p = 0; p < np; p++) {
         for (int r = 0; r < NREG; r++) {
             printf("addr %d %s %lx\n", p, names[r], (unsigned long)reg[p][r]);

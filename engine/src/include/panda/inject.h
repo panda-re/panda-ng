@@ -24,8 +24,7 @@
  *
  * On MIPS and LoongArch an address space's ASID is not fixed: Linux gives the running address
  * space a new one when it flushes a large range of it (an munmap can) and at rollover, and the
- * ASIDs are per CPU. An ASID target can then go stale and time out: use a task target on MIPS;
- * LoongArch has no task key (no syscall consumer), so submit again on the current ASID.
+ * ASIDs are per CPU. An ASID target can then go stale and time out: use a task target there.
  *
  * A thread that comes back from an injected call is recognized by a token the engine leaves in
  * a register system calls preserve (the marker: x86_64 r12, i386 ebp, AArch64 x28, AArch32 r8,
@@ -86,7 +85,7 @@
  *                      it) and the session goes on; the registers go back at its end as usual.
  *                      The thread in its new image is told by its task key: execve under
  *                      REPLACE needs one (a syscall consumer's task locator), and is refused
- *                      with PANDA_INJECT_EARCH at a boundary without one (LoongArch has none).
+ *                      with PANDA_INJECT_EARCH at a boundary without one.
  *                      On MIPS, whose ASIDs are per CPU, the new image is told by the token
  *                      missing from the marker register (exec clears the registers).
  * sigreturn and rt_sigreturn are refused under REPLACE too (PANDA_INJECT_ENORETURN): they load

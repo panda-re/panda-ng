@@ -30,8 +30,8 @@ Replacing a task's continuation (replace=True), four sleeps at once:
 
 Sessions at a user-mode boundary (the arches with a tests/programs/inject_target.c build): the
 program spins in user mode with two copies of a value in registers (and, unless --no-signals, a
-timer signal whose handler longjmps). Sessions by address space (by task key on MIPS, whose
-kernel changes an address space's ASID), from this thread, another Python
+timer signal whose handler longjmps). Sessions by address space (by task key on MIPS and
+LoongArch, whose kernels change an address space's ASID), from this thread, another Python
 thread and a kernel-mode callback (asid_changed), each getpid + getppid + gettid; and the HyDE
 sequence again. The engine refuses fork-like calls by number, for C callers too: clone by number
 through panda.inject, and through panda_inject_submit() directly, end with EFORK and the program
@@ -91,28 +91,23 @@ if opt.thumb:
 nosig = opt.no_signals or arch in ("mips", "mipsel")
 C = Checks(arch)
 agent = Agent(panda)
-# syscalls2 has no loongarch64 profile: there, only the boundary sessions (no syscall entries)
-SC2 = arch != "loongarch64"
-if SC2:
-    panda.load_plugin("syscalls2", {"load-info": False})
+panda.load_plugin("syscalls2", {"load-info": False})
 
 from programs.inject_programs import PROGRAMS  # noqa: E402
 from pandare2.inject import (syscall, InjectFailed, InjectRefused, InjectTimeout,  # noqa: E402
-                             InjectAbandoned, InjectCancelled, EFORK, ENORETURN, ETIMEDOUT)
+                             InjectAbandoned, InjectCancelled, EFORK, ENORETURN)
 from pandare2.inject_numbers import NUMBERS  # noqa: E402
 
 # MIPS and LoongArch Linux give a running address space a new ASID when they flush a large range
-# of it (drop_mmu_context: the HyDE munmap does) and at rollover, and LoongArch's ASIDs are per
-# vCPU: an ASID target goes stale. On MIPS the program is targeted by its task key (syscalls2
-# loads the linux_task locator). LoongArch has no task key: the program reports its ASID again
-# from its loop, and a session that timed out on one it left is submitted again.
-BY_TASK = arch.startswith("mips")
-REFRESH = arch == "loongarch64"
+# of it (drop_mmu_context: the HyDE munmap does) and at rollover, and their ASIDs are per vCPU: an
+# ASID target goes stale. There the program is targeted by its task key (syscalls2 loads the
+# linux_task locator).
+BY_TASK = arch.startswith("mips") or arch == "loongarch64"
 
 
 def nowhere(asid):
-    """A target no thread runs: an unused ASID, or a task key on a MIPS machine with several
-    CPUs (whose ASIDs are per CPU: the engine refuses an address-space target there)"""
+    """A target no thread runs: an unused ASID, or a task key on a MIPS or LoongArch machine with
+    several CPUs (whose ASIDs are per CPU: the engine refuses an address-space target there)"""
     return dict(task=asid) if BY_TASK and opt.smp > 1 else dict(asid=asid)
 
 
@@ -257,8 +252,6 @@ def hc(cpu):
             if kind in ("reg", "word"):
                 st["pt_task"] = key
         st["ready"].set()
-    elif op == 3:                                        # ALIVE (loongarch64): its ASID now
-        st["pt_asid"] = panda.current_asid(cpu)
     elif op == 2:                                        # DONE
         st["done_args"] = (a, b)
         st["done"].set()
@@ -286,26 +279,17 @@ def target():
 
 
 def on_program(gen, timeout=30, wait=120):
-    """A session on the program; its result. REFRESH: again on the program's current ASID when
-    it timed out on one the program left"""
-    tries = 10 if REFRESH else 1
-    for i in range(tries):
-        try:
-            return panda.inject(gen, timeout=3 if REFRESH else timeout, **target()).result(wait)
-        except InjectTimeout:
-            if i == tries - 1:
-                raise
+    """A session on the program; its result"""
+    return panda.inject(gen, timeout=timeout, **target()).result(wait)
 
 
-def submit(ctx, tries=0):
+def submit(ctx):
     with st["lock"]:
         st["outstanding"] += 1
         st["alldone"].clear()
 
     def done(r, e):
-        if REFRESH and isinstance(e, InjectTimeout) and tries < 5:
-            submit(ctx, tries + 1)
-        elif e is None:
+        if e is None:
             with st["lock"]:
                 st["pids"].add(r[0])
             count(ctx, "ok")
@@ -316,7 +300,7 @@ def submit(ctx, tries=0):
             if st["outstanding"] == 0:
                 st["alldone"].set()
     try:
-        panda.inject(ids, timeout=10 if REFRESH else 30, **target()).done(done)
+        panda.inject(ids, timeout=30, **target()).done(done)
     except Exception as e:
         count(ctx, "refused:" + type(e).__name__)
         with st["lock"]:
@@ -608,15 +592,10 @@ def forks():
     nxt = ffi.callback("int(void *, CPUState *, PandaInjectStep *, PandaInjectCall *)", c_next)
     done = ffi.callback("void(void *, uint64_t, int)", c_done)
     sid = ffi.new("uint64_t *")
-    for _ in range(10 if REFRESH else 1):
-        box["ev"].clear()
-        box["calls"].clear()
-        tgt = target()
-        q = lib.panda_inject_submit(1 if "task" in tgt else 0, tgt.get("task") or tgt["asid"],
-                                    (3 if REFRESH else 30) * 10**9, nxt, done, ffi.NULL, sid)
-        ok = q == 1 and box["ev"].wait(60)
-        if not ok or box.get("status") != ETIMEDOUT:
-            break
+    tgt = target()
+    q = lib.panda_inject_submit(1 if "task" in tgt else 0, tgt.get("task") or tgt["asid"],
+                                30 * 10**9, nxt, done, ffi.NULL, sid)
+    ok = q == 1 and box["ev"].wait(60)
     C.check("clone from C (panda_inject_submit): refused by the engine (EFORK)",
             ok and box.get("status") == EFORK and box["calls"] == [0],
             f"submit {q} status {box.get('status')} next() calls {box['calls']}")
@@ -699,12 +678,9 @@ def drive():
         agent.run(f"printf '{MARK.decode().strip()}\\n' > /tmp/inj.txt")
         agent.run(f"dd if=/dev/zero of=/tmp/inj2.bin bs={OFF} count=1 2>/dev/null; "
                   f"printf '{MARK2.decode().strip()}\\n' >> /tmp/inj2.bin")
-        if SC2:
-            sleeper()
-            long_calls()
-            replacements()
-        else:
-            progress("inject: no syscalls2 on this arch: sleeper and long-call checks skipped")
+        sleeper()
+        long_calls()
+        replacements()
         if prog in PROGRAMS:
             boundary()
         else:
