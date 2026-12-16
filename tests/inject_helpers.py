@@ -23,14 +23,20 @@ import re
 import sys
 import time
 
-from testlib import Checks, progress
+from testlib import Checks, progress, skip_undeclared
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
-                  variants=dict(smp=[1, 4]), timeout=600)
+                  variants=dict(smp=dict(values=[1, 4],
+                                         arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
+                                                 "riscv64", "mipsel", "mips", "ppc", "ppc64",
+                                                 "ppc64le", "loongarch64"])),
+                  xfail=[dict(when=dict(arch="riscv32"),
+                              reason="the engine has no riscv32 system-call injector")],
+                  timeout=600)
 
 BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|segfault|"
                  r"Internal error|Call Trace)", re.I)
@@ -39,6 +45,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
 opt = ap.parse_args()
+skip_undeclared(opt.image, PANDA_TEST)
 
 m = Machine(opt.image, smp=opt.smp)
 panda = m.panda()

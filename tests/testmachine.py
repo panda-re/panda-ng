@@ -186,6 +186,10 @@ class Machine:
         with open(image) as f:
             self.image = json.load(f)
         self.arch = self.image["arch"]
+        # arm virt's bare qcow is a virtio-blk-pci, its recordable machine's (pandare2's rr_disk) a
+        # virtio-blk-device: name one device, so both machines load the snapshot
+        if self.arch == "arm" and not self.image.get("disk_device"):
+            self.image["disk_device"] = "virtio-blk-pci"
         if self.arch not in AGENT_ARCH:
             raise NotImplementedError(f"testmachine: no agent for {self.arch} (tests/README.md, "
                                       "\"Test machines\")")

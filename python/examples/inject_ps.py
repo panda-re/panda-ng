@@ -27,7 +27,7 @@ def hyper_ps(ctx):
     if (yield syscall("geteuid")) != 0:
         raise Decline()                     # not root: give this task back, borrow another
     fd = yield syscall("openat", AT_FDCWD, In("/proc"), O_RDONLY, check=True)
-    order = "<" if ctx.panda.endianness == "little" else ">"
+    order = "<" if ctx.byteorder == "little" else ">"
     pids = []
     while True:
         n = yield syscall("getdents64", fd, d := Out(4096), 4096)

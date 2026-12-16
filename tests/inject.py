@@ -51,15 +51,21 @@ import sys
 import threading
 import time
 
-from testlib import Checks, progress
+from testlib import Checks, progress, skip_undeclared
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64", "riscv64", "arm", "i386", "mipsel", "mips",
-                          "mips64el", "mips64", "ppc", "ppc64", "loongarch64"],
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2", "hypercaller"],
-                  variants=dict(smp=[1, 4], intel=dict(values=[False, True], arches=["x86_64"]),
+                  variants=dict(smp=dict(values=[1, 4],
+                                         arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
+                                                 "riscv64", "mipsel", "mips", "ppc", "ppc64",
+                                                 "ppc64le", "loongarch64"]),
+                                intel=dict(values=[False, True], arches=["x86_64"]),
                                 thumb=dict(values=[False, True], arches=["arm"])),
+                  xfail=[dict(when=dict(arch="riscv32"),
+                              reason="the engine has no riscv32 system-call injector")],
                   timeout=900)
 
 MAGIC = 0x46525431
@@ -81,6 +87,7 @@ ap.add_argument("--no-signals", action="store_true")
 ap.add_argument("--thumb", action="store_true", help="arm: the Thumb-2 build of the program")
 ap.add_argument("--json")
 opt = ap.parse_args()
+skip_undeclared(opt.image, PANDA_TEST)
 
 m = Machine(opt.image, smp=opt.smp, intel=opt.intel)
 panda = m.panda()

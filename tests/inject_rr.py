@@ -21,20 +21,22 @@ import sys
 import threading
 import time
 
-from testlib import Checks, progress
+from testlib import Checks, progress, skip_undeclared
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
-                  # not arm: reverting its busybox machine's snapshot with the record capability
-                  # hangs (the agent never polls again), without injection too.
-                  arches=["x86_64", "aarch64", "i386", "riscv64", "mipsel", "mips", "mips64el",
-                          "mips64", "ppc", "ppc64", "loongarch64"],
-                  plugins=["syscalls2"], timeout=600)
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel",
+                          "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  plugins=["syscalls2"],
+                  xfail=[dict(when=dict(arch="riscv32"),
+                              reason="the engine has no riscv32 system-call injector")],
+                  timeout=600)
 
 os.environ["PANDA_INJECT_ORPHAN_MS"] = "3000"      # read at the first session
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
 opt = ap.parse_args()
+skip_undeclared(opt.image, PANDA_TEST)
 
 m = Machine(opt.image)
 panda = m.panda(capabilities=["record"])

@@ -20,6 +20,20 @@ PROGRAM_BASE, PROGRAM_END = 0x400000, 0x402000   # the programs' text is < 4 KiB
 T0 = time.time()
 
 
+def skip_undeclared(image, test, reasons=None):
+    """Exit 0 with a SKIP line (and the arch's reason in @reasons) unless the image's arch is one
+    of the test's PANDA_TEST arches (tests/run.sh runs every test on every image)"""
+    import json
+    img = json.load(open(image))
+    arch = img["arch"]
+    if arch == "ppc64" and "64le" in str(img.get("extra_args")):
+        arch = "ppc64le"
+    if arch not in test["arches"]:
+        why = (reasons or {}).get(arch, "not declared")
+        print(f"SKIP {os.path.basename(sys.argv[0])}: not for {arch}: {why}")
+        sys.exit(0)
+
+
 def progress(msg):
     print(f"progress: [{time.time() - T0:6.1f}s] {msg}", flush=True)
 
