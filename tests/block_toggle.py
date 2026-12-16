@@ -11,7 +11,9 @@ pandare2's procname filter does: while tests/programs/blocks_<arch>.S runs, enab
 its address space is current; at other times enabled and disabled again at every switch. The program runs RUNS times; at its
 first hypercall entry and end are set to one of four enable sets, at its second both are
 disabled. Checks:
-- the first registration flushes once; the TB flush count (info jit) then stays the same over
+- the first registration of each kind flushes once: entry (start_block_exec, before_block_exec)
+  and end (end_block_exec), each registered and then run before the next, so the two flushes
+  never merge; the TB flush count (info jit) then stays the same over
   the runs, while the callbacks were enabled or disabled hundreds of times (each would flush every
   TB if the translation followed what is enabled), after all three are unregistered, and after a
   new one is registered again;
@@ -154,10 +156,16 @@ def drive():
     upload(panda, "blocks", arch, "/tmp/block-toggle")
     S["shape_none"] = engine.panda_bridge_wants() & 6
     S["flushes_none"] = flush_count()
-    for name in ("entry", "end", "ctx"):
+    # Entry kind, then end kind: each kind's first registration asks for a flush, which runs
+    # before guest code (a vCPU that runs first does the first flush alone, so the second is
+    # counted as well; registered together they could merge into one).
+    for name in ("entry", "ctx"):
         register(name)
+    panda.run_serial_cmd("true")
+    S["flushes_entry"] = flush_count()
+    register("end")
     S["registered"] = True
-    panda.run_serial_cmd("true")         # the first registration's flush runs before guest code
+    panda.run_serial_cmd("true")
     S["flushes_before"], S["toggles_before"] = flush_count(), S["toggles"]
     for i in range(RUNS):
         runs.append(Counter(mode=MODES[i % len(MODES)]))
@@ -199,7 +207,11 @@ C.check(f"callbacks were enabled and disabled at least {MIN_TOGGLES} times durin
         toggles >= MIN_TOGGLES, toggles)
 none, unreg, again = S.get("flushes_none"), S.get("flushes_unregistered"), S.get("flushes_again")
 C.check("with nothing registered the bridge instruments no block", S.get("shape_none") == 0, S.get("shape_none"))
-C.check("the first registration flushes once", None not in (none, before) and before - none == 1, (none, before))
+entry_kind = S.get("flushes_entry")
+C.check("the first entry-kind registration flushes once", None not in (none, entry_kind)
+        and entry_kind - none == 1, (none, entry_kind))
+C.check("the first end-kind registration flushes once", None not in (entry_kind, before)
+        and before - entry_kind == 1, (entry_kind, before))
 C.check("no TB flush during the runs", before is not None and after == before, (before, after, toggles))
 C.check("unregistering every block callback keeps the instrumentation",
         S.get("shape_unregistered") == 6, S.get("shape_unregistered"))
@@ -218,4 +230,4 @@ for i, run in enumerate(runs):
     C.check(prefix + ": end sees the loop's exits", run["end"] == (1000 if end_on else 0), run["end"])
     C.check(prefix + ": ctx sees the loop's entries", run["ctx"] == 1000, run["ctx"])
 sys.exit(C.report(f"BLOCK_TOGGLE arch={arch} runs={len(runs)} toggles={toggles} "
-                  f"flushes={none}->{before}->{after}->{unreg}->{again}"))
+                  f"flushes={none}->{S.get('flushes_entry')}->{before}->{after}->{unreg}->{again}"))
