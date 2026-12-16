@@ -4,10 +4,11 @@
  *
  * usage: pagein <file> <phases>
  *
- * <file> holds 3 pages of pattern (byte i: (i * 13 + i / 4096) & 0xff). For each phase p it maps,
- * all untouched unless said:
+ * Pages are the kernel's (sysconf(_SC_PAGESIZE), at most 64 KiB; "pagesize" below). <file> holds
+ * 3 pages of 64 KiB of pattern (byte i: (i * 13 + i / 4096) & 0xff). For each phase p it maps, all
+ * untouched unless said:
  *   fresh  2 anonymous pages: the test reads page 0 (zero), writes DATA at page 1 + 0x10
- *   span   2 anonymous pages: the test writes DATA at 4092 (across the boundary)
+ *   span   2 anonymous pages: the test writes DATA at the end of page 0 - 4 (across the boundary)
  *   filer  <file> page 0, private and read-only: the test reads it
  *   filew  <file> page 1, private and writable: the test writes DATA at 0x20 (not the file)
  *   ro     <file> page 2, private and read-only: the test's writes must fail, its read not
@@ -15,7 +16,9 @@
  *          this process; the child's copy must keep 0xc0 + p
  *   hole   the middle page of 3, unmapped (mapped after all the others, so that none fills it)
  * DATA for region r (the index in the list above) and phase p: 50 47 r p a5 5a r^p 77.
- * It prints "addr <p> <name> <hex>" lines and "ready", then sleeps in 123456789 ns naps (the
+ * After the fork the parent puts "PAGEINPA" and its pid in marker (for a test without system-call
+ * entries to find it by). It prints "pagesize <bytes>", "marker <hex>", "addr <p> <name> <hex>"
+ * lines and "ready", then sleeps in 123456789 ns naps (the
  * child in 987654321 ns naps) until /tmp/pagein.go exists. Then each checks its memory and the
  * file and prints "check <p> <name> ok|bad" and, last, "done <bad>" (the parent, after the
  * child's "child <bad>").
@@ -30,11 +33,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PG 4096
+#define MAXPG 65536
 #define MAXP 4
 enum { FRESH, SPAN, FILER, FILEW, RO, COW, HOLE, NREG };
 static const char *names[NREG] = {"fresh", "span", "filer", "filew", "ro", "cow", "hole"};
 static unsigned char *reg[MAXP][NREG];
+static long PG;
+static volatile unsigned long long marker[2];
 
 static void data(unsigned char *d, int r, int p)
 {
@@ -44,7 +49,7 @@ static void data(unsigned char *d, int r, int p)
 
 static unsigned char pat(long i)
 {
-    return (i * 13 + i / PG) & 0xff;
+    return (i * 13 + i / 4096) & 0xff;
 }
 
 static int expect(const unsigned char *m, long n, long base, long at, int r, int p, int pattern)
@@ -87,8 +92,12 @@ int main(int argc, char **argv)
 {
     int fd, np, bad = 0, st = 0;
     pid_t child;
-    unsigned char buf[3 * PG];
+    static unsigned char buf[3 * MAXPG];
 
+    PG = sysconf(_SC_PAGESIZE);
+    if (PG < 4096 || PG > MAXPG) {
+        return 2;
+    }
     if (argc < 3 || (fd = open(argv[1], O_RDONLY)) < 0) {
         return 2;
     }
@@ -127,6 +136,9 @@ int main(int argc, char **argv)
         fflush(stdout);
         return bad ? 1 : 0;
     }
+    memcpy((void *)marker, "PAGEINPA", 8);
+    marker[1] = getpid();
+    printf("pagesize %ld\nmarker %lx\n", PG, (unsigned long)marker);
     for (int p = 0; p < np; p++) {
         for (int r = 0; r < NREG; r++) {
             printf("addr %d %s %lx\n", p, names[r], (unsigned long)reg[p][r]);
@@ -155,7 +167,7 @@ int main(int argc, char **argv)
         }
     }
     /* the file itself is unchanged */
-    if (pread(fd, buf, sizeof(buf), 0) != sizeof(buf) ||
+    if (pread(fd, buf, sizeof(buf), 0) != (ssize_t)sizeof(buf) ||
         !expect(buf, sizeof(buf), 0, -1, 0, 0, 1)) {
         printf("check - file bad\n");
         bad++;
