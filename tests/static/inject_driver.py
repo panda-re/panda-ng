@@ -30,7 +30,7 @@ inject = importlib.util.module_from_spec(spec)
 sys.modules["injectpkg.inject"] = inject
 spec.loader.exec_module(inject)
 N = inject.NUMBERS
-CALL, DONE, AGAIN = inject._CALL, inject._DONE, inject._AGAIN
+CALL, DONE, AGAIN, FAIL = inject._CALL, inject._DONE, inject._AGAIN, inject._FAIL
 
 
 class FakePanda:
@@ -200,8 +200,9 @@ class Driving(unittest.TestCase):
         def gen(ctx):
             yield inject.syscall("no_such_call")
         d = Driver(gen)
-        with self.assertRaises(inject.InjectRefused):
-            d.step()
+        r, _, _ = d.step()
+        self.assertEqual(r, FAIL)
+        self.assertIsInstance(d.s.error, inject.InjectRefused)
 
     def test_hyde_syscall_object(self):
         sc = inject.Syscall("getuid")
@@ -270,8 +271,144 @@ class Driving(unittest.TestCase):
             raise KeyError("mine")
         d = Driver(gen)
         d.step()
-        with self.assertRaises(KeyError):
-            d.step(1)
+        r, _, _ = d.step(1)
+        self.assertEqual(r, FAIL)
+        self.assertIsInstance(d.s.error, KeyError)
+
+    def test_generator_exception_unmaps_allocs(self):
+        def gen(ctx):
+            yield from ctx.alloc(4096)
+            raise inject.Decline()
+        d = Driver(gen)
+        d.step()
+        r, c, _ = d.step(0x10000)
+        self.assertEqual((r, c.nr, c.args[0]), (CALL, N["x86_64"]["munmap"][0], 0x10000))
+        r, _, _ = d.step(0)
+        self.assertEqual(r, FAIL)
+        self.assertIsInstance(d.s.error, inject.Decline)
+
+    def test_in_out_buffers(self):
+        p = FakePanda()
+        seen = {}
+
+        def gen(ctx):
+            out = inject.Out(8)
+            io = inject.InOut(b"\x04\0\0\0")
+            n = yield inject.syscall("read", 3, out, 8, check=True)
+            seen["n"], seen["out"] = n, out.data
+            fd = yield inject.syscall("openat", -100, inject.In("/etc/x"), 0)
+            yield inject.syscall("getsockopt", fd, 1, 2, inject.Out(4), io)
+            seen["io"] = io.data
+            return fd
+        d = Driver(gen, panda=p)
+        r, c, _ = d.step()                                 # the scratch area
+        self.assertEqual((r, c.nr, c.args[1]), (CALL, N["x86_64"]["mmap"][0], 16384))
+        r, c, _ = d.step(0x20000)
+        self.assertEqual((r, c.nr, c.args[:3]), (CALL, 0, [3, 0x20000, 8]))
+        for i, b in enumerate(b"kernel!!"):                 # what the "kernel" wrote
+            p.mem[0x20000 + i] = b
+        r, c, _ = d.step(8)
+        self.assertEqual(seen["out"], b"kernel!!")
+        self.assertEqual((c.nr, c.args[1]), (N["x86_64"]["openat"][0], 0x20000))   # reused
+        self.assertEqual(bytes(p.mem[0x20000 + i] for i in range(7)), b"/etc/x\0")
+        r, c, _ = d.step(5)
+        self.assertEqual(c.args[:5], [5, 1, 2, 0x20000, 0x20010])
+        self.assertEqual(bytes(p.mem[0x20000 + i] for i in range(4)), bytes(4))     # Out: zeroed
+        p.mem[0x20010] = 9
+        r, c, _ = d.step(0)
+        self.assertEqual(seen["io"], b"\x09\0\0\0")
+        self.assertEqual((r, c.nr), (CALL, N["x86_64"]["munmap"][0]))           # cleanup
+        r, _, _ = d.step(0)
+        self.assertEqual((r, d.s.value), (DONE, 5))
+
+    def test_read_and_write_file(self):
+        p = FakePanda()
+        reads = [b"hello ", b"world", b""]
+
+        def gen(ctx):
+            data = yield from ctx.read_file("/f")
+            n = yield from ctx.write_file(b"/g", b"x" * 5000)
+            try:
+                yield from ctx.read_file("/missing")
+            except inject.InjectFailed as e:
+                return data, n, e.errno
+        d = Driver(gen, "mips_o32", panda=p)
+        r, c, _ = d.step()
+        r, c, _ = d.step(0x30000)                          # the scratch area: openat
+        nr = {k: v[0] for k, v in N["mips_o32"].items()}
+        self.assertEqual((c.nr, c.args[0], c.args[2]), (nr["openat"], 2**64 - 100, 0))
+        r, c, _ = d.step(3)
+        while c.nr == nr["read"]:
+            data = reads.pop(0)
+            for i, b in enumerate(data):
+                p.mem[c.args[1] + i] = b
+            r, c, _ = d.step(len(data))
+        self.assertEqual((c.nr, c.args[0]), (nr["close"], 3))
+        r, c, _ = d.step(0)
+        self.assertEqual((c.nr, c.args[2], c.args[3]), (nr["openat"], 0x301, 0o644))  # MIPS O_CREAT
+        r, c, _ = d.step(4)
+        sizes = []
+        while c.nr == nr["write"]:
+            sizes.append(c.args[2])
+            r, c, _ = d.step(c.args[2])
+        self.assertEqual((sizes, c.nr), ([4096, 904], nr["close"]))
+        r, c, _ = d.step(0)
+        r, c, _ = d.step(-2)                                # the missing file
+        r, c, _ = d.step(0)                                 # munmap
+        self.assertEqual(r, DONE)
+        self.assertEqual(d.s.value, (b"hello world", 5000, 2))
+
+
+class Coopting(unittest.TestCase):
+    """coopt's matching and retries, with a fake panda.inject"""
+
+    class FakeInject(inject.Inject):
+        """Sessions are recorded, not submitted"""
+
+        def __call__(self, gen, timeout=None, **target):
+            s = inject.Session(self, gen)
+            self.subs.append((s, target))
+            return s
+
+        def abi(self, cpu):
+            return cpu[0]
+
+    def make(self, match, predicate=None):
+        panda = SimpleNamespace(_needs_engine=lambda w: None, plugins={"syscalls2": 1},
+                                ppp=lambda *a, **k: (lambda f: f),
+                                task_key=lambda cpu: ("word", cpu[1]))
+        inj = self.FakeInject(panda)
+        inj.subs = []
+        c = inj.coopt(match, lambda ctx: iter(()), predicate=predicate)
+        return inj, c, inj.subs
+
+    def entry(self, inj, abi, task, callno, subs):
+        inj._coopt_entry((abi, task), 0, callno)
+
+    def test_name_per_abi_and_predicate(self):
+        inj, c, subs = self.make("getdents64", predicate=lambda cpu, n: cpu[1] != 7)
+        self.entry(inj, "x86_64", 5, N["x86_64"]["read"][0], subs)
+        self.entry(inj, "x86_64", 7, N["x86_64"]["getdents64"][0], subs)
+        self.assertEqual(subs, [])
+        self.entry(inj, "aarch64", 5, N["aarch64"]["getdents64"][0], subs)
+        self.assertEqual((len(subs), subs[0][1], c.tries), (1, dict(task=5), 1))
+        self.entry(inj, "aarch64", 6, N["aarch64"]["getdents64"][0], subs)
+        self.assertEqual(len(subs), 1)                      # one task at a time
+
+    def test_decline_then_done(self):
+        inj, c, subs = self.make(None)
+        self.entry(inj, "x86_64", 5, 0, subs)
+        s = subs[-1][0]
+        s.error = inject.Decline()
+        s._finish(inject.EFAILED)
+        self.entry(inj, "x86_64", 5, 0, subs)              # declined: not again
+        self.assertEqual(len(subs), 1)
+        self.entry(inj, "x86_64", 9, 0, subs)
+        s = subs[-1][0]
+        s.value = "ps"
+        s._finish(inject.OK)
+        self.assertEqual((c.over, c.value, c.error, c.tries), (True, "ps", None, 2))
+        self.assertEqual(inj._coopts, [])
 
     def test_table_current(self):
         r = subprocess.run([sys.executable, str(ROOT / "plugins/syscalls2/scripts/gen_inject_numbers.py"),

@@ -22,8 +22,28 @@ user-mode boundary, and then puts the task's registers back (``panda/inject.h``)
 
 ``yield syscall(...)`` evaluates to the call's value: a negative errno on failure, otherwise the
 value as an unsigned number of the task's word size; with ``check=True`` a failure raises
-:class:`InjectFailed` in the generator instead. HyDE's ``Syscall`` objects work too: yield one and
-its ``retval`` is set.
+:class:`InjectFailed` in the generator instead. ``yield Syscall("getpid")`` is the same call as an
+object: its ``retval`` is set when it is back.
+
+Arguments that point at memory can be given as buffers, copied through a scratch area the session
+maps in the task (``ctx.alloc``, reused by the session's later calls)::
+
+    from pandare2.inject import syscall, In, Out
+
+    fd = yield syscall("openat", -100, In("/etc/hostname"), 0, check=True)  # str: NUL added
+    n = yield syscall("read", fd, out := Out(256))      # out.data: the 256 bytes, after the call
+    name = out.data[:n]
+
+``In(data)`` is copied in before the call, ``Out(size)`` (zeroed) copied out after it, and
+``InOut(data)`` both. ``data = yield from ctx.read_file(path)`` and
+``yield from ctx.write_file(path, data)`` are built on them.
+
+``panda.inject.coopt(match, gen)`` borrows the next task whose system-call entry matches (a call
+name or number, a list of them, or None for any; ``predicate=`` narrows it) and runs ``gen`` in it
+at that task's next user-mode boundary, after the matched call. Raising :class:`Decline` in the
+generator gives the task back untouched (but for the calls already made) and waits for another
+one. The idea and the two examples built on it (``python/examples/inject_ps.py``,
+``inject_pwreset.py``) are from HyDE (Fasano et al., ACSAC '24).
 
 Between calls the generator runs on the vCPU's thread with the task current: ``ctx.read`` and
 ``ctx.write`` reach its memory (``yield from``). They need the page present in the task's page
@@ -126,7 +146,7 @@ _CLASS = {ETIMEDOUT: InjectTimeout, ECANCELED: InjectCancelled, EABANDONED: Inje
 
 
 class Syscall:
-    '''A call to inject: ``yield Syscall("getpid")``; HyDE's class, ``retval`` set when it is back'''
+    '''A call to inject: ``yield Syscall("getpid")``; ``retval`` is set when it is back'''
 
     def __init__(self, name, args=None, signed=False, check=False, replace=False):
         self.name = name
@@ -160,6 +180,50 @@ class Touch:
         self.write = write
 
 
+class In:
+    '''An argument copied into the session's scratch area before the call: its address goes
+    in the register. ``str`` gets a NUL added.'''
+
+    copy_in, copy_out = True, False
+
+    def __init__(self, data):
+        self.data = data.encode() + b"\0" if isinstance(data, str) else bytes(data)
+        self.size = len(self.data)
+        self.addr = None
+
+    def __repr__(self):
+        return f"{type(self).__name__}({self.data[:32]!r}{'...' if self.size > 32 else ''})"
+
+
+class Out(In):
+    '''``size`` bytes of the scratch area, zeroed before the call; ``data`` holds them after it'''
+
+    copy_in, copy_out = False, True
+
+    def __init__(self, size):
+        self.size = int(size)
+        self.data = None
+        self.addr = None
+
+    def __repr__(self):
+        return f"Out({self.size})"
+
+
+class InOut(In):
+    '''Copied in before the call and out after it (``data``)'''
+
+    copy_in, copy_out = True, True
+
+
+class Decline(Exception):
+    '''Raised in a ``coopt`` generator: not this task; the session ends and the next matching
+    task gets a new generator'''
+
+
+# open(2) flags: O_CREAT differs on MIPS; AT_FDCWD and O_TRUNC are the same everywhere
+AT_FDCWD, O_RDONLY, O_WRONLY, O_TRUNC = -100, 0, 1, 0o1000
+
+
 class Context:
     '''What a session's generator gets: the task's vCPU, ABI and memory helpers'''
 
@@ -169,6 +233,7 @@ class Context:
         self.cpu = None
         self.abi = None             # "x86_64", "i386", "aarch64", "arm", "mips_o32", ...
         self._allocs = []
+        self._scratch = None        # (address, size): In/Out arguments
 
     @property
     def bits(self):
@@ -252,11 +317,115 @@ class Context:
         return r
 
     def free(self, addr):
+        if self._scratch and self._scratch[0] == addr:
+            self._scratch = None
         for i, (a, size) in enumerate(self._allocs):
             if a == addr:
                 del self._allocs[i]
                 yield Syscall("munmap", [a, size])
                 return
+
+    def _scratch_area(self, n):
+        '''At least n bytes of the session's scratch area (mapped on first use, grown by
+        mapping a bigger one)'''
+        if self._scratch and self._scratch[1] >= n:
+            return self._scratch[0]
+        if self._scratch:
+            yield from self.free(self._scratch[0])
+        size = max(16384, (n + 4095) & ~4095)
+        addr = yield from self.alloc(size)
+        self._scratch = (addr, size)
+        return addr
+
+    def _buffered(self, sc):
+        '''``sc`` with its In/Out arguments placed in the scratch area: copy in, call, copy out'''
+        bufs = [a for a in sc.args if isinstance(a, In)]
+        total = sum((b.size + 15) & ~15 for b in bufs)
+        base = yield from self._scratch_area(total)
+        args, off = [], 0
+        for a in sc.args:
+            if isinstance(a, In):
+                a.addr = base + off
+                if a.size:
+                    yield from self.write(a.addr, a.data if a.copy_in else bytes(a.size))
+                off += (a.size + 15) & ~15
+                args.append(a.addr)
+            else:
+                args.append(a)
+        inner = Syscall(sc.name, args, check=sc.check, replace=sc.replace)
+        try:
+            v = yield inner
+        finally:
+            sc.retval = inner.retval
+        for b in bufs:
+            if b.copy_out:
+                b.data = yield from self.read(b.addr, b.size)
+        return v
+
+    def read_file(self, path, limit=None, chunk=4096):
+        '''``data = yield from ctx.read_file(path)``: the file's bytes (at most ``limit``) through
+        openat, read and close in the task; InjectFailed if the open or a read fails'''
+        fd = yield Syscall("openat", [AT_FDCWD, _path(path), O_RDONLY], check=True)
+        out, total, err = [], 0, 0
+        while limit is None or total < limit:
+            n = chunk if limit is None else min(chunk, limit - total)
+            buf = Out(n)
+            r = yield Syscall("read", [fd, buf, n])
+            if r <= 0:
+                err = -r if r < 0 else 0
+                break
+            out.append(buf.data[:r])
+            total += r
+        yield Syscall("close", [fd])
+        if err:
+            raise InjectFailed(f"read({path!r})", err)
+        return b"".join(out)
+
+    def write_file(self, path, data, create=True, mode=0o644, chunk=4096):
+        '''``yield from ctx.write_file(path, data)``: the file truncated and written in the task
+        (created with ``mode`` if ``create``); InjectFailed if the open or a write fails'''
+        data = data.encode() if isinstance(data, str) else bytes(data)
+        flags = O_WRONLY | O_TRUNC
+        if create:
+            flags |= 0x100 if self.abi.startswith("mips") else 0o100       # O_CREAT
+        fd = yield Syscall("openat", [AT_FDCWD, _path(path), flags, mode], check=True)
+        off, err = 0, 0
+        while off < len(data):
+            w = yield Syscall("write", [fd, In(data[off:off + chunk]),
+                                        len(data[off:off + chunk])])
+            if w <= 0:
+                err = -w if w < 0 else 5        # EIO: no progress
+                break
+            off += w
+        yield Syscall("close", [fd])
+        if err:
+            raise InjectFailed(f"write({path!r})", err)
+        return off
+
+
+def _path(path):
+    return In(path if isinstance(path, str) else bytes(path) + b"\0")
+
+
+def _expand(ctx, g):
+    '''Runs the generator ``g``, placing the In/Out arguments of the calls it yields'''
+    send = throw = None
+    while True:
+        try:
+            y = g.throw(throw) if throw is not None else g.send(send)
+        except StopIteration as e:
+            return e.value
+        send = throw = None
+        try:
+            if isinstance(y, Syscall) and any(isinstance(a, In) for a in y.args):
+                send = yield from ctx._buffered(y)
+            else:
+                send = yield y
+        except GeneratorExit:
+            g.close()
+            raise
+        except BaseException as e:
+            throw = e
 
 
 def _signed(v, bits):
@@ -322,7 +491,7 @@ class Session:
             g = self._factory(ctx) if callable(self._factory) else self._factory
             if not hasattr(g, "send"):
                 raise TypeError("panda.inject: give a generator, or a function returning one")
-            self._gen = g
+            self._gen = _expand(ctx, g)
             send, throw = None, None
         elif step.calls > 0 and isinstance(self._pending, Syscall):
             sc = self._pending
@@ -341,6 +510,9 @@ class Session:
                 y = self._gen.throw(throw) if throw is not None else self._gen.send(send)
             except StopIteration as e:
                 self.value = e.value
+                return self._cleanup(call)
+            except Exception as e:      # the session's error, once ctx.alloc's are unmapped
+                self.error = e
                 return self._cleanup(call)
             if isinstance(y, Touch):
                 self._pending = y
@@ -399,7 +571,7 @@ class Session:
             call.args[0], call.args[1], call.nargs = a, size, 2
             self._pending = None
             return _CALL
-        return _DONE
+        return _FAIL if self.error is not None else _DONE
 
     def _finish(self, status):
         p = self._inject._panda
@@ -426,6 +598,91 @@ class Session:
             cb(self.value, self.error)
 
 
+class Coopt:
+    '''A pending ``panda.inject.coopt``: ``done(cb)``, ``result(timeout)``, ``cancel()``.
+    ``session``: the session in the borrowed task (the last one tried, while it is not over);
+    ``tries``: the tasks tried; ``declined``: the targets that raised Decline.'''
+
+    def __init__(self, inject, match, gen, predicate, timeout):
+        self._inject = inject
+        self._gen = gen
+        self._predicate = predicate
+        self._timeout = timeout
+        if match is None or callable(match):
+            self._names = None
+            if callable(match):
+                self._predicate = _both(match, predicate)
+        else:
+            self._names = [match] if isinstance(match, (str, int)) else list(match)
+        self._numbers = {}          # ABI -> the matched call numbers
+        self._event = threading.Event()
+        self._callbacks = []
+        self.session = None
+        self.tries = 0
+        self.declined = set()
+        self.target = None          # dict(task=) or dict(asid=) of the task in the last session
+        self.target_key = None
+        self.value = None
+        self.error = None
+        self.over = False
+
+    def _matches(self, cpu, callno, abi):
+        if self._names is not None:
+            nums = self._numbers.get(abi)
+            if nums is None:
+                t = NUMBERS.get(abi, {})
+                nums = {n if isinstance(n, int) else t[n][0] for n in self._names
+                        if isinstance(n, int) or n in t}
+                self._numbers[abi] = nums
+            if callno not in nums:
+                return False
+        return self._predicate is None or bool(self._predicate(cpu, callno))
+
+    def done(self, cb):
+        '''``cb(result, error)`` once a task has run the generator to its end (at once if one
+        has)'''
+        with self._inject._lock:
+            if not self.over:
+                self._callbacks.append(cb)
+                return self
+        cb(self.value, self.error)
+        return self
+
+    def result(self, timeout=60):
+        '''The generator's return value; raises its exception or the session's error. Waits,
+        off the vCPU threads only.'''
+        if not self._event.wait(timeout):
+            raise InjectTimeout("panda.inject.coopt", ETIMEDOUT, "no task ran it within the "
+                                "host timeout")
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def cancel(self):
+        '''Stop waiting for a task; a session already running is cancelled'''
+        s = self.session
+        self._inject._coopt_end(self, None, InjectCancelled("panda.inject.coopt", ECANCELED,
+                                                            "cancelled"))
+        if isinstance(s, Session):
+            s.cancel()
+
+    def _ended(self, s, value, error):
+        '''Its session in a task is over'''
+        retry = isinstance(error, Decline) or (
+            isinstance(error, InjectTimeout) and s._gen is None)    # the task never came back
+        if isinstance(error, Decline):
+            self.declined.add(self.target_key)
+        if retry and not self.over:
+            with self._inject._lock:
+                self.session = None
+            return
+        self._inject._coopt_end(self, value, error)
+
+
+def _both(a, b):
+    return a if b is None else (lambda cpu, callno: a(cpu, callno) and b(cpu, callno))
+
+
 class Inject:
     '''``panda.inject``'''
 
@@ -436,6 +693,8 @@ class Inject:
         self._token = 0
         self._next_cb = None
         self._done_cb = None
+        self._coopts = []           # pending coopt()s, oldest first
+        self._entry_cb = None       # the syscalls2 entry callback, from the first coopt()
 
     def _callbacks(self):
         ffi = self._panda.ffi
@@ -456,7 +715,8 @@ class Inject:
         try:
             return s._next(cpu, step, call)
         except BaseException as e:          # the generator's own exception: the session's error
-            s.error = e
+            if s.error is None:
+                s.error = e
             return _FAIL
 
     def _c_done(self, opaque, sid, status):
@@ -520,6 +780,90 @@ class Inject:
             raise _CLASS.get(st, InjectRefused)("panda.inject", st, reason)
         s.id = int(sid[0])
         return s
+
+    def coopt(self, match, gen, predicate=None, timeout=None):
+        '''Borrow the next task whose system-call entry matches and run ``gen`` in it.
+
+        ``match``: a call name (``"read"``), a number, a list of them, or None for any call;
+        a function ``f(cpu, callno)`` instead of None narrows any call. ``predicate(cpu,
+        callno)`` (at the entry, the task's arguments in place: ``panda.arch.get_arg``) narrows
+        a name match. Names are looked up per task ABI (``ctx.abi``'s names).
+
+        The session targets the thread by its task key (``task=``), or where there is none its
+        address space (``cpu=``), and runs at its next user-mode boundary: after the matched call
+        returns, the task's registers back as they were. ``timeout`` is the session's
+        (guest seconds; default 5): a task blocked in its call longer than that is let go and
+        the next match tried. The generator raises :class:`Decline` to give the task back: the
+        next matching task, other than one that declined, gets a new generator (a function
+        ``f(ctx)``; a generator object can't be restarted). Returns a :class:`Coopt`.
+
+        Uses syscalls2's ``on_all_sys_enter`` (loaded if it isn't): from the first coopt on,
+        every system-call entry runs a Python check, which returns at once while none is
+        pending.
+        '''
+        p = self._panda
+        p._needs_engine("panda.inject.coopt")
+        c = Coopt(self, match, gen, predicate, timeout)
+        with self._lock:
+            self._coopts.append(c)
+            first = self._entry_cb is None
+            if first:
+                self._entry_cb = True
+        if first:
+            if "syscalls2" not in p.plugins:
+                p.load_plugin("syscalls2", {"load-info": False})
+            self._entry_cb = p.ppp("syscalls2", "on_all_sys_enter",
+                                   name="_panda_inject_coopt")(self._coopt_entry)
+        return c
+
+    def _coopt_entry(self, cpu, pc, callno):
+        if not self._coopts:
+            return
+        with self._lock:
+            waiting = [c for c in self._coopts if c.session is None and not c.over]
+            busy = {c.target_key for c in self._coopts if c.session is not None}
+        if not waiting:
+            return
+        abi = self.abi(cpu)
+        kind, key = self._panda.task_key(cpu)
+        if kind in ("reg", "word"):
+            target, tkey = dict(task=key), ("task", key)
+        else:
+            asid = self._panda.current_asid(cpu)
+            target, tkey = dict(asid=asid), ("asid", asid)
+        if tkey in busy:            # in a session of ours: its injected calls aren't matched
+            return
+        for c in waiting:
+            if tkey in c.declined or not c._matches(cpu, callno, abi):
+                continue
+            with self._lock:
+                if c.session is not None or c.over:
+                    continue
+                c.session = True            # claimed
+            c.tries += 1
+            c.target, c.target_key = target, tkey
+            try:
+                s = self(c._gen, timeout=c._timeout, **target)
+            except Exception as e:
+                self._coopt_end(c, None, e)
+                return
+            with self._lock:
+                c.session = s
+            s.done(lambda r, e, c=c, s=s: c._ended(s, r, e))
+            return
+
+    def _coopt_end(self, c, value, error):
+        with self._lock:
+            if c.over:
+                return
+            c.over = True
+            c.value, c.error = value, error
+            if c in self._coopts:
+                self._coopts.remove(c)
+            cbs, c._callbacks = c._callbacks, []
+        c._event.set()
+        for cb in cbs:
+            cb(value, error)
 
     def abi(self, cpu):
         '''The ABI name an injection into the task on ``cpu`` would use now, or None'''

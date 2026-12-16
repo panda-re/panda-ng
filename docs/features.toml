@@ -512,7 +512,8 @@ tested_on = ["x86_64", "aarch64"]
 summary = """
 A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
 boundary, and then goes on with its own registers. Python generators choose the calls
-(panda.inject), HyDE style.
+(panda.inject), HyDE style: buffer arguments (In/Out) through a per-session scratch area, file
+helpers, and panda.inject.coopt to borrow the next task whose system-call entry matches.
 """
 limits = """
 TCG only; refused during record/replay, and a recording does not start while a session is running.
@@ -522,10 +523,10 @@ is encoded. Address-space targets are refused on MIPS machines with several CPUs
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
 dropped 30 s (guest time) after its session ended.
 """
-api = ["c:panda_inject_submit", "c:panda_inject_cancel", "py:Inject.__call__"]
+api = ["c:panda_inject_submit", "c:panda_inject_cancel", "py:Inject.__call__", "py:Inject.coopt"]
 docs = ["docs/guides/python.md#system-calls-injected-into-a-task"]
-tests = ["tests/inject.py", "tests/inject_rr.py", "tests/static/inject_driver.py",
-         "tests/static/inject_forks.py"]
+tests = ["tests/inject.py", "tests/inject_helpers.py", "tests/inject_rr.py",
+         "tests/static/inject_driver.py", "tests/static/inject_forks.py"]
 patches = ["0122"]
 
 [[feature]]
