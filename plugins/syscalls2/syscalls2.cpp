@@ -77,11 +77,11 @@ bool init_plugin(void *);
 void uninit_plugin(void *);
 void registerExecPreCallback(void (*callback)(CPUState*, target_ulong));
 
-// API calls
+// The callback types, the API calls
+#include "syscalls_ext_typedefs.h"
 #include "syscalls2_int_fns.h"
 
 // The exported PPP functions (sc2_tables.h)
-#include "syscalls_ext_typedefs.h"
 #include "generated/syscall_ppp_boilerplate_enter.cpp"
 #include "generated/syscall_ppp_boilerplate_return.cpp"
 }
@@ -1869,6 +1869,22 @@ static bool engine_init(void *self, bool task_key)
 bool syscalls2_current_call(CPUState *cpu, uint64_t *id, uint32_t *flags)
 {
     return false;
+}
+
+int syscalls2_raw_add(on_all_sys_enter_raw_with_context_t fn, void *opaque,
+                      syscalls2_raw_pick_t pick)
+{
+    return -1;
+}
+
+bool syscalls2_raw_remove(int handle)
+{
+    return false;
+}
+
+int syscalls2_call_profile(const struct PandaSyscallCall *call)
+{
+    return -1;
 }
 
 bool syscalls2_current_args(CPUState *cpu, int64_t *nr, uint64_t args[6])

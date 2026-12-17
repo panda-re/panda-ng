@@ -617,12 +617,38 @@ static inline bool sc2_needs_ctx(const sc2_slot *s)
            ((s->flags & SC2_S_STACK) && sc2_get(SC2_LIST(s->name, SC2_RETURN)));
 }
 
+/* ### The raw tier's filtered subscribers ############################### */
+/*
+ * syscalls2_raw_add's: each with its own directions per number (its pick's answers), which the
+ * engine's wants include; published as an immutable set, read by the dispatch without a lock.
+ */
+#define SC2_RAW_MAX 16
+struct sc2_rawsub {
+    on_all_sys_enter_raw_with_context_t fn;
+    void *opaque;
+    uint8_t want[SC2_NABI][SC2_NB + 1];     /* SYSCALLS2_RAW_ENTER | _RETURN */
+};
+struct sc2_rawset {
+    uint32_t n;
+    const sc2_rawsub *s[SC2_RAW_MAX];
+};
+static sc2_rawsub *sc2_rawsubs[SC2_RAW_MAX];            /* the registry (sc2_lock) */
+static std::atomic<const sc2_rawset *> sc2_raws;
+static std::vector<void *> sc2_raw_retired;             /* replaced sets, removed subscribers */
+
 /* ### Engine wants ####################################################### */
-/* The raw tier's directions (SC2_S_RAWE, SC2_S_RAWR) of ABI @a's index @i */
+/* The raw tier's directions (SC2_S_RAWE, SC2_S_RAWR) of ABI @a's index @i (under sc2_lock) */
 static uint8_t sc2_raw_want(unsigned a, unsigned i)
 {
-    return (sc2_get(SC2_XLIST(SC2_L_ENTER_RAW)) ? SC2_S_RAWE : 0) |
-           (sc2_get(SC2_XLIST(SC2_L_RETURN_RAW)) ? SC2_S_RAWR : 0);
+    unsigned w = (sc2_get(SC2_XLIST(SC2_L_ENTER_RAW)) ? SYSCALLS2_RAW_ENTER : 0) |
+                 (sc2_get(SC2_XLIST(SC2_L_RETURN_RAW)) ? SYSCALLS2_RAW_RETURN : 0);
+
+    for (unsigned k = 0; k < SC2_RAW_MAX; k++) {
+        if (sc2_rawsubs[k]) {
+            w |= sc2_rawsubs[k]->want[a][i];
+        }
+    }
+    return ((w & SYSCALLS2_RAW_ENTER) ? SC2_S_RAWE : 0) | ((w & SYSCALLS2_RAW_RETURN) ? SC2_S_RAWR : 0);
 }
 
 /* What the engine is to deliver of ABI @a's index @i, from the subscriptions (the slot's raw
@@ -835,6 +861,19 @@ static void SC2_HOT __attribute__((noinline)) sc2_raw(CPUState *cpu, PandaSyscal
             }
         } while (++e < end);
     }
+    const sc2_rawset *R = sc2_raws.load(std::memory_order_acquire);
+    if (R) {
+        uint64_t i = (uint64_t)c->nr < SC2_NB ? (uint64_t)c->nr : SC2_NB;
+        unsigned bit = dir == SC2_ENTER ? SYSCALLS2_RAW_ENTER : SYSCALLS2_RAW_RETURN;
+
+        for (uint32_t k = 0; k < R->n; k++) {
+            const sc2_rawsub *r = R->s[k];
+
+            if (r->want[c->abi][i] & bit) {
+                r->fn(r->opaque, cpu, c, ret, flags, info);
+            }
+        }
+    }
 }
 
 /* An entry's callbacks, when something wants every call but one plain on_all_sys_enter */
@@ -998,6 +1037,81 @@ static void SC2_HOT engine_call(void *opaque, CPUState *cpu, PandaSyscallCall *c
     } else {
         sc2_r((void *)s, cpu, c, ret, flags);  /* a return */
     }
+}
+
+/* Publish the filtered subscribers (under sc2_lock), and update every number's wants */
+static void sc2_raw_publish(void)
+{
+    sc2_rawset *R = nullptr;
+
+    for (unsigned k = 0; k < SC2_RAW_MAX; k++) {
+        if (sc2_rawsubs[k]) {
+            if (!R) {
+                R = (sc2_rawset *)calloc(1, sizeof(*R));
+            }
+            R->s[R->n++] = sc2_rawsubs[k];
+        }
+    }
+    const sc2_rawset *old = sc2_raws.exchange(R, std::memory_order_acq_rel);
+    if (old) {
+        sc2_raw_retired.push_back((void *)old);
+    }
+    sc2_changed(SC2_XLIST(SC2_L_ENTER_RAW));
+    sc2_mark_changed();
+}
+
+int syscalls2_raw_add(on_all_sys_enter_raw_with_context_t fn, void *opaque,
+                      syscalls2_raw_pick_t pick)
+{
+    if (!engine_mode || !fn || !pick) {
+        return -1;
+    }
+    sc2_rawsub *r = (sc2_rawsub *)calloc(1, sizeof(*r));
+    r->fn = fn;
+    r->opaque = opaque;
+    for (unsigned a = 0; a < SC2_NABI; a++) {
+        for (unsigned i = 0; i < SC2_NB; i++) {
+            const sc2_slot *s = &sc2_slots[a][i];
+
+            r->want[a][i] = pick(opaque, s->profile, i, sc2_info(s->profile, i)) &
+                            (SYSCALLS2_RAW_ENTER | SYSCALLS2_RAW_RETURN);
+        }
+        r->want[a][SC2_NB] = pick(opaque, engine_profile[a], -1, nullptr) &
+                             (SYSCALLS2_RAW_ENTER | SYSCALLS2_RAW_RETURN);
+    }
+    std::lock_guard<std::mutex> g(sc2_lock);
+    for (int k = 0; k < SC2_RAW_MAX; k++) {
+        if (!sc2_rawsubs[k]) {
+            sc2_rawsubs[k] = r;
+            sc2_raw_publish();
+            return k;
+        }
+    }
+    free(r);
+    return -1;
+}
+
+bool syscalls2_raw_remove(int handle)
+{
+    std::lock_guard<std::mutex> g(sc2_lock);
+
+    if (handle < 0 || handle >= SC2_RAW_MAX || !sc2_rawsubs[handle]) {
+        return false;
+    }
+    sc2_raw_retired.push_back(sc2_rawsubs[handle]);
+    sc2_rawsubs[handle] = nullptr;
+    sc2_raw_publish();
+    return true;
+}
+
+int syscalls2_call_profile(const struct PandaSyscallCall *c)
+{
+    if ((uint64_t)c->nr < SC2_NB) {
+        return sc2_slots[c->abi][c->nr].profile;
+    }
+    ProfileType p;
+    sc2_abi_table(c->abi, c->nr, &p);
+    return p;
 }
 
 /* The call being delivered on @cpu, NULL outside a delivery */

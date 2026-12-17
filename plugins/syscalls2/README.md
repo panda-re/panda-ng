@@ -151,7 +151,7 @@ Each dispatch takes the cheapest path for the subscribers of the call: the plain
 
 
 ### API calls
-Finally the plugin provides four API calls:
+Finally the plugin provides these API calls:
 
 Name: **get_syscall_retval**
 
@@ -202,6 +202,28 @@ bool syscalls2_current_args(CPUState *cpu, int64_t *nr, uint64_t args[6])
 ```
 
 Description: Where `syscalls2_current_call` answers: the call's number and its six argument registers as they were at its entry, the same at its return. A callback that registers on calls whose argument types differ between profiles (or that doesn't need them typed) reads them here. Returns false elsewhere.
+
+Name: **syscalls2_raw_add**, **syscalls2_raw_remove**
+
+Signature:
+
+```C
+typedef uint32_t (*syscalls2_raw_pick_t)(void *opaque, int profile, int64_t nr, const syscall_info_t *info);
+int syscalls2_raw_add(on_all_sys_enter_raw_with_context_t fn, void *opaque, syscalls2_raw_pick_t pick);
+bool syscalls2_raw_remove(int handle);
+```
+
+Description: A raw-tier subscriber for some numbers only. `pick` is called at once, for every number of every ABI the guest's profiles have (`nr` -1 stands for every number beyond the tables' range, and the negative ones), and returns what `fn` gets of it: `SYSCALLS2_RAW_ENTER`, `SYSCALLS2_RAW_RETURN`, both or 0. `fn` then gets the entries and returns asked for, as `on_all_sys_enter_raw_with_context` / `on_all_sys_return_raw_with_context` do (`flags` tells them apart), and the engine traps no other number for it: a consumer that logs a few calls pays for those only. `syscalls2_raw_add` returns a handle (up to 16 at once), or -1 (not a Linux guest on the engine's pairing). `syscalls2_raw_remove` drops it.
+
+Name: **syscalls2_call_profile**
+
+Signature:
+
+```C
+int syscalls2_call_profile(const PandaSyscallCall *call)
+```
+
+Description: For a raw-tier call: the profile (`ProfileType`) whose numbering its number is in, as `syscall_ctx_t.profile` gives it (on x86_64, the 64-bit or the i386 numbers; on mips64, o32, n32 or n64 by the number's range). -1 outside the engine's pairing.
 
 
 

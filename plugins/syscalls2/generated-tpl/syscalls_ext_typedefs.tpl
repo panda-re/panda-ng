@@ -81,4 +81,14 @@ struct PandaSyscallCall;
 PPP_CB_TYPEDEF(void, on_all_sys_enter_raw, CPUState *cpu, const struct PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info);
 PPP_CB_TYPEDEF(void, on_all_sys_return_raw, CPUState *cpu, const struct PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info);
 
+/*
+ * syscalls2_raw_add's @pick: the directions (SYSCALLS2_RAW_ENTER, SYSCALLS2_RAW_RETURN) its
+ * subscriber gets of number @nr of profile @profile (a ProfileType), @info that number's
+ * syscall_info_t with load-info, else NULL. @nr is -1 for every number syscalls2 does not list
+ * apart (beyond its tables' range, negative): those are delivered together, or not at all.
+ */
+#define SYSCALLS2_RAW_ENTER 1u
+#define SYSCALLS2_RAW_RETURN 2u
+typedef uint32_t (*syscalls2_raw_pick_t)(void *opaque, int profile, int64_t nr, const syscall_info_t *info);
+
 /* vim: set tabstop=4 softtabstop=4 noexpandtab ft=cpp: */

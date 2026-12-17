@@ -5,6 +5,7 @@
 #include <glib.h>
 #include "panda.h"
 #include "syscalls2_info.h"
+#include "syscalls_ext_typedefs.h"
 #include "syscalls2_int_fns.h"
 
 #if defined(_WIN32) || defined(_WIN64)
