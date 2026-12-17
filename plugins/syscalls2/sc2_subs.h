@@ -33,6 +33,12 @@ typedef void (*sc2_plain_nr)(CPUState *cpu, target_ulong pc, target_ulong no);
 /* on_all_sys_*2: (cpu, pc, info, ctx) */
 typedef void (*sc2_inv_ctx)(sc2_fn fn, void *ctx, CPUState *cpu, target_ulong pc, const void *info,
                             const void *sctx);
+/* on_all_sys_*_raw: (cpu, call, ret, flags, info). A plain one has none: it is called as it is */
+struct PandaSyscallCall;
+typedef void (*sc2_plain_raw)(CPUState *cpu, const struct PandaSyscallCall *call, int64_t ret,
+                              uint32_t flags, const void *info);
+typedef void (*sc2_inv_raw)(sc2_fn fn, void *ctx, CPUState *cpu, const struct PandaSyscallCall *call,
+                            int64_t ret, uint32_t flags, const void *info);
 
 struct sc2_ent {
     sc2_fn inv;             /* the list's invoker type (above), or NULL */
@@ -47,7 +53,8 @@ struct sc2_list {
 
 /* Directions; the lists that are not a name's */
 enum { SC2_ENTER, SC2_RETURN };
-enum { SC2_L_ALL_ENTER, SC2_L_ALL_RETURN, SC2_L_ENTER2, SC2_L_RETURN2, SC2_L_COUNT };
+enum { SC2_L_ALL_ENTER, SC2_L_ALL_RETURN, SC2_L_ENTER2, SC2_L_RETURN2, SC2_L_ENTER_RAW,
+       SC2_L_RETURN_RAW, SC2_L_COUNT };
 
 /* The registry (syscalls2.cpp): a name's (or a list's) subscribers, kept as the PPP arrays kept
  * them (slots, holes, removal order); each change publishes its list and updates the engine's

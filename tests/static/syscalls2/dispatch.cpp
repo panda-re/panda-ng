@@ -78,6 +78,12 @@ struct Call {
     }
     void enter() { deliver(0); }
     void ret(uint32_t flags = PANDA_SYSCALL_RETURN) { deliver(flags); }
+    void deliver_ret(int64_t v, uint32_t flags) {
+        int64_t i = (uint64_t)c->nr < SC2_NB ? c->nr : SC2_NB;
+        auto r = routes.find({engine_abi[c->abi], i});
+        if (r != routes.end()) r->second.fn[1](r->second.ctx, &cpu, c, v, flags);
+        else engine_call(nullptr, &cpu, c, v, flags);
+    }
     const syscall_ctx_t *ctx() { return &((sc2_data *)c->data)->ctx; }
 };
 
@@ -122,8 +128,25 @@ static void read_enter_unsub(CPUState *, target_ulong, uint32_t, uint64_t, uint3
     ppp_remove_cb_on_sys_read_return(read_ret);
 }
 
+static int n_raw_e, n_raw_r; static const PandaSyscallCall *raw_call; static int64_t raw_ret;
+static uint32_t raw_flags; static const syscall_info_t *raw_info; static uint64_t raw_cur_id;
+static void raw_enter(CPUState *c, const PandaSyscallCall *call, int64_t ret, uint32_t flags,
+                      const syscall_info_t *info) {
+    ++n_raw_e; raw_call = call; raw_ret = ret; raw_flags = flags; raw_info = info;
+    uint32_t fl; if (!syscalls2_current_call(c, &raw_cur_id, &fl)) raw_cur_id = 0;
+}
+static void raw_return(CPUState *, const PandaSyscallCall *call, int64_t ret, uint32_t flags,
+                       const syscall_info_t *info) {
+    ++n_raw_r; raw_call = call; raw_ret = ret; raw_flags = flags; raw_info = info;
+}
+static void raw_return_ctx(void *x, CPUState *c, const PandaSyscallCall *call, int64_t ret,
+                           uint32_t flags, const syscall_info_t *info) {
+    CHECK(x == &cpu); raw_return(c, call, ret, flags, info);
+}
+
 static void reset_counts() {
     n_read = n_read_ret = n_all = n_all_ret = n_unknown = n_e2 = n_r2 = n_openat = n_pread = n_close_ret = 0;
+    n_raw_e = n_raw_r = 0;
     keeps = 0;
 }
 
@@ -277,8 +300,50 @@ static void tests() {
     cr.ret();
     CHECK(n_close_ret == 1);
     ppp_remove_cb_on_sys_close_range_return(close_range_ret);
+
+    // the raw tier: the engine's call, value and flags, no context; RESTART and ENDED delivered
+    reset_counts();
+    ppp_add_cb_on_all_sys_enter_raw(raw_enter);
+    CHECK(w(0, 0) == PANDA_SYSCALL_WANT_ENTRY && w(0, SC2_NB) == PANDA_SYSCALL_WANT_ENTRY &&
+          w(1, 3) == PANDA_SYSCALL_WANT_ENTRY);
+    Call re(0, 59, { 0x1000, 0x2000, 0x3000 });
+    re.enter();
+    CHECK(n_raw_e == 1 && raw_call == re.c && raw_ret == 0 && raw_flags == 0 && !raw_info &&
+          raw_cur_id == re.c->id);
+    ppp_add_cb_on_all_sys_return_raw(raw_return);
+    CHECK(w(0, 0) == (PANDA_SYSCALL_WANT_ENTRY | PANDA_SYSCALL_WANT_RETURN));
+    CHECK(w(0, 60) == PANDA_SYSCALL_WANT_ENTRY);                    // exit never returns
+    Call rr(0, 59, { 0x1000 }, true);
+    rr.c->len = 2;
+    rr.deliver_ret(-2, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_ERROR);
+    CHECK(n_raw_r == 1 && raw_call == rr.c && raw_ret == -2 &&
+          raw_flags == (PANDA_SYSCALL_RETURN | PANDA_SYSCALL_ERROR));
+    rr.deliver_ret(0, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_ENDED);   // execve's end
+    CHECK(n_raw_r == 2 && raw_flags == (PANDA_SYSCALL_RETURN | PANDA_SYSCALL_ENDED));
+    Call big2(0, 70000, {}, true);                                   // numbers from SC2_NB on
+    big2.deliver_ret(5, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_RESTART);
+    CHECK(n_raw_r == 3 && raw_ret == 5 && raw_flags == (PANDA_SYSCALL_RETURN | PANDA_SYSCALL_RESTART));
+    // alongside on_all_sys_return2 and an own return callback: theirs unchanged, RESTART not theirs
+    ppp_add_cb_on_all_sys_return2(return2);
+    ppp_add_cb_on_sys_read_return(read_ret);
+    Call rd(0, 0, { 9, 0x5000, 1 }, true);
+    rd.enter();
+    rd.deliver_ret(1, PANDA_SYSCALL_RETURN);
+    CHECK(n_raw_r == 4 && n_r2 == 1 && n_read_ret == 1 && r2_ctx.no == 0 && r_fd == 9);
+    uint64_t a0; memcpy(&a0, r2_ctx.args[1], 8); CHECK(a0 == 0x5000);
+    rd.deliver_ret(-512, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_RESTART);
+    CHECK(n_raw_r == 5 && n_r2 == 1 && n_read_ret == 1);
+    ppp_remove_cb_on_all_sys_return2(return2);
+    ppp_remove_cb_on_sys_read_return(read_ret);
+    CHECK(ppp_remove_cb_on_all_sys_return_raw(raw_return));
+    ppp_add_cb_on_all_sys_return_raw_with_context(raw_return_ctx, &cpu);
+    rd.deliver_ret(3, PANDA_SYSCALL_RETURN);
+    CHECK(n_raw_r == 6 && raw_ret == 3);
+    CHECK(ppp_remove_cb_on_all_sys_return_raw_with_context(raw_return_ctx, &cpu));
+    CHECK(ppp_remove_cb_on_all_sys_enter_raw(raw_enter));
+    CHECK(w(0, 0) == 0 && w(0, SC2_NB) == 0);
     if (!fails)
-        std::puts("PASS: syscalls2 dispatch (tables, wants, argument kinds, keep, contexts, unknown numbers)");
+        std::puts("PASS: syscalls2 dispatch (tables, wants, argument kinds, keep, contexts, unknown numbers, raw tier)");
 }
 
 static void nop_enter(CPUState *, target_ulong, uint32_t, uint64_t, uint32_t) {}

@@ -136,6 +136,19 @@ typedef void (*on_all_sys_return2_t)(CPUState *cpu, target_ulong pc, const sysca
 
 Description: Called whenever any system call returns in the guest. The `call` parameter is used to provide information about the system call. The `rp` parameter is used to provide information about the context of the system call (asid, argument values etc). This means that some additional processing is required on the side of the `syscalls2` plugin. You need to have the `load-info` flag enabled for `syscalls2` to use this variant of the callback.
 
+Name: **on_all_sys_enter_raw**, **on_all_sys_return_raw**
+
+Signature:
+
+```C
+typedef void (*on_all_sys_enter_raw_t)(CPUState *cpu, const PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info)
+typedef void (*on_all_sys_return_raw_t)(CPUState *cpu, const PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info)
+```
+
+Description: The raw tier, for C consumers that log or filter every call: each call as the engine delivers it (`panda/syscall-pair.h`), with no `syscall_ctx_t` built. `call` is the engine's record, valid during the callback: the number, the six argument words captured at the entry (also at the return), the trap's pc and length, the task key, the vCPU and the call's id (the same at its entry and its return). `ret` is the return value (0 at an entry), and `flags` the engine's delivery flags: `PANDA_SYSCALL_RETURN`, `_ERROR`, `_MOVED`, `_CHILD` (a vfork or clone child's first return; the caller's return follows), `_RESTART` (the kernel restarts the call: a new entry follows) and `_ENDED` (a successful `execve`: no return value). Returns flagged `RESTART` or `ENDED` are delivered to the raw tier only; the other callbacks never see them. `info` is the number's `syscall_info_t` with `load-info`, else NULL. The arguments are raw words: a 32-bit ABI's 64-bit arguments are two words, and MIPS o32's 5th to 8th arguments are on the user stack, not in `call`. Linux guests (the engine's pairing) only.
+
+Each dispatch takes the cheapest path for the subscribers of the call: the plain callbacks (`on_sys_*`, `on_all_sys_enter` / `_return`) with decoded arguments, the raw tier, and a `syscall_ctx_t` only when `on_all_sys_enter2` / `_return2` subscribers exist.
+
 
 ### API calls
 Finally the plugin provides four API calls:

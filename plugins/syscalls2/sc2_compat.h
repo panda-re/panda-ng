@@ -75,6 +75,21 @@ struct sc2_sig_ctx<void (*)(void *, CPUState *, target_ulong, I, C)> {
     static sc2_fn ptr() { return (sc2_fn)&inv; }
 };
 
+template <typename F> struct sc2_sig_raw;
+template <typename C, typename I>
+struct sc2_sig_raw<void (*)(CPUState *, C, int64_t, uint32_t, I)> {
+    static sc2_fn ptr() { return nullptr; }
+};
+template <typename C, typename I>
+struct sc2_sig_raw<void (*)(void *, CPUState *, C, int64_t, uint32_t, I)> {
+    typedef void (*F)(void *, CPUState *, C, int64_t, uint32_t, I);
+    static SC2_HOT void inv(sc2_fn fn, void *ctx, CPUState *cpu, const struct PandaSyscallCall *call,
+                            int64_t ret, uint32_t flags, const void *info)
+    {
+        ((F)fn)(ctx, cpu, (C)call, ret, flags, (I)info);
+    }
+    static sc2_fn ptr() { return (sc2_fn)&inv; }
+};
 
 /* The exported functions of a callback, as PPP_CB_BOILERPLATE made them. */
 #define SC2_SHIM_(cb, list, sig, nargs)                                                       \
@@ -108,3 +123,5 @@ struct sc2_sig_ctx<void (*)(void *, CPUState *, target_ulong, I, C)> {
 #define SC2_SHIM_ALL(cb, l) SC2_SHIM_(cb, SC2_XLIST(l), sc2_sig_nr, SC2_NOARGS)
 /* on_all_sys_*2: (cpu, pc, info, ctx), every call */
 #define SC2_SHIM_CTX(cb, l) SC2_SHIM_(cb, SC2_XLIST(l), sc2_sig_ctx, SC2_NOARGS)
+/* on_all_sys_*_raw: (cpu, call, ret, flags, info), every call, no context */
+#define SC2_SHIM_RAW(cb, l) SC2_SHIM_(cb, SC2_XLIST(l), sc2_sig_raw, SC2_NOARGS)

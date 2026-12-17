@@ -14,5 +14,6 @@ SC2_SHIM(on_{{syscall.name}}_return, SC2_N_{{syscall.name}}, SC2_RETURN)
 SC2_SHIM_NR(on_unknown_sys_return, SC2_N_unknown, SC2_RETURN)
 SC2_SHIM_ALL(on_all_sys_return, SC2_L_ALL_RETURN)
 SC2_SHIM_CTX(on_all_sys_return2, SC2_L_RETURN2)
+SC2_SHIM_RAW(on_all_sys_return_raw, SC2_L_RETURN_RAW)
 
 /* vim: set tabstop=4 softtabstop=4 noexpandtab ft=cpp: */
