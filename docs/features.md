@@ -240,9 +240,9 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 
 **Limits.** The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU).
 
-**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`, `panda_current_task_id`
+**Use it:** `syscalls2` (plugin), `proc_start_linux` (plugin), `linux_task` (plugin), `syscalls_logger` (plugin), `panda_syscall_abi_declare`, `panda_task_locator_register`, `panda_task_current`, `panda_current_task_id`
 
-**Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
+**Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/syscalls_logger/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls_logger/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
 **Tests:**
 
@@ -262,6 +262,7 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 - `tests/task_locator.py`: by hand on x86_64, aarch64, mips, mipsel, mips64el
 - `tests/task_key.py`: by hand on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
 - `tests/syscalls2_raw.py`: by hand on x86_64, aarch64, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/syscalls_logger.py`: by hand on x86_64, aarch64, riscv64, mips64, mips64el, ppc64, loongarch64
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 

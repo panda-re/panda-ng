@@ -302,6 +302,22 @@
               '';
             };
 
+          # nixpkgs' libsqlite3 (3.51) has no SONAME, so a plugin would record its store path as
+          # DT_NEEDED and the wheel could not bundle it. Give it the soname it is installed under.
+          sqlite =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              pkgs.sqlite.overrideAttrs (o: {
+                doCheck = false; # the library is nixpkgs'; only its soname changes
+                postFixup = (o.postFixup or "") + ''
+                  for f in $out/lib/libsqlite3.so.*.*; do
+                    [ -n "$(${pkgs.patchelf}/bin/patchelf --print-soname $f)" ] ||
+                      ${pkgs.patchelf}/bin/patchelf --set-soname libsqlite3.so.0 $f
+                  done
+                '';
+              })
+            else
+              pkgs.sqlite;
+
           pluginTools = {
             nativeBuildInputs = with pkgs; [
               pkg-config
@@ -316,6 +332,8 @@
               # osi_isf reads xz-compressed ISF JSON.
               nlohmann_json
               xz
+              # syscalls_logger writes SQLite.
+              sqlite
               (python3.withPackages (ps: [ ps.pycparser ]))
             ];
           };
@@ -569,6 +587,7 @@
             { pkg = libselinux; spdx = "LicenseRef-Public-Domain"; }
             { pkg = stdenv.cc.cc; spdx = "GPL-3.0-or-later WITH GCC-exception-3.1"; } # libstdc++, libgcc_s
             { pkg = xz; spdx = "0BSD"; } # liblzma
+            { pkg = sqlite; spdx = "blessing"; } # libsqlite3 (syscalls_logger)
             { pkg = curl; spdx = "curl"; }
             { pkg = nghttp2; spdx = "MIT"; }
             { pkg = nghttp3; spdx = "MIT"; }
@@ -625,8 +644,9 @@
                   name = "panda-ng";
                   # REUSE.toml: panda-ng's own code is MIT; pandare2's modules from classic PANDA are
                   # GPL-2.0-or-later, the plugins from classic PANDA and the generated bindings
-                  # GPL-2.0-only. Its license files are LICENSE, LICENSES/ and REUSE.toml.
-                  spdx = "MIT AND GPL-2.0-only AND GPL-2.0-or-later";
+                  # GPL-2.0-only, syscalls_logger's errno names (Linux uapi) GPL-2.0-only WITH
+                  # Linux-syscall-note. Its license files are LICENSE, LICENSES/ and REUSE.toml.
+                  spdx = "MIT AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-2.0-only WITH Linux-syscall-note";
                   source = [
                     "panda-ng (pandare2, the PANDA plugins, the qemu-system launcher)"
                     "  repository: https://github.com/panda-re/panda-ng"
@@ -641,7 +661,7 @@
             in
             pkgs.runCommand "pandare2-wheel-licenses-${version}"
               {
-                nativeBuildInputs = [ pkgs.lzip ];
+                nativeBuildInputs = [ pkgs.lzip pkgs.unzip ];
                 manifest = builtins.toJSON manifest;
                 passAsFile = [ "manifest" ];
               }
@@ -656,6 +676,10 @@
                   mkdir -p $x $out/$name
                   if [ -d "$src" ]; then
                     x=$src
+                  elif [[ "$src" == *.zip ]]; then
+                    unzip -qo "$src" '*/COPYING*' '*/LICENSE*' '*/LICENCE*' '*/COPYRIGHT*' \
+                      '*/NOTICE*' '*/LICENSES/*' "''${@/#/*/}" -d $x 2>/dev/null || true
+                    local d=( $x/* ); [ ''${#d[@]} = 1 ] && [ -d "''${d[0]}" ] && x=''${d[0]}
                   else
                     tar -xf "$src" -C $x --no-wildcards-match-slash --wildcards \
                       '*/COPYING*' '*/LICENSE*' '*/LICENCE*' '*/COPYRIGHT*' '*/NOTICE*' \
@@ -846,6 +870,7 @@
               curl
               nlohmann_json
               xz
+              sqlite
             ]);
             PANDA_DEV_QEMU_TARBALL = engineSource.tarball;
             PANDA_DEV_QEMU_VERSION = engineSource.version;
