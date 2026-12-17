@@ -8,43 +8,46 @@ runs under TCG; KVM runs guests at native speed, and a snapshot can move between
 table lists each feature, how settled it is, and where its tests run; each section below says
 how to use it and which tests and engine patches it rests on.
 
-Guest tests are the `tests/*.py` scripts, run with `tests/run.sh` on the debian-13 and
-ubuntu-24.04 images (see
+Guest tests are the `tests/*.py` scripts: `tests/run.sh` runs the guest suite on the debian-13
+and ubuntu-24.04 images (x86_64, aarch64, riscv64), `tests/busybox.sh` runs tests on small
+busybox guests for 13 arches, and `tests/run` runs any test on any arch its metadata declares (see
 [tests/README.md](https://github.com/panda-re/panda-ng/blob/main/tests/README.md)).
 
-| feature | status | accelerators | tested on |
-|---|---|---|---|
-| [Python API (pandare2)](#python) | supported | TCG | x86_64, aarch64, riscv64 |
-| [Callbacks](#callbacks) | supported | TCG | x86_64, aarch64, riscv64 |
-| [C and C++ plugins](#plugins) | supported | TCG | x86_64, aarch64, riscv64 |
-| [Several Pandas in one process](#multi-engine) | experimental | TCG | x86_64, aarch64 |
-| [Rust plugins](#rust) | experimental | TCG | **untested** |
-| [Operating system introspection](#osi) | supported | TCG | x86_64, i386, aarch64, arm, riscv32, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [System calls](#syscalls) | supported | TCG | x86_64, aarch64, riscv64, riscv32, arm, i386, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [Address hooks](#hooks) | supported | TCG | x86_64, i386, aarch64, arm, riscv64, loongarch64, mips, mipsel, mips64, mips64el, ppc, ppc64 |
-| [Guest hypercalls](#hypercalls) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
-| [Record and replay](#record-replay) | supported | TCG | x86_64, aarch64, riscv64 |
-| [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | **untested** |
-| [Recorded guest writes](#recorded-hypercall-answers) | experimental | TCG | **untested** |
-| [Taint tracking (replay)](#taint) | experimental | TCG | **untested** |
-| [Snapshots](#snapshots) | supported | TCG, KVM | x86_64, aarch64, riscv64 |
-| [Fast restore](#fast-restore) | supported | TCG | x86_64, aarch64, riscv64 |
-| [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | x86_64, aarch64, riscv64 |
-| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | x86_64, aarch64, riscv64, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [Process filters](#process-filter) | experimental | TCG | x86_64, i386, aarch64, arm, riscv32, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [KVM](#kvm) | experimental | KVM | x86_64 (by hand), aarch64 (by hand) |
-| [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | x86_64 (by hand), aarch64 (by hand) |
-| [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | x86_64, aarch64 |
-| [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | x86_64, aarch64 |
-| [System calls injected into a task](#syscall-injection) | engine API | TCG | x86_64, i386, aarch64, arm, riscv64, mipsel, mips, mips64el, mips64, ppc, ppc64, ppc64le, loongarch64 |
-| [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | x86_64, aarch64 |
-| [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | x86_64, aarch64 |
-| [The embedding API](#embedding) | engine API | TCG, KVM | **untested** |
-| [Custom machines and modules](#machines) | supported | TCG | arm, aarch64 |
-| [Packages](#packaging) | supported | - | **untested** |
-| [QEMU fixes](#qemu-fixes) | supported | - | **untested** |
+| feature | status | accelerators | tested in CI | tested by hand |
+|---|---|---|---|---|
+| [Python API (pandare2)](#python) | supported | TCG | PR: x86_64, arm, riscv64, riscv32; nightly: aarch64 | i386, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [Callbacks](#callbacks) | supported | TCG | nightly: x86_64, aarch64, riscv64 | mips, ppc |
+| [C and C++ plugins](#plugins) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
+| [Several Pandas in one process](#multi-engine) | experimental | TCG | PR: x86_64, aarch64 | - |
+| [Rust plugins](#rust) | experimental | TCG | **none** | - |
+| [Operating system introspection](#osi) | supported | TCG | nightly: x86_64, aarch64, riscv64 | i386, arm, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
+| [System calls](#syscalls) | supported | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
+| [Address hooks](#hooks) | supported | TCG | PR: x86_64, aarch64; nightly: riscv64 | i386, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [Guest hypercalls](#hypercalls) | supported | TCG, KVM | nightly: x86_64, aarch64, riscv64 | - |
+| [Record and replay](#record-replay) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
+| [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | static checks | x86_64 |
+| [Recorded guest writes](#recorded-hypercall-answers) | experimental | TCG | static checks | x86_64, aarch64, riscv64 |
+| [Taint tracking (replay)](#taint) | experimental | TCG | PR: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | - |
+| [Snapshots](#snapshots) | supported | TCG, KVM | PR: aarch64; nightly: x86_64, riscv64 | - |
+| [Fast restore](#fast-restore) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
+| [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | nightly: x86_64, aarch64, riscv64 | - |
+| [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | **none** | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
+| [Process filters](#process-filter) | experimental | TCG | nightly: mips, mipsel | x86_64, i386, aarch64, arm, riscv64, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
+| [KVM](#kvm) | experimental | KVM | **none** | x86_64 |
+| [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | **none** | - |
+| [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
+| [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | **none** | x86_64, aarch64, riscv64 |
+| [System calls injected into a task](#syscall-injection) | engine API | TCG | nightly: x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
+| [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
+| [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | **none** | x86_64, aarch64, arm |
+| [The embedding API](#embedding) | engine API | TCG, KVM | **none** | - |
+| [Custom machines and modules](#machines) | supported | TCG | **none** | aarch64, arm, riscv64, mips, mipsel, ppc |
+| [Packages](#packaging) | supported | - | **none** | - |
+| [QEMU fixes](#qemu-fixes) | supported | - | **none** | - |
 
 Status: **supported** is tested and meant for users; **experimental** works but its interface or coverage is still moving; **engine API** is used by tools built on the engine (penguin) rather than through pandare2.
+
+Where a feature is tested is derived from its tests, not written by hand: **tested in CI** lists the arches a workflow runs one of its tests on (PR: `ci.yml`, on pull requests, some steps only when the change touches what they test, and on every push to main; nightly: `guest.yml`'s guest suite), counting only arches the test declares in its `PANDA_TEST` metadata; **tested by hand** lists the other arches its tests declare (`tests/run`, or the script's own runner). **static checks**: only checks without a guest, in the flake checks.
 
 <a id="python"></a>
 ## Python API (pandare2)
@@ -58,7 +61,22 @@ instance; work that drives the guest and waits for it (console commands, snapsho
 
 **Docs:** [docs/guides/getting-started.md](guides/getting-started.md), [docs/guides/python.md](guides/python.md), [python/core/README.md](https://github.com/panda-re/panda-ng/blob/main/python/core/README.md), [tests/README.md](https://github.com/panda-re/panda-ng/blob/main/tests/README.md)
 
-**Tests:** `tests/smoke.py`, `tests/static/refs.py`, `tests/api.py`, `tests/kernel_read.py`, `tests/reset.py`, `tests/teardown.py`, `tests/static/capabilities.py`, `tests/static/capability_policy.py`, `tests/static/startup_capabilities.py`, `tests/static/capability_admission.py`, `tests/arm_dacr_read.py`, `tests/arm_dacr_bare.py`, `tests/riscv_sum_read.py`, `tests/riscv_sum_bare.py`
+**Tests:**
+
+- `tests/smoke.py`: CI (PR) on x86_64; by hand on i386, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
+- `tests/static/refs.py`: CI (flake check)
+- `tests/api.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/kernel_read.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64
+- `tests/reset.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/teardown.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/static/capabilities.py`: CI (flake check)
+- `tests/static/capability_policy.py`: CI (flake check)
+- `tests/static/startup_capabilities.py`: CI (flake check)
+- `tests/static/capability_admission.py`: CI (flake check)
+- `tests/arm_dacr_read.py`: by hand on aarch64, arm
+- `tests/arm_dacr_bare.py`: CI (PR) on arm
+- `tests/riscv_sum_read.py`: by hand on riscv64, riscv32
+- `tests/riscv_sum_bare.py`: CI (PR) on riscv64, riscv32
 
 **Engine patches:** 0040, 0086, 0110, 0123-0124 ([series](reference/patches.md))
 
@@ -112,7 +130,21 @@ QEMU's own readers perform a device access except when RR policy refuses it.
 
 **Docs:** [docs/guides/python.md#callbacks](guides/python.md#callbacks), [docs/reference/callbacks.md](reference/callbacks.md)
 
-**Tests:** `tests/callbacks.py`, `tests/blocks.py`, `tests/block_activation.py`, `tests/block_toggle.py`, `tests/blocks_bare.py`, `tests/late.py`, `tests/tbtrans.py`, `tests/block_kinds.py`, `tests/tbpc.py`, `tests/mem.py`, `tests/mmio.py`, `tests/physmem.py`, `tests/zeroing.py`
+**Tests:**
+
+- `tests/callbacks.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/blocks.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/block_activation.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/block_toggle.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/blocks_bare.py`: by hand on mips, ppc
+- `tests/late.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/tbtrans.py`: by hand on x86_64, aarch64
+- `tests/block_kinds.py`: by hand on x86_64, aarch64
+- `tests/tbpc.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/mem.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/mmio.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/physmem.py`: by hand on x86_64, aarch64, riscv64
+- `tests/zeroing.py`: by hand on aarch64
 
 **Engine patches:** 0030, 0034, 0041-0043, 0045-0048, 0052-0053, 0057-0058, 0064, 0081-0082, 0111, 0115, 0121 ([series](reference/patches.md))
 
@@ -127,7 +159,9 @@ headers (examples/consumer shows it).
 
 **Docs:** [docs/guides/plugins.md](guides/plugins.md), [README.md](https://github.com/panda-re/panda-ng/blob/main/README.md)
 
-**Tests:** `tests/guest.py`
+**Tests:**
+
+- `tests/guest.py`: CI (nightly) on x86_64, aarch64, riscv64
 
 **Engine patches:** 0101 ([series](reference/patches.md))
 
@@ -149,7 +183,9 @@ global scope, and the process then can't have a `Panda` of another architecture.
 
 **Docs:** [docs/guides/python.md#the-panda-object](guides/python.md#the-panda-object), [docs/guides/plugins.md#writing-a-c-plugin](guides/plugins.md#writing-a-c-plugin)
 
-**Tests:** `tests/multi.py`
+**Tests:**
+
+- `tests/multi.py`: CI (PR) on x86_64, aarch64
 
 **Engine patches:** 0076 ([series](reference/patches.md))
 
@@ -184,7 +220,14 @@ and root, credentials, open files with sockets and pipes, mappings with permissi
 
 **Docs:** [docs/guides/getting-started.md#a-first-analysis](guides/getting-started.md#a-first-analysis), [docs/guides/plugins.md](guides/plugins.md), [plugins/osi_isf/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/osi_isf/README.md)
 
-**Tests:** `tests/osi_isf.py`, `tests/osi_isf_proc.py`, `tests/osi_isf_facts.py`, `tests/osi_isf_check.py`, `tests/asidstory.py`, `tests/kpti.py`
+**Tests:**
+
+- `tests/osi_isf.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/osi_isf_proc.py`: by hand on x86_64, i386, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/osi_isf_facts.py`: by hand on x86_64, aarch64, arm, mips64
+- `tests/osi_isf_check.py`: static
+- `tests/asidstory.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/kpti.py`: by hand on x86_64
 
 
 <a id="syscalls"></a>
@@ -201,7 +244,23 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 
 **Docs:** [docs/guides/plugins.md#using-a-plugin-from-python](guides/plugins.md#using-a-plugin-from-python), [plugins/syscalls2/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/syscalls2/README.md), [plugins/linux_task/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/linux_task/README.md), [docs/design/syscall-pairing.md](design/syscall-pairing.md)
 
-**Tests:** `tests/guest.py`, `tests/syscalls.py`, `tests/syscalls_smp.py`, `tests/syscall_truth.py`, `tests/syscall_races.py`, `tests/syscall_pressure.py`, `tests/syscall_evict_age.py`, `tests/syscall_unload.py`, `tests/syscall_rr.py`, `tests/syscall_skip.py`, `tests/syscall_gaps.py`, `tests/syscalls_kvm.py`, `tests/syscall_pair_tcg.py`, `tests/task_locator.py`, `tests/task_key.py`
+**Tests:**
+
+- `tests/guest.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/syscalls.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/syscalls_smp.py`: CI (nightly) on mips, mipsel; by hand on x86_64, i386, aarch64, arm, riscv64, riscv32, mips64, mips64el, ppc, ppc64, loongarch64
+- `tests/syscall_truth.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/syscall_races.py`: by hand on x86_64, i386, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
+- `tests/syscall_pressure.py`: by hand on x86_64, aarch64
+- `tests/syscall_evict_age.py`: not run
+- `tests/syscall_unload.py`: by hand on x86_64, aarch64, riscv64
+- `tests/syscall_rr.py`: by hand on x86_64, aarch64, riscv64
+- `tests/syscall_skip.py`: not run
+- `tests/syscall_gaps.py`: by hand on x86_64, aarch64, arm, mipsel
+- `tests/syscalls_kvm.py`: by hand on x86_64
+- `tests/syscall_pair_tcg.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64
+- `tests/task_locator.py`: by hand on x86_64, aarch64, mips, mipsel, mips64el
+- `tests/task_key.py`: by hand on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 
@@ -214,7 +273,15 @@ Run a callback when the guest reaches an address, optionally only in one address
 
 **Docs:** [docs/guides/python.md#callbacks](guides/python.md#callbacks), [plugins/hooks/README.md](https://github.com/panda-re/panda-ng/blob/main/plugins/hooks/README.md)
 
-**Tests:** `tests/calls.py`, `tests/hookalias.py`, `tests/hooks.py`, `tests/hookeng.py`, `tests/hooks_rr.py`, `tests/static/hooks_events.py`, `tests/kernel_func_arg.py`
+**Tests:**
+
+- `tests/calls.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/hookalias.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/hooks.py`: CI (PR) on x86_64, aarch64
+- `tests/hookeng.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
+- `tests/hooks_rr.py`: CI (nightly) on x86_64, aarch64
+- `tests/static/hooks_events.py`: CI (flake check)
+- `tests/kernel_func_arg.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
 
 
 <a id="hypercalls"></a>
@@ -228,7 +295,10 @@ handle them in C.
 
 **Docs:** [docs/guides/python.md#callbacks](guides/python.md#callbacks)
 
-**Tests:** `tests/guest.py`, `tests/mem.py`
+**Tests:**
+
+- `tests/guest.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/mem.py`: CI (nightly) on x86_64, aarch64, riscv64
 
 **Engine patches:** 0001, 0003-0008, 0044 ([series](reference/patches.md))
 
@@ -248,7 +318,21 @@ requested.
 
 **Docs:** [docs/guides/record-replay.md](guides/record-replay.md)
 
-**Tests:** `tests/rr.py`, `tests/rrcb.py`, `tests/rrstop.py`, `tests/rrload.py`, `tests/rr_tsc.py`, `tests/rr_blocks.py`, `tests/replay_guard.py`, `tests/replay_exception_missing.py`, `tests/replay_refused_exception.py`, `tests/static/replay_policy.py`, `tests/static/replay_native.py`, `tests/static/replay_bh.py`, `tests/static/replay_conflicts.py`
+**Tests:**
+
+- `tests/rr.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/rrcb.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/rrstop.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/rrload.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/rr_tsc.py`: CI (nightly) on x86_64
+- `tests/rr_blocks.py`: by hand on x86_64, aarch64, riscv64
+- `tests/replay_guard.py`: by hand on x86_64, aarch64
+- `tests/replay_exception_missing.py`: by hand on x86_64
+- `tests/replay_refused_exception.py`: by hand on x86_64, aarch64
+- `tests/static/replay_policy.py`: CI (flake check)
+- `tests/static/replay_native.py`: CI (flake check)
+- `tests/static/replay_bh.py`: CI (flake check)
+- `tests/static/replay_conflicts.py`: CI (flake check)
 
 **Engine patches:** 0024-0027, 0029, 0036-0039, 0049-0051, 0065-0067, 0071-0072, 0083-0084, 0087-0089, 0094-0096, 0098-0100, 0112, 0116-0117, 0120 ([series](reference/patches.md))
 
@@ -265,7 +349,10 @@ requester. Registers are named by the CPU's gdbstub register number, so no PANDA
 
 **Docs:** [docs/guides/record-replay.md](guides/record-replay.md)
 
-**Tests:** `tests/static/replay_effect.py`, `tests/replay_effect.py`
+**Tests:**
+
+- `tests/static/replay_effect.py`: CI (flake check)
+- `tests/replay_effect.py`: by hand on x86_64
 
 **Engine patches:** 0090-0091 ([series](reference/patches.md))
 
@@ -286,7 +373,13 @@ its logged writes, and replay delivers it from the log at the recording's instru
 
 **Docs:** [docs/guides/record-replay.md](guides/record-replay.md), [docs/design/rr-guest-mutation-api.md](design/rr-guest-mutation-api.md)
 
-**Tests:** `tests/static/replay_effect.py`, `tests/static/guest_layout.py`, `tests/static/guest_view.py`, `tests/hypercall_rr.py`, `tests/hypercall_observe.py`
+**Tests:**
+
+- `tests/static/replay_effect.py`: CI (flake check)
+- `tests/static/guest_layout.py`: CI (flake check)
+- `tests/static/guest_view.py`: CI (flake check)
+- `tests/hypercall_rr.py`: by hand on x86_64, aarch64, riscv64
+- `tests/hypercall_observe.py`: by hand on x86_64, aarch64, riscv64
 
 **Engine patches:** 0092 ([series](reference/patches.md))
 
@@ -315,7 +408,11 @@ followed, only reported; table lookups are followed only in address mode.
 
 **Docs:** [docs/guides/record-replay.md](guides/record-replay.md)
 
-**Tests:** `tests/taint.py`, `tests/taint_mmio.py`, `tests/taint_errors.py`
+**Tests:**
+
+- `tests/taint.py`: CI (PR) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/taint_mmio.py`: CI (PR) on aarch64, riscv64
+- `tests/taint_errors.py`: CI (PR) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
 **Engine patches:** 0093 ([series](reference/patches.md))
 
@@ -330,7 +427,11 @@ and a savevm right after a loadvm takes as long as any other.
 
 **Docs:** [docs/guides/snapshots.md](guides/snapshots.md)
 
-**Tests:** `tests/reset.py`, `tests/api.py`, `tests/timer_loadvm.py`
+**Tests:**
+
+- `tests/reset.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/api.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/timer_loadvm.py`: CI (PR) on aarch64
 
 **Engine patches:** 0060, 0062, 0073-0074, 0077, 0094-0100 ([series](reference/patches.md))
 
@@ -348,7 +449,14 @@ a machine reset. tests/fuzz.py runs a fuzzing loop with it.
 
 **Docs:** [docs/guides/snapshots.md#fast-restore](guides/snapshots.md#fast-restore)
 
-**Tests:** `tests/fastrestore.py`, `tests/fastrestore_guards.py`, `tests/fastrestore_hotplug.py`, `tests/fastrestore_vsock.py`, `tests/fuzz.py`, `tests/static/lifecycle.py`
+**Tests:**
+
+- `tests/fastrestore.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/fastrestore_guards.py`: by hand on x86_64, aarch64
+- `tests/fastrestore_hotplug.py`: by hand on x86_64
+- `tests/fastrestore_vsock.py`: by hand on x86_64, aarch64, riscv64
+- `tests/fuzz.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/static/lifecycle.py`: CI (flake check)
 
 **Engine patches:** 0054-0056, 0059, 0063, 0075, 0078-0080, 0085 ([series](reference/patches.md))
 
@@ -366,7 +474,9 @@ under CF_PCREL; PANDA's callbacks can be on at the same time.
 
 **Docs:** [docs/guides/snapshots.md#edge-coverage](guides/snapshots.md#edge-coverage)
 
-**Tests:** `tests/fastcov.py`
+**Tests:**
+
+- `tests/fastcov.py`: CI (nightly) on x86_64, aarch64, riscv64
 
 
 <a id="process-coverage"></a>
@@ -386,7 +496,10 @@ process.
 
 **Docs:** [docs/guides/snapshots.md#per-process-block-coverage-drcov](guides/snapshots.md#per-process-block-coverage-drcov)
 
-**Tests:** `tests/blockcov.py`, `tests/blockcov_smp.py`
+**Tests:**
+
+- `tests/blockcov.py`: by hand on x86_64, aarch64, riscv64
+- `tests/blockcov_smp.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
 **Engine patches:** 0114 ([series](reference/patches.md))
 
@@ -410,7 +523,17 @@ pending, unavailable or disabled, with a PANDA_WHY_* reason.
 
 **Docs:** [docs/guides/snapshots.md#process-filters](guides/snapshots.md#process-filters)
 
-**Tests:** `tests/proc_filter.py`, `tests/proc_rename.py`, `tests/cb_proc_filter.py`, `tests/hooks_proc.py`, `tests/procname_cb.py`, `tests/blockcov_smp.py`, `tests/hook_teardown.py`, `tests/proc_status.py`, `tests/static/proc_status.py`
+**Tests:**
+
+- `tests/proc_filter.py`: CI (nightly) on mips, mipsel; by hand on x86_64, i386, aarch64, arm, riscv64, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/proc_rename.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/cb_proc_filter.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/hooks_proc.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/procname_cb.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/blockcov_smp.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/hook_teardown.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/proc_status.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
+- `tests/static/proc_status.py`: CI (flake check)
 
 
 <a id="kvm"></a>
@@ -426,7 +549,9 @@ hasn't touched.
 
 **Docs:** [docs/guides/kvm.md](guides/kvm.md)
 
-**Tests:** `engine/tests/guest/kvm.sh`
+**Tests:**
+
+- `engine/tests/guest/kvm.sh`: by hand on x86_64
 
 **Engine patches:** 0009, 0016, 0022, 0033 ([series](reference/patches.md))
 
@@ -457,7 +582,10 @@ when it isn't mapped yet, singly or batched, on TCG and x86_64 KVM.
 
 **Use it:** `qemu_plugin_read_memory_vaddr_fault`, `qemu_plugin_access_memory_vaddr_fault`
 
-**Tests:** `engine/tests/guest/run.sh`, `engine/tests/guest/kvm.sh`
+**Tests:**
+
+- `engine/tests/guest/full.sh`: by hand on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64
+- `engine/tests/guest/kvm.sh`: by hand on x86_64
 
 **Engine patches:** 0013-0017, 0031, 0033 ([series](reference/patches.md))
 
@@ -473,7 +601,9 @@ copy-on-write page another process shares. All of it or nothing. A read the same
 
 **Use it:** `panda_guest_write_virt_user`, `panda_guest_read_virt_user`, `Guest.write_virt_user`, `Guest.read_virt_user`
 
-**Tests:** `tests/guest_write_user.py`
+**Tests:**
+
+- `tests/guest_write_user.py`: by hand on x86_64, aarch64, riscv64
 
 **Engine patches:** 0013-0017 ([series](reference/patches.md))
 
@@ -503,7 +633,15 @@ not held (a coopt of any call runs after the call there). No riscv32 injector ye
 
 **Docs:** [docs/guides/python.md#system-calls-injected-into-a-task](guides/python.md#system-calls-injected-into-a-task)
 
-**Tests:** `tests/inject.py`, `tests/inject_helpers.py`, `tests/inject_hold.py`, `tests/inject_pagein.py`, `tests/inject_rr.py`, `tests/static/inject_driver.py`, `tests/static/inject_forks.py`
+**Tests:**
+
+- `tests/inject.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_helpers.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_hold.py`: CI (nightly) on x86_64, aarch64, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_pagein.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_rr.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/static/inject_driver.py`: CI (flake check)
+- `tests/static/inject_forks.py`: CI (flake check)
 
 **Engine patches:** 0122 ([series](reference/patches.md))
 
@@ -515,7 +653,9 @@ hit), and read registers through stable pointers instead of the register API.
 
 **Use it:** `qemu_plugin_register_ptr`
 
-**Tests:** `engine/tests/guest/hktest.sh`
+**Tests:**
+
+- `engine/tests/guest/hktest.sh`: by hand on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64
 
 **Engine patches:** 0018, 0020, 0035 ([series](reference/patches.md))
 
@@ -529,7 +669,10 @@ host-side from the kernel's symbols, and redirect the guest from a syscall entry
 
 **Use it:** `qemu_plugin_set_pc`
 
-**Tests:** `engine/tests/guest/sctest.sh`, `engine/tests/guest/setpctest.sh`
+**Tests:**
+
+- `engine/tests/guest/sctest.sh tfunc sctrap`: by hand on x86_64, aarch64
+- `engine/tests/guest/setpctest.sh`: by hand on x86_64, aarch64, arm
 
 **Engine patches:** 0019, 0032 ([series](reference/patches.md))
 
@@ -559,7 +702,13 @@ against the engine's target and ABI before they load.
 
 **Docs:** [docs/guides/machines.md](guides/machines.md), [tests/README.md](https://github.com/panda-re/panda-ng/blob/main/tests/README.md)
 
-**Tests:** `tests/machine.py`, `tests/machine_sw.py`, `tests/machine_builder.py`, `tests/board.py`, `engine/tests/modules/run.sh`
+**Tests:**
+
+- `tests/machine.py`: by hand on aarch64, arm, riscv64, mips, mipsel, ppc
+- `tests/machine_sw.py`: by hand on aarch64, riscv64
+- `tests/machine_builder.py`: not run
+- `tests/board.py`: by hand on arm
+- `engine/tests/modules/run.sh`: by hand on aarch64
 
 **Engine patches:** 0068-0070 ([series](reference/patches.md))
 

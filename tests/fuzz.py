@@ -17,6 +17,9 @@ from time import time
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 ORIG = b"/etc/os-release"
 # (input, file exists): each fits in the original path's buffer
 INPUTS = [(b"/etc/hostname", True), (b"/nonexistent", False), (b"/etc/passwd", True),

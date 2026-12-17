@@ -7,6 +7,12 @@ Sources of truth, read here so the pages can't drift from them:
 - docs/features.toml: the features, written by hand. Everything it names is checked: patches
   exist and every patch belongs to a feature, tests and files exist, every default test
   (tests/run.sh) belongs to a feature, py:/c:/plugin:/flake: names exist in the code.
+- Where each feature is tested is derived, not written: from each listed test's PANDA_TEST
+  metadata (its arches; tests/pandatest/meta.py) and from what CI runs (.github/workflows: the
+  tests/run.sh, tests/busybox.sh and tests/*.py invocations, and the flake checks a test's
+  nix_check names). An arch counts for CI only where a workflow runs the test on it and the test
+  declares it; the arches a test declares that no workflow runs it on are "by hand".
+  tools/docs/ci_evidence.py checks those CI claims against a guest-suite run's results.
 - engine/patches/<ver>/series and each patch's Subject, Origin and SPDX-License-Identifier.
 - engine/src/include/panda/callbacks/cb-defs.h: the callbacks and their comment blocks.
 - python/core/pandare2/callbacks.py: which callbacks have no call site or abort at registration
@@ -21,6 +27,9 @@ import sys
 import tomllib
 import warnings
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from pandatest import meta as testmeta  # noqa: E402
 
 # pandare2's source has escapes that Python warns about when parsing it; not ours to report here
 warnings.filterwarnings("ignore", category=SyntaxWarning)
@@ -106,6 +115,214 @@ def test_sets():
 def default_tests():
     m = re.search(r'^DEFAULT_TESTS="([^"]*)"', (ROOT / "tests/run.sh").read_text(), re.M)
     return m.group(1).split()
+
+
+# ---------------------------------------------------------------- where tests run
+
+_metas = {}
+
+
+def test_meta(path):
+    """(found, metadata) for a test path relative to the repository (tests/pandatest/meta.py)."""
+    if path not in _metas:
+        try:
+            _metas[path] = testmeta.read(str(ROOT / path))
+        except (testmeta.MetaError, SyntaxError, ValueError) as e:
+            err(f"{path}: PANDA_TEST: {e}")
+            _metas[path] = (True, None)
+    return _metas[path]
+
+
+def declared(path):
+    """The arches a test says it runs on: its arches, or covers (a single item over several), less
+    the arches whose default item is an expected failure."""
+    found, m = test_meta(path)
+    if not m:
+        return set()
+    out = set()
+    for a in m.get("arches") or m.get("covers") or []:
+        a = testmeta.canonical(a)
+        defaults = {k: (v["default"] if isinstance(v, dict) and "default" in v else
+                        testmeta.VARIANTS[k]["default"]) for k, v in m.get("variants", {}).items()}
+        if not testmeta.xfail_for(m, a, defaults):
+            out.add(a)
+    return out
+
+
+def busybox_defaults():
+    """tests/busybox.sh's default arches (canonical) and TESTS."""
+    text = (ROOT / "tests/busybox.sh").read_text()
+    arches = re.search(r"^ARCHES=\$\{\*:-([^}]*)\}", text, re.M).group(1).split()
+    tests = re.search(r"TESTS=\$\{TESTS:-([^}]*)\}", text).group(1).split()
+    return [testmeta.canonical(a) for a in arches], tests
+
+
+# A test script run as a command: at the start of a line, or after the Python that runs it.
+INVOKE = re.compile(r'(?:^\s*|(?:python3?|\$PANDA_PYTHON|\$\{?PANDA_PYTHON\}?)"?\s+)"?tests/([\w$/]+)\.(py|sh)"?(.*)$',
+                    re.M)
+ARCH_NAMES = set(testmeta.TARGETS) | set(testmeta.ARCH_ALIASES) | {"ppc64le"}
+
+
+def ci_runs():
+    """{test path: {arch: {"PR", "nightly"}}}: what the workflows run, on which arch, when. A
+    workflow with a schedule is nightly; one that runs on every pull request is PR (it runs on
+    pushes to main too). Every test script a workflow runs must be understood here."""
+    bb_arches, bb_tests = busybox_defaults()
+    runs = {}
+
+    def add(test, arches, when):
+        path = f"tests/{test}.py"
+        if not (ROOT / path).exists():
+            err(f"a workflow runs {path}, which does not exist")
+            return
+        for a in arches:
+            runs.setdefault(path, {}).setdefault(testmeta.canonical(a), set()).add(when)
+
+    workflows = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+    if not workflows:
+        err(".github/workflows: no workflows to read what CI runs from")
+    for wf in workflows:
+        text = wf.read_text()
+        on = text.split("\njobs:", 1)[0]
+        if re.search(r"^\s+schedule:", on, re.M):
+            when = "nightly"
+        elif re.search(r"^\s+pull_request:\s*\n\s+types: \[opened", on, re.M):
+            when = "PR"
+        else:
+            continue
+        if when == "PR" and "nix flake check" in text:
+            # the flake checks: each runs the script whose metadata names it (tests/static/flake_checks.py)
+            for p in testmeta.discover(str(ROOT / "tests")):
+                rel = str(Path(p).relative_to(ROOT))
+                found, m = test_meta(rel)
+                if m and m.get("nix_check"):
+                    runs.setdefault(rel, {}).setdefault(None, set()).add(when)
+                    for a in declared(rel):
+                        runs[rel].setdefault(a, set()).add(when)
+        jobs = re.split(r"^  ([\w-]+):\s*$", text.split("\njobs:", 1)[1], flags=re.M)
+        for job in jobs[2::2]:
+            images = re.findall(r"^\s+- (?:debian|ubuntu)-[\d.]+-(\w+)\s*$", job, re.M)
+            for step in re.split(r"^\s{6}- ", job, flags=re.M):
+                if "run:" not in step:
+                    continue
+                env_tests = re.search(r"^\s+TESTS:\s*(.*)$", step, re.M)
+                env_tests = env_tests.group(1).strip() if env_tests else ""
+                if "${{" in env_tests:
+                    env_tests = ""      # an input: empty on the schedule
+                script = "\n".join(l for l in step.split("run:", 1)[1].split("\n")
+                                   if not l.strip().startswith("#"))
+                loops = dict(re.findall(r"for (\w+) in ([^;\n]+);", script))
+                for m in INVOKE.finditer(script):
+                    name, ext, rest = m.group(1), m.group(2), m.group(3)
+                    if name == "run" and ext == "sh":
+                        if not images:
+                            err(f"{wf.name}: tests/run.sh on no matrix of images")
+                        for t in (env_tests or " ".join(default_tests())).split():
+                            add(t, images, when)
+                    elif name == "busybox" and ext == "sh":
+                        arches = [a for a in rest.split() if a in ARCH_NAMES] or bb_arches
+                        for t in (env_tests or " ".join(bb_tests)).split():
+                            add(t, arches, when)
+                    elif name == "run_variants" and ext == "py":
+                        listed = re.search(r'--tests\s+"([^"]*)"', script)
+                        for t in (listed.group(1).split() if listed else []):
+                            add(t, bb_arches, when)
+                    elif ext == "py":
+                        names = loops.get(name[1:], "").split() if name.startswith("$") else [name]
+                        for t in names:
+                            arches = re.findall(r"--arch[ =](\w+)", rest) or \
+                                [a for a in rest.split() if a in ARCH_NAMES]
+                            loopvar = re.search(r"busybox-\$(\w+)", rest)
+                            if not arches and loopvar:
+                                arches = loops.get(loopvar.group(1), "").split()
+                            if not arches:
+                                arches = sorted(declared(f"tests/{t}.py"))
+                                if len(arches) != 1:
+                                    err(f"{wf.name}: runs tests/{t}.py on no arch gen.py can tell: "
+                                        "give --arch, or declare one arch")
+                            add(t, arches, when)
+                    else:
+                        err(f"{wf.name}: runs tests/{name}.{ext}, which tools/docs/gen.py does not "
+                            "understand: teach ci_runs() what it runs where")
+    # only where the test declares the arch (the others skip it)
+    out = {}
+    for path, by_arch in runs.items():
+        decl = declared(path)
+        out[path] = {a: w for a, w in by_arch.items() if a is None or not decl or a in decl}
+    return out
+
+
+_ci = None
+
+
+def tested_where(feature):
+    """[(test entry, {arch: when}, by-hand arches, kind)] for a feature's tests; kind is static,
+    a tier, or "" when the test declares no metadata."""
+    global _ci
+    if _ci is None:
+        _ci = ci_runs()
+    out = []
+    for t in feature.get("tests", []):
+        words = t.split()
+        path = words[0]
+        only = {testmeta.canonical(a) for w in words if w.startswith("@") for a in w[1:].split(",")}
+        found, m = test_meta(path)
+        if not found or m is None:
+            err(f"{feature['id']}: test {path} has no PANDA_TEST metadata (tests/README.md, "
+                "\"Metadata\"), so nothing says where it runs")
+            out.append((t, {}, set(), ""))
+            continue
+        decl = declared(path)
+        if only - decl:
+            err(f"{feature['id']}: {t}: {path} does not declare {', '.join(sorted(only - decl))}")
+        ci = {a: w for a, w in _ci.get(path, {}).items() if a and (not only or a in only)}
+        hand = (only or decl) - set(ci) if m["tier"] not in ("static",) else set()
+        if m["tier"] == "static" and path in _ci:
+            ci = {None: _ci[path][None]}
+        out.append((t, ci, hand, m["tier"]))
+    return out
+
+
+ARCH_ORDER = ["x86_64", "i386", "aarch64", "arm", "riscv64", "riscv32", "mips", "mipsel", "mips64",
+              "mips64el", "ppc", "ppc64", "ppc64le", "loongarch64"]
+
+
+def arch_list(arches):
+    return ", ".join(sorted(arches, key=lambda a: ARCH_ORDER.index(a) if a in ARCH_ORDER else 99))
+
+
+def feature_coverage(feature):
+    """(CI cell, by-hand cell, per-test lines) for the features page."""
+    pr, nightly, hand, static, lines = set(), set(), set(), False, []
+    for t, ci, h, tier in tested_where(feature):
+        shown = " ".join(w for w in t.split() if not w.startswith("@"))
+        parts = []
+        if None in ci:
+            static = True
+            parts.append("CI (flake check)")
+        tpr = {a for a, w in ci.items() if a and "PR" in w}
+        tn = {a for a, w in ci.items() if a and "PR" not in w}
+        pr |= tpr
+        nightly |= tn
+        hand |= h
+        if tpr:
+            parts.append(f"CI (PR) on {arch_list(tpr)}")
+        if tn:
+            parts.append(f"CI (nightly) on {arch_list(tn)}")
+        if h:
+            parts.append(f"by hand on {arch_list(h)}")
+        if not parts:
+            parts.append("static" if tier == "static" else "no metadata" if not tier else "not run")
+        lines.append(f"- `{shown}`: {'; '.join(parts)}\n")
+    nightly -= pr
+    hand -= pr | nightly
+    cells = []
+    if pr:
+        cells.append(f"PR: {arch_list(pr)}")
+    if nightly:
+        cells.append(f"nightly: {arch_list(nightly)}")
+    ci_cell = "; ".join(cells) or ("static checks" if static else "**none**")
+    return ci_cell, arch_list(hand) or "-", lines
 
 
 _py_names = None
@@ -207,6 +424,8 @@ def features_page(manifest, pnums):
                 if n not in pnums:
                     err(f"{fid}: patch {n} is not in the series")
                 claimed.setdefault(n, []).append(fid)
+        if "tested_on" in f:
+            err(f"{fid}: tested_on is derived from the tests' metadata and CI now: remove it")
         for t in f.get("tests", []):
             if not (ROOT / t.split()[0]).exists():
                 err(f"{fid}: test {t} does not exist")
@@ -230,13 +449,22 @@ def features_page(manifest, pnums):
         return f"[{path}]({target})"
 
     o = [GENERATED.format(src="docs/features.toml"), "# Features\n\n", manifest["intro"].strip(), "\n\n"]
-    o.append("| feature | status | accelerators | tested on |\n|---|---|---|---|\n")
+    cover = {f["id"]: feature_coverage(f) if f["id"] in ids else ("", "", []) for f in feats}
+    o.append("| feature | status | accelerators | tested in CI | tested by hand |\n|---|---|---|---|---|\n")
     for f in feats:
+        ci_cell, hand_cell, _ = cover[f["id"]]
         o.append(f"| [{f['name']}](#{f['id']}) | {STATUS.get(f['status'], '?')} | "
-                 f"{', '.join(f.get('accel', [])) or '-'} | {', '.join(f.get('tested_on', [])) or '**untested**'} |\n")
+                 f"{', '.join(f.get('accel', [])) or '-'} | {ci_cell} | {hand_cell} |\n")
     o.append("\nStatus: **supported** is tested and meant for users; **experimental** works but its "
              "interface or coverage is still moving; **engine API** is used by tools built on the engine "
-             "(penguin) rather than through pandare2.\n")
+             "(penguin) rather than through pandare2.\n\n"
+             "Where a feature is tested is derived from its tests, not written by hand: **tested in CI** "
+             "lists the arches a workflow runs one of its tests on (PR: `ci.yml`, on pull requests, some "
+             "steps only when the change touches what they test, and on every push to main; nightly: "
+             "`guest.yml`'s guest suite), counting only arches the test "
+             "declares in its `PANDA_TEST` metadata; **tested by hand** lists the other arches its tests "
+             "declare (`tests/run`, or the script's own runner). **static checks**: only checks without "
+             "a guest, in the flake checks.\n")
     for f in feats:
         o.append(f'\n<a id="{f["id"]}"></a>\n## {f["name"]}\n\n{f["summary"].strip()}\n\n')
         if f.get("limits"):
@@ -247,7 +475,7 @@ def features_page(manifest, pnums):
         if f.get("docs"):
             o.append("**Docs:** " + ", ".join(link(d) for d in f["docs"]) + "\n\n")
         if f.get("tests"):
-            o.append("**Tests:** " + ", ".join(f"`{t}`" for t in f["tests"]) + "\n\n")
+            o.append("**Tests:**\n\n" + "".join(cover[f["id"]][2]) + "\n")
         else:
             o.append("**Tests:** none yet.\n\n")
         if f.get("patches"):

@@ -11,6 +11,9 @@
 #   trapbench  bench's rule sets in trap mode
 # trap mode needs QEMU syscall events: x86_64 and aarch64 so far
 # env: REPS (default 3)
+# PANDA_TEST = dict(area="engine", tier="guest",
+#                   arches=["x86_64", "aarch64", "arm", "mipsel", "mips", "mips64el", "mips64", "ppc64",
+#                           "ppc64le", "riscv64", "loongarch64"])
 H=$(cd "$(dirname "$0")" && pwd); cd $H
 . "$H/env.sh"
 O=${OUT:-$OUTROOT/out-sctest}; mkdir -p $O

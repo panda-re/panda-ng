@@ -14,7 +14,8 @@ import sys
 
 from pandare2 import Panda
 
-PANDA_TEST = dict(area="hooks", tier="guest", fixture="cloud-debian-13", arches=["x86_64"],
+PANDA_TEST = dict(area="hooks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"],
                   plugins=["hooks"])
 
 panda = Panda(generic=sys.argv[1])

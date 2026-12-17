@@ -21,6 +21,8 @@ import sys
 import tempfile
 import time
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="none", arches=["aarch64"], timeout=300)
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bare_programs import PROGRAMS  # noqa: E402

@@ -24,6 +24,9 @@ import threading
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], args=["{fixture}", "{work}"])
+
 ROUNDS = 3
 MARK = "rrstop-{}-42"  # the command computes 42, so its echo alone does not match
 

@@ -23,6 +23,9 @@ import sys
 import threading
 import time
 
+PANDA_TEST = dict(area="api", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 if os.environ.get("MALLOC_PERTURB_") is None:
     os.environ["MALLOC_PERTURB_"] = "165"
     os.execv(sys.executable, [sys.executable] + sys.argv)

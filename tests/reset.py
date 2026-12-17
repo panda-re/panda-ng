@@ -11,6 +11,9 @@ import time
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 RESET_PC = {"x86_64": 0xfffffff0, "i386": 0xfffffff0, "aarch64": 0x0, "riscv64": 0x1000}
 
 panda = Panda(generic=sys.argv[1])

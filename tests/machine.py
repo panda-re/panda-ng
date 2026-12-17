@@ -24,6 +24,10 @@ import tempfile
 import threading
 from collections import Counter
 
+PANDA_TEST = dict(area="machines", tier="guest", fixture="none",
+                  arches=["aarch64", "arm", "riscv64", "mips", "mipsel", "ppc"], args=["{arch}"],
+                  timeout=300)
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 from cfg_programs import PROGRAMS  # noqa: E402
 

@@ -12,6 +12,9 @@ import sys
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="osi", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 MAGIC = 0x50616e64
 
 # A static ELF that makes one PANDA hypercall with MAGIC as its first argument, then exits 0.

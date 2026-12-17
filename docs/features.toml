@@ -6,7 +6,10 @@
 #
 # status: supported (tested, meant for users) | experimental (works; interface or coverage still
 # moving) | engine (an engine API that tools such as penguin use, not reached through pandare2).
-# tested_on: where the listed tests have been run, not where the feature could work.
+# Where a feature is tested is not written here: tools/docs/gen.py derives it from each listed
+# test's PANDA_TEST metadata (its arches) and from what .github/workflows runs. Every listed test
+# needs that metadata. A test entry may end with "@arch,arch": only those of the test's arches
+# exercise this feature.
 
 intro = """
 panda-ng is PANDA rebuilt on QEMU 11.1.2: the PANDA runtime (callbacks, plugins, record/replay)
@@ -15,8 +18,9 @@ runs under TCG; KVM runs guests at native speed, and a snapshot can move between
 table lists each feature, how settled it is, and where its tests run; each section below says
 how to use it and which tests and engine patches it rests on.
 
-Guest tests are the `tests/*.py` scripts, run with `tests/run.sh` on the debian-13 and
-ubuntu-24.04 images (see
+Guest tests are the `tests/*.py` scripts: `tests/run.sh` runs the guest suite on the debian-13
+and ubuntu-24.04 images (x86_64, aarch64, riscv64), `tests/busybox.sh` runs tests on small
+busybox guests for 13 arches, and `tests/run` runs any test on any arch its metadata declares (see
 [tests/README.md](https://github.com/panda-re/panda-ng/blob/main/tests/README.md)).
 """
 
@@ -25,7 +29,6 @@ id = "python"
 name = "Python API (pandare2)"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 Start a guest, run commands on its serial console, revert to snapshots, read and write its
 memory and registers, and register callbacks, all from Python. The `Panda` object owns one QEMU
@@ -47,7 +50,6 @@ id = "callbacks"
 name = "Callbacks"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 Run code when the guest translates or executes a block or instruction, reads or writes memory
 (virtual or physical, before or after), takes an exception, or changes address space. The memory
@@ -105,7 +107,6 @@ id = "plugins"
 name = "C and C++ plugins"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 PANDA plugins are shared libraries loaded with `panda.load_plugin(name, args)`. panda-ng ships 12
 (plugins/config.panda); `buildPandaPlugin` in the flake builds your own against the engine's
@@ -121,7 +122,6 @@ id = "multi-engine"
 name = "Several Pandas in one process"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64"]
 summary = """
 A process has one `Panda` per architecture: a second one of an architecture it already has, even
 after the first one's run() has ended, raises `EngineInUseError` instead of crashing. `Panda`s of
@@ -158,8 +158,6 @@ id = "osi"
 name = "Operating system introspection"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc",
-             "ppc64", "loongarch64"]
 summary = """
 Processes, threads, modules, memory mappings and files of a Linux guest, from its kernel's
 symbols (an ISF file, as the test images carry). Use the osi_linux and osi_isf plugins; from
@@ -182,7 +180,6 @@ id = "syscalls"
 name = "System calls"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64", "riscv32", "arm", "i386", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64", "loongarch64"]
 summary = """
 Callbacks on every system call entry and return, with decoded arguments (syscalls2), and on new
 processes (proc_start_linux). On Linux guests the engine recognizes the calls from syscalls2's
@@ -206,8 +203,6 @@ id = "hooks"
 name = "Address hooks"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "loongarch64", "mips", "mipsel",
-             "mips64", "mips64el", "ppc", "ppc64"]
 summary = "Run a callback when the guest reaches an address, optionally only in one address space (the hooks plugin)."
 api = ["plugin:hooks", "c:panda_kernel_func_arg", "c:panda_kernel_func_arg_loc"]
 docs = ["docs/guides/python.md#callbacks", "plugins/hooks/README.md"]
@@ -219,7 +214,6 @@ id = "hypercalls"
 name = "Guest hypercalls"
 status = "supported"
 accel = ["TCG", "KVM"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 A guest program talks to the analysis through a hypercall instruction on every architecture.
 `@panda.hypercall(magic)` handles one in Python; the hypercaller and hypersyscalls plugins
@@ -235,7 +229,6 @@ id = "record-replay"
 name = "Record and replay"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 Record a whole-system execution and replay it deterministically, with compatible observe-only
 callbacks and plugins attached during recording and replay. A run that may record chooses the
@@ -258,7 +251,6 @@ id = "recorded-ram-effects"
 name = "Recorded analysis RAM and register effects"
 status = "experimental"
 accel = ["TCG"]
-tested_on = []
 summary = """
 Enqueue bounded physical RAM and register writes into the existing ordered ND async stream.
 Recording logs the apply-boundary result and bytes; replay applies them without the original
@@ -275,7 +267,6 @@ id = "recorded-hypercall-answers"
 name = "Recorded guest writes"
 status = "experimental"
 accel = ["TCG"]
-tested_on = []
 summary = """
 Change the guest during a recording through the guest-write API: memory, registers, the return
 register and CPUArchState fields (through pointers too, by path). Each write is logged at the
@@ -296,7 +287,6 @@ id = "taint"
 name = "Taint tracking (replay)"
 status = "experimental"
 accel = ["TCG"]
-tested_on = []
 summary = """
 Label guest RAM bytes or registers during a replay and follow their influence through registers,
 CPU state, memory, the kernel and devices, bit by bit. A TCG pass adds shadow ops to each
@@ -334,7 +324,6 @@ id = "snapshots"
 name = "Snapshots"
 status = "supported"
 accel = ["TCG", "KVM"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 Save the whole VM into its qcow2 image and revert to it (`snap`, `revert_sync`), with an
 `after_loadvm` callback after each load. Snapshots load across hosts with different page sizes,
@@ -350,7 +339,6 @@ id = "fast-restore"
 name = "Fast restore"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 Snapshot RAM and device state in host memory and restore only what changed since, for fuzzing
 loops: `panda_fast_snap` and `panda_fast_restore`. Every clock rewinds, the x86 TSC included. A
@@ -369,7 +357,6 @@ id = "fast-coverage"
 name = "Edge coverage for fuzzing"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64"]
 summary = """
 AFL-style edge coverage (`map[cur ^ prev]++`, `prev = cur >> 1`) into a byte map in host memory
 that C and pandare2 read in place, for a fast-restore fuzzing loop: a restore rewinds `prev` and
@@ -387,7 +374,6 @@ id = "process-coverage"
 name = "Per-process block coverage (drcov)"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64", "riscv64", "arm", "mips", "mipsel", "mips64", "mips64el", "ppc", "ppc64", "loongarch64"]
 summary = """
 Which blocks ran, per process, written as drcov v2 files (module table and binary block table,
 which Lighthouse and Cartographer load) with an optional edges CSV. The engine records blocks per
@@ -410,8 +396,6 @@ id = "process-filter"
 name = "Process filters"
 status = "experimental"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el", "ppc",
-             "ppc64", "loongarch64"]
 summary = """
 Up to 64 filters by pid, name, name prefix or exact process (pid, start time). Per vCPU, a mask of
 the filters the current process satisfies, evaluated from the process provider (osi_isf) at task
@@ -442,7 +426,6 @@ id = "kvm"
 name = "KVM"
 status = "experimental"
 accel = ["KVM"]
-tested_on = ["x86_64 (by hand)", "aarch64 (by hand)"]
 summary = """
 Run x86_64 and arm64 guests under KVM at native speed, with guest hypercalls and port I/O
 reaching the host, hardware breakpoints, and plugin memory accesses that page in what the guest
@@ -459,7 +442,6 @@ id = "kvm-tcg"
 name = "Moving a running guest between KVM and TCG"
 status = "experimental"
 accel = ["KVM", "TCG"]
-tested_on = ["x86_64 (by hand)", "aarch64 (by hand)"]
 summary = """
 Boot under KVM, snapshot (savevm or migrate to a file), and load the snapshot under TCG to
 analyse it, or the other way round; x86_64, and aarch64 with its GIC. The snapshot can move
@@ -479,13 +461,12 @@ id = "faulting-access"
 name = "Memory access that pages in"
 status = "engine"
 accel = ["TCG", "KVM"]
-tested_on = ["x86_64", "aarch64"]
 summary = """
 Plugin reads and writes of guest virtual memory that fault the page in through the guest kernel
 when it isn't mapped yet, singly or batched, on TCG and x86_64 KVM.
 """
 api = ["c:qemu_plugin_read_memory_vaddr_fault", "c:qemu_plugin_access_memory_vaddr_fault"]
-tests = ["engine/tests/guest/run.sh", "engine/tests/guest/kvm.sh"]
+tests = ["engine/tests/guest/full.sh", "engine/tests/guest/kvm.sh"]
 patches = ["0013-0017", "0031", "0033"]
 
 [[feature]]
@@ -493,7 +474,6 @@ id = "guest-write-user"
 name = "Guest writes with the task's own permissions"
 status = "engine"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64"]
 summary = """
 Write guest virtual memory only where the running task's own user-mode store could, without a
 fault: never a read-only page, a read-only file's page cache, the shared zero page or a
@@ -510,8 +490,6 @@ id = "syscall-injection"
 name = "System calls injected into a task"
 status = "engine"
 accel = ["TCG"]
-tested_on = ["x86_64", "i386", "aarch64", "arm", "riscv64", "mipsel", "mips", "mips64el", "mips64",
-             "ppc", "ppc64", "ppc64le", "loongarch64"]
 summary = """
 A task makes a sequence of system calls the host chooses, one at a time, at its next user-mode
 boundary, and then goes on with its own registers. Python generators choose the calls
@@ -545,7 +523,6 @@ id = "engine-hooks"
 name = "Translation-time hooks and register pointers"
 status = "engine"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64"]
 summary = """
 Call a function when execution reaches an address, decided at translation time (6-26 ns per
 hit), and read registers through stable pointers instead of the register API.
@@ -559,14 +536,13 @@ id = "syscall-trap"
 name = "Syscall trap and host-side introspection"
 status = "engine"
 accel = ["TCG"]
-tested_on = ["x86_64", "aarch64"]
 summary = """
 Trap guest system calls in the engine, serve them to a plugin consumer, read process state
 host-side from the kernel's symbols, and redirect the guest from a syscall entry.
 """
 limits = "Native syscall trap events require TCG; symbol presence does not establish KVM support. Checked lifetime/child-birth correlation and current consumer admission remain incomplete."
 api = ["c:qemu_plugin_set_pc"]
-tests = ["engine/tests/guest/sctest.sh", "engine/tests/guest/setpctest.sh"]
+tests = ["engine/tests/guest/sctest.sh tfunc sctrap @x86_64,aarch64", "engine/tests/guest/setpctest.sh"]
 patches = ["0019", "0032"]
 
 [[feature]]
@@ -588,7 +564,6 @@ id = "machines"
 name = "Custom machines and modules"
 status = "supported"
 accel = ["TCG"]
-tested_on = ["arm", "aarch64"]
 summary = """
 Describe a board in Python (`MachineBuilder`) or load one as a panda module (`-module PATH`,
 `-M PATH:NAME`); `mkBoard` in the flake builds a module against the engine. Modules are checked

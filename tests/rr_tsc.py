@@ -31,6 +31,9 @@ import tempfile
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13", arches=["x86_64"],
+                  args=["{fixture}", "{work}"])
+
 REFUSED = "replay it with -accel tcg,rr-ready=on"
 CMD = "cat /proc/uptime; echo rrtsc-$((6*7))"
 

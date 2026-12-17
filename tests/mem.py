@@ -36,6 +36,9 @@ from collections import Counter
 from testlib import Checks, MAGIC, hypercall_args, in_program, progress, read_quads, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="mem", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 LABELS = ["buf", "src16", "mw1", "mw2", "mw3", "mw4", "mr5", "mw5", "mr1", "mr2", "mr3", "mr4",
           "mpf", "fresh", "m0", "hc2"]
 SRC16 = b"0123456789abcdef"

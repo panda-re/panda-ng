@@ -21,6 +21,9 @@ import threading
 from pandare2 import Panda
 from pandare2.qcows_internal import Qcows
 
+PANDA_TEST = dict(area="mem", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 RAM_BASE = {"x86_64": 0, "aarch64": 0x40000000, "riscv64": 0x80000000}
 
 

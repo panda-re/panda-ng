@@ -28,6 +28,9 @@ from testlib import Checks, progress
 from pandare2 import Panda
 from pandare2.callbacks import ABORTS, NO_CALL_SITE
 
+PANDA_TEST = dict(area="callbacks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 panda = Panda(generic=sys.argv[1])
 arch = panda.arch_name
 ffi = panda.ffi

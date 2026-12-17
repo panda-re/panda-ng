@@ -17,6 +17,9 @@ import os
 import sys
 from collections import Counter
 
+PANDA_TEST = dict(area="api", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 from api_programs import PROGRAMS  # noqa: E402
 

@@ -14,6 +14,7 @@
 #  8. symbol binding (B4): the module's own qemu_get_thread_id() (an engine function's name) is
 #     not exported and the module calls its own copy (the guest reads SELF=4d4f4453).
 # Prints PASS/FAIL per check; exit status 1 if any failed.
+# PANDA_TEST = dict(area="machines", tier="guest", arches=["aarch64"])
 set -u
 BUILD=$(cd "$1" && pwd); SDK=$(cd "$2" && pwd); OUT=${3:-$(mktemp -d)}; mkdir -p "$OUT"
 H=$(cd "$(dirname "$0")" && pwd)

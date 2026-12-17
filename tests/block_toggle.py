@@ -35,6 +35,9 @@ from collections import Counter
 from testlib import Checks, progress, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="callbacks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 RUNS = 16
 PROBES = 3000
 MIN_TOGGLES = 100

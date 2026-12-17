@@ -7,6 +7,8 @@ import sys
 
 from pandare2 import MachineBuilder, Panda
 
+PANDA_TEST = dict(area="machines", tier="harness", needs=["pandare2"])
+
 checks = []
 
 

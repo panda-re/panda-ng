@@ -27,6 +27,9 @@ import tempfile
 
 from testlib import Checks, MAGIC, hypercall_args, in_program, progress, upload
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], args=["{fixture}", "{work}"])
+
 
 def child(mode, image, name, out, with_cbs):
     from pandare2 import Panda
@@ -93,9 +96,11 @@ def child(mode, image, name, out, with_cbs):
             panda.libpanda.qemu_plugin_set_pc(0)
         if not panda.libpanda.rr_on():
             return
-        # RRCB_NO_ICOUNT=1: don't read the instruction count here (riscv64/aarch64 record aborts on it,
-        # see the report); the other checks still compare record and replay.
-        icount = None if os.environ.get("RRCB_NO_ICOUNT") else panda.rr_get_guest_instr_count()
+        # RRCB_NO_ICOUNT=1 (the default off x86_64): don't read the instruction count here
+        # (riscv64/aarch64 record aborts on it, see the report); the other checks still compare
+        # record and replay.
+        icount = (None if os.environ.get("RRCB_NO_ICOUNT", "" if panda.arch_name == "x86_64" else "1")
+                  else panda.rr_get_guest_instr_count())
         seen["hc"].append((op, icount))
         if guard and op == 1:
             exercise(panda, cpu, seen['guard'])

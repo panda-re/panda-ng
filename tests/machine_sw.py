@@ -10,6 +10,9 @@ import subprocess
 import sys
 import threading
 
+PANDA_TEST = dict(area="machines", tier="guest", fixture="none", arches=["aarch64", "riscv64"],
+                  args=["{arch}"], timeout=300)
+
 MAGIC = 0x50616e64
 BASE = 0x1000_0000
 # MAGIC in x0/a0 and x8/a7, 7 in x1/a1, the hypercall, then a branch to itself.

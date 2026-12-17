@@ -17,6 +17,9 @@ from collections import Counter, defaultdict
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="callbacks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 CF_PCREL = 0x00020000
 # Guest time from instructions (as tests/blocks.py): with Python callbacks on every block and time
 # following the host, timer ticks and the scheduling they cause take all of the slowed guest's time

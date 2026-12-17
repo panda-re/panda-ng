@@ -33,6 +33,9 @@ import threading
 import sys
 from time import perf_counter
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 from adbits_programs import PROGRAMS  # noqa: E402
 

@@ -19,6 +19,9 @@ import tempfile
 
 from testlib import Checks, MAGIC, progress, upload
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], args=["{fixture}", "{work}"])
+
 N = 16
 PLUGIN_RET = 0x77
 

@@ -22,6 +22,9 @@ import sys
 from testlib import Checks, in_program, progress, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="syscalls", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], plugins=["syscalls2"])
+
 AT_FDCWD, R_OK, AT_EACCESS, AT_SYMLINK_NOFOLLOW = -100, 4, 0x200, 0x100
 RSEQ_SIG, ENOENT = 0x53053053, 2
 CLONE_VM, CLONE_VFORK, SIGCHLD = 0x100, 0x4000, 17

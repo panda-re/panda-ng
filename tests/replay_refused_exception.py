@@ -31,6 +31,9 @@ import tempfile
 
 from testlib import Checks
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13", arches=["x86_64", "aarch64"],
+                  args=["{fixture}", "{work}"])
+
 INSTR, EXCEPTION = 0, 2
 DIAGNOSTIC = re.compile(r"replay: diverged at instruction (\d+): the guest raised exception (\d+) "
                         r"at pc (0x[0-9a-f]+), but the recording has (\d+) more instructions "

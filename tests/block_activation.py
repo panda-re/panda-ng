@@ -13,6 +13,9 @@ import cffi
 import os
 import sys
 
+PANDA_TEST = dict(area="callbacks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 from blocks_programs import PROGRAMS
 from pandare2 import Panda

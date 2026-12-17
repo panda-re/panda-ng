@@ -15,6 +15,9 @@ import tempfile
 
 from testlib import Checks, progress
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13", arches=["x86_64", "aarch64"],
+                  args=["{fixture}", "{work}"])
+
 
 def rejected(call, error):
     try:

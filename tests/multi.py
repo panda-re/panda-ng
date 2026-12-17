@@ -28,7 +28,8 @@ import tempfile
 import threading
 import time
 
-PANDA_TEST = dict(area="api", tier="harness", needs=["pandare2"], nix_check="pandare2-multi")
+PANDA_TEST = dict(area="api", tier="harness", needs=["pandare2"], nix_check="pandare2-multi",
+                  covers=["x86_64", "aarch64"])
 
 A, B = "x86_64", "aarch64"
 MACHINE = {"aarch64": ["-M", "virt", "-cpu", "max"]}
