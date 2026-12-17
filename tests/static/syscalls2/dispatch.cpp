@@ -26,7 +26,8 @@ Profile profiles[PROFILE_LAST];
 bool load_info = false;
 static int info_loads;
 void sysinfo_load(int) { ++info_loads; }
-target_ulong syscalls_get_id(CPUState *) { return 0x123000; }
+static target_ulong cur_asid = 0x123000;
+target_ulong syscalls_get_id(CPUState *) { return cur_asid; }
 syscalls2_vcpu_t syscalls2_vcpus[SYSCALLS2_VCPUS];
 static bool engine_mode;
 #define SC2_NB 1024
@@ -35,6 +36,11 @@ static int engine_abi[SC2_NABI] = { 10, 11 };
 static ProfileType engine_profile[SC2_NABI] = { PROFILE_LINUX_X64, PROFILE_LINUX_X86_INT80 };
 static uint8_t engine_want[SC2_NABI][SC2_NB + 1];
 static uint64_t sc2_slow_word(CPUState *, unsigned) { return 0; }
+// the shared_child calls (clone, fork, vfork, clone3; i386 fork, clone, vfork, clone3)
+static bool sc2_asid_kept(unsigned abi, int64_t no) {
+    return abi == 0 ? no == 56 || no == 57 || no == 58 || no == 435
+                    : no == 2 || no == 120 || no == 190 || no == 435;
+}
 
 // --- the stub engine ------------------------------------------------------------------------
 static std::map<std::pair<int, int64_t>, uint32_t> want;        // (handle, nr): want
@@ -84,7 +90,6 @@ struct Call {
         if (r != routes.end()) r->second.fn[1](r->second.ctx, &cpu, c, v, flags);
         else engine_call(nullptr, &cpu, c, v, flags);
     }
-    const syscall_ctx_t *ctx() { return &((sc2_data *)c->data)->ctx; }
 };
 
 static uint32_t w(int abi, int64_t nr) { return want.count({engine_abi[abi], nr}) ? want[{engine_abi[abi], nr}] : 0; }
@@ -234,7 +239,7 @@ static void tests() {
     CHECK(keeps == 1 && keep_last == false && w(0, 0) == PANDA_SYSCALL_WANT_ENTRY);
     ppp_remove_cb_on_sys_read_enter(read_enter_unsub);
 
-    // context callbacks: the context built in the call's data, kept for its return
+    // context callbacks: the context built at each delivery; a return's from the engine's record
     reset_counts();
     ppp_add_cb_on_all_sys_enter2(enter2);
     Call x(0, 435, { 0x7000, 88 });                                 // clone3: double return
@@ -245,16 +250,28 @@ static void tests() {
     uint32_t v32; memcpy(&v32, e2_ctx.args[1], 4); CHECK(v32 == 88);
     ppp_remove_cb_on_all_sys_enter2(enter2);
     ppp_add_cb_on_all_sys_return2(return2);
-    CHECK(w(0, 3) == (PANDA_SYSCALL_WANT_ENTRY | PANDA_SYSCALL_WANT_RETURN));
+    CHECK(w(0, 3) == PANDA_SYSCALL_WANT_RETURN && w(1, 6) == PANDA_SYSCALL_WANT_RETURN);
     Call y(1, 6, { 4 }, true);                                       // i386 close, kept
-    y.enter();
-    CHECK(((sc2_data *)y.c->data)->mark == SC2_MARK(y.c));          // built at the entry
     y.ret();
-    CHECK(n_r2 == 1 && r2_ctx.no == 6 && r2_ctx.profile == PROFILE_LINUX_X86_INT80);
-    Call z(0, 3, { 4 }, true);                                       // kept, entry not seen
+    CHECK(!SC2_STASHED(y.c));                                        // nothing at the entry
+    CHECK(n_r2 == 1 && r2_ctx.no == 6 && r2_ctx.profile == PROFILE_LINUX_X86_INT80 &&
+          r2_ctx.asid == 0x123000 && r2_ctx.retaddr == 0x401002);
+    memcpy(&v32, r2_ctx.args[0], 4); CHECK(v32 == 4);
+    Call z(0, 3, { 4 }, true);
     z.ret();
-    CHECK(n_r2 == 2 && r2_ctx.no == 3);                              // built at the return
+    CHECK(n_r2 == 2 && r2_ctx.no == 3);
+    // a shared_child call: its asid taken at the entry, for its child's first return
+    CHECK(w(0, 56) == (PANDA_SYSCALL_WANT_ENTRY | PANDA_SYSCALL_WANT_RETURN));
+    Call cl(0, 56, { 0x11, 0x22 }, true);
+    cl.enter();
+    CHECK(SC2_STASHED(cl.c) && n_e2 == 1);
+    cur_asid = 0x456000;                                              // the child's
+    cl.ret(PANDA_SYSCALL_RETURN | PANDA_SYSCALL_CHILD);
+    CHECK(n_r2 == 3 && r2_ctx.no == 56 && r2_ctx.asid == 0x123000);
+    memcpy(&v, r2_ctx.args[1], 8); CHECK(v == 0x22);
+    cur_asid = 0x123000;
     ppp_remove_cb_on_all_sys_return2(return2);
+    CHECK(w(0, 56) == 0);
 
     // unknown numbers only; numbers from SC2_NB on looked up
     reset_counts();
