@@ -25,7 +25,9 @@ from testlib import Checks
 from testmachine import Agent, Machine
 
 PANDA_TEST = dict(area="syscalls", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64"], plugins=["syscalls2", "sc2_probe"], timeout=600)
+                  arches=["x86_64", "aarch64", "riscv32", "riscv64", "mipsel", "mips", "mips64el",
+                          "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  plugins=["syscalls2", "sc2_probe"], timeout=600)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
