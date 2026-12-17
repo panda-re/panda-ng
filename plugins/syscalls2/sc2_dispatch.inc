@@ -393,6 +393,8 @@ enum {
     SC2_S_CTX = 1u << 2,                    /* a kept call's return needs its entry's context */
     SC2_S_GEN = 1u << 3,                    /* not argument k in word k (pairs, the stack, more
                                              * than 6): sc2_decode, not sc2_decode_fast */
+    SC2_S_RAWE = 1u << 4,                   /* the raw tier wants its entries */
+    SC2_S_RAWR = 1u << 5,                   /* the raw tier wants its returns */
 };
 struct sc2_slot {
     const sc2_sys *sys;
@@ -553,8 +555,8 @@ static void SC2_HOT sc2_ctx_build(CPUState *cpu, const PandaSyscallCall *c, cons
 static inline bool sc2_keep_of(const sc2_slot *s)
 {
     return !(s->sys->flags & SC2_F_NORET) &&
-           (sc2_get(SC2_LIST(s->name, SC2_RETURN)) || sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)) ||
-            sc2_get(SC2_XLIST(SC2_L_RETURN2)));
+           ((s->flags & SC2_S_RAWR) || sc2_get(SC2_LIST(s->name, SC2_RETURN)) ||
+            sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)) || sc2_get(SC2_XLIST(SC2_L_RETURN2)));
 }
 static inline bool sc2_needs_ctx(const sc2_slot *s)
 {
@@ -563,18 +565,26 @@ static inline bool sc2_needs_ctx(const sc2_slot *s)
 }
 
 /* ### Engine wants ####################################################### */
-/* What the engine is to deliver of ABI @a's index @i, from the subscriptions */
+/* The raw tier's directions (SC2_S_RAWE, SC2_S_RAWR) of ABI @a's index @i */
+static uint8_t sc2_raw_want(unsigned a, unsigned i)
+{
+    return (sc2_get(SC2_XLIST(SC2_L_ENTER_RAW)) ? SC2_S_RAWE : 0) |
+           (sc2_get(SC2_XLIST(SC2_L_RETURN_RAW)) ? SC2_S_RAWR : 0);
+}
+
+/* What the engine is to deliver of ABI @a's index @i, from the subscriptions (the slot's raw
+ * flags are up to date) */
 static uint8_t sc2_want_of(unsigned a, unsigned i)
 {
     const sc2_slot *s = &sc2_slots[a][i];
     bool e = sc2_get(SC2_XLIST(SC2_L_ALL_ENTER)) || sc2_get(SC2_XLIST(SC2_L_ENTER2)) ||
-             sc2_npre.load(std::memory_order_relaxed);
+             sc2_npre.load(std::memory_order_relaxed) || (s->flags & SC2_S_RAWE);
     bool r;
 
     if (s->flags & SC2_S_OVER) {
         /* unknown numbers, and the tables' numbers from SC2_NB on */
         r = sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)) || sc2_get(SC2_XLIST(SC2_L_RETURN2)) ||
-            sc2_get(SC2_LIST(0, SC2_RETURN));
+            sc2_get(SC2_LIST(0, SC2_RETURN)) || (s->flags & SC2_S_RAWR);
         e = e || sc2_get(SC2_LIST(0, SC2_ENTER)) || (r && sc2_get(SC2_XLIST(SC2_L_RETURN2)));
         for (unsigned n = 1; n < SC2_N_COUNT; n++) {
             if (sc2_name_over[n]) {
@@ -591,12 +601,13 @@ static uint8_t sc2_want_of(unsigned a, unsigned i)
 
 static void sc2_want_update(unsigned a, unsigned i)
 {
-    uint8_t w = sc2_want_of(a, i);
     sc2_slot *s = &sc2_slots[a][i];
 
+    s->flags = (s->flags & ~(SC2_S_RAWE | SC2_S_RAWR)) | sc2_raw_want(a, i);
     if (!(s->flags & SC2_S_OVER)) {
         s->flags = (s->flags & ~SC2_S_CTX) | (sc2_needs_ctx(s) ? SC2_S_CTX : 0);
     }
+    uint8_t w = sc2_want_of(a, i);
 
     if (engine_want[a][i] != w) {
         engine_want[a][i] = w;
@@ -757,6 +768,27 @@ static void SC2_HOT __attribute__((noinline)) sc2_e_after(CPUState *cpu, PandaSy
     }
 }
 
+/* The raw tier: the engine's call, return value and flags, and the number's syscall_info_t */
+static void SC2_HOT __attribute__((noinline)) sc2_raw(CPUState *cpu, PandaSyscallCall *c,
+                                              const sc2_slot *s, int64_t ret, uint32_t flags,
+                                              unsigned dir)
+{
+    const sc2_list *L = sc2_get(SC2_XLIST(dir == SC2_ENTER ? SC2_L_ENTER_RAW : SC2_L_RETURN_RAW));
+    const syscall_info_t *info = sc2_slot_info(s, c);
+
+    if (L) {
+        const sc2_ent *e = L->e, *end = e + L->n;
+
+        do {
+            if (likely(!e->inv)) {
+                ((sc2_plain_raw)e->fn)(cpu, c, ret, flags, info);
+            } else {
+                ((sc2_inv_raw)e->inv)(e->fn, e->ctx, cpu, c, ret, flags, info);
+            }
+        } while (++e < end);
+    }
+}
+
 /* An entry's callbacks, when something wants every call but one plain on_all_sys_enter */
 static void SC2_HOT __attribute__((noinline)) sc2_e_full(CPUState *cpu, PandaSyscallCall *c,
                                                  const sc2_slot *s)
@@ -799,6 +831,9 @@ static void SC2_HOT __attribute__((noinline)) sc2_e(void *slot, CPUState *cpu, P
             f(cpu, c->pc, (target_ulong)(int)c->nr);
         }
     }
+    if (s->flags & SC2_S_RAWE) {
+        sc2_raw(cpu, c, s, ret, flags, SC2_ENTER);
+    }
     sv->call = nullptr;
     if (unlikely(__atomic_load_n(&sv->changed, __ATOMIC_ACQUIRE) | (s->flags & SC2_S_CTX))) {
         sc2_e_after(cpu, c, s, sv->changed);
@@ -834,7 +869,21 @@ static void SC2_HOT __attribute__((noinline)) sc2_r_full(CPUState *cpu, PandaSys
     }
 }
 
-/* A return: @slot as sc2_e's. Not a restarted call (a new entry follows) or execve's end. */
+/* A restarted call's return (a new entry follows) or execve's end: the raw tier's only */
+static void SC2_HOT __attribute__((noinline)) sc2_r_raw_only(CPUState *cpu, PandaSyscallCall *c,
+                                                     const sc2_slot *s, int64_t ret,
+                                                     uint32_t flags)
+{
+    syscalls2_vcpu_t *sv = SYSCALLS2_VCPU(cpu);
+
+    sv->call = c;
+    sv->flags = flags;
+    sc2_raw(cpu, c, s, ret, flags, SC2_RETURN);
+    sv->call = nullptr;
+}
+
+/* A return: @slot as sc2_e's. A restarted call (a new entry follows) or execve's end goes to the
+ * raw tier only. */
 static void SC2_HOT __attribute__((noinline)) sc2_r(void *slot, CPUState *cpu, PandaSyscallCall *c,
                                                     int64_t ret, uint32_t flags)
 {
@@ -842,6 +891,9 @@ static void SC2_HOT __attribute__((noinline)) sc2_r(void *slot, CPUState *cpu, P
     const sc2_list *L;
 
     if (unlikely(flags & (PANDA_SYSCALL_RESTART | PANDA_SYSCALL_ENDED))) {
+        if (s->flags & SC2_S_RAWR) {
+            sc2_r_raw_only(cpu, c, s, ret, flags);
+        }
         return;
     }
     syscalls2_vcpu_t *sv = SYSCALLS2_VCPU(cpu);
@@ -859,19 +911,24 @@ static void SC2_HOT __attribute__((noinline)) sc2_r(void *slot, CPUState *cpu, P
             f(cpu, c->pc + c->len, (target_ulong)(int)c->nr);
         }
     }
+    if (s->flags & SC2_S_RAWR) {
+        sc2_raw(cpu, c, s, ret, flags, SC2_RETURN);
+    }
     sv->call = nullptr;
 }
 
 /* A number from SC2_NB on (or negative): its entry looked up */
-static void SC2_HOT __attribute__((noinline)) sc2_over(CPUState *cpu, PandaSyscallCall *c, uint32_t flags)
+static void SC2_HOT __attribute__((noinline)) sc2_over(CPUState *cpu, PandaSyscallCall *c, int64_t ret,
+                                               uint32_t flags)
 {
     sc2_slot s = sc2_slot_of(c->abi, c->nr);
 
+    s.flags |= sc2_slots[c->abi][SC2_NB].flags & (SC2_S_RAWE | SC2_S_RAWR);
     s.flags |= sc2_needs_ctx(&s) ? SC2_S_CTX : 0;
     if (flags & PANDA_SYSCALL_RETURN) {
-        sc2_r(&s, cpu, c, 0, flags);
+        sc2_r(&s, cpu, c, ret, flags);
     } else {
-        sc2_e(&s, cpu, c, 0, flags);
+        sc2_e(&s, cpu, c, ret, flags);
     }
 }
 
@@ -879,7 +936,7 @@ static void SC2_HOT __attribute__((noinline)) sc2_over(CPUState *cpu, PandaSysca
 static void SC2_HOT sc2_over_route(void *opaque, CPUState *cpu, PandaSyscallCall *c, int64_t ret,
                                    uint32_t flags)
 {
-    sc2_over(cpu, c, flags);
+    sc2_over(cpu, c, ret, flags);
 }
 
 static void SC2_HOT engine_call(void *opaque, CPUState *cpu, PandaSyscallCall *c, int64_t ret,
@@ -889,7 +946,7 @@ static void SC2_HOT engine_call(void *opaque, CPUState *cpu, PandaSyscallCall *c
     const sc2_slot *s = &sc2_slots[c->abi][i];
 
     if (unlikely(s->flags & SC2_S_OVER)) {
-        sc2_over(cpu, c, flags);
+        sc2_over(cpu, c, ret, flags);
     } else if (!flags) {
         sc2_e((void *)s, cpu, c, ret, flags);  /* an entry */
     } else {

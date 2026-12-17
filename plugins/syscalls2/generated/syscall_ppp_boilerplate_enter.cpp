@@ -23277,5 +23277,6 @@ SC2_SHIM(on_sys_writev_enter, SC2_N_sys_writev, SC2_ENTER)
 SC2_SHIM_NR(on_unknown_sys_enter, SC2_N_unknown, SC2_ENTER)
 SC2_SHIM_ALL(on_all_sys_enter, SC2_L_ALL_ENTER)
 SC2_SHIM_CTX(on_all_sys_enter2, SC2_L_ENTER2)
+SC2_SHIM_RAW(on_all_sys_enter_raw, SC2_L_ENTER_RAW)
 
 /* vim: set tabstop=4 softtabstop=4 noexpandtab ft=cpp: */

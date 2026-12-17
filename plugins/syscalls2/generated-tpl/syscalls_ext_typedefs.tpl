@@ -69,4 +69,16 @@ PPP_CB_TYPEDEF(void, on_unknown_sys_enter, CPUState *cpu, target_ulong pc, targe
 PPP_CB_TYPEDEF(void, on_unknown_sys_return, CPUState *cpu, target_ulong pc, target_ulong callno);
 // END_PYPANDA_NEEDS_THIS -- do not delete this comment!
 
+/*
+ * The raw tier: every call as the engine delivers it (panda/syscall-pair.h), without a
+ * syscall_ctx_t. @call is the engine's record (number, the six argument words captured at the
+ * entry, pc, task key, vCPU, id), valid during the callback only; @ret the return value (0 at an
+ * entry); @flags the engine's delivery flags (PANDA_SYSCALL_RETURN, RESTART, ERROR, MOVED, CHILD,
+ * ENDED); @info the number's syscall_info_t with load-info, else NULL. Returns flagged RESTART or
+ * ENDED are delivered here, and nowhere else. Linux guests on the engine's targets only.
+ */
+struct PandaSyscallCall;
+PPP_CB_TYPEDEF(void, on_all_sys_enter_raw, CPUState *cpu, const struct PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info);
+PPP_CB_TYPEDEF(void, on_all_sys_return_raw, CPUState *cpu, const struct PandaSyscallCall *call, int64_t ret, uint32_t flags, const syscall_info_t *info);
+
 /* vim: set tabstop=4 softtabstop=4 noexpandtab ft=cpp: */
