@@ -101,6 +101,8 @@ typedef struct ScVcpu {
     PandaSyscallCall *slot;             /* its delivery slot for entries not kept */
     uint64_t fail_base;                 /* WORD: the base the resolver last failed for */
     uint64_t retry;                     /* WORD: slow returns before the resolver runs again */
+    uint32_t entry_st;                  /* the entry being delivered (SC_ENTRY_*, below) */
+    PandaSyscallCall *entry_call;
     PandaSyscallStats st;
 } QEMU_ALIGNED(256) ScVcpu;             /* a power of two: indexed with a shift */
 
@@ -188,13 +190,15 @@ typedef struct ScState {
 extern ScState *sc G_GNUC_INTERNAL;
 
 /*
- * The entry being delivered on this thread from a translated trap site (panda_inject_hold):
- * panda_sc_entry_st is SC_ENTRY_ON during the delivery, with SC_ENTRY_HELD once a callback held
- * the call, and PANDA_SYSCALL_RESUMED when the call is a held one made now. Outside: 0.
+ * The entry being delivered on a vCPU from a translated trap site (panda_inject_hold), in its
+ * ScVcpu (not thread-local: a dlopened library's TLS costs a __tls_get_addr call per access):
+ * entry_st is SC_ENTRY_ON during the delivery, with SC_ENTRY_HELD once a callback held the call,
+ * and PANDA_SYSCALL_RESUMED when the call is a held one made now. Outside: 0. entry_call is the
+ * call delivered.
  */
 enum { SC_ENTRY_ON = 1, SC_ENTRY_HELD = 2 };
-extern __thread uint32_t panda_sc_entry_st;
-extern __thread PandaSyscallCall *panda_sc_entry_call;
+uint32_t *panda_sc_entry_st_of(CPUState *cpu);              /* (inject.c's) */
+PandaSyscallCall *panda_sc_entry_call_of(CPUState *cpu);
 /* inject.c: threads let go after a hold, whose next entry is the held call's (0: none) */
 extern uint32_t panda_inject_resumed_n;
 uint32_t panda_inject_resumed_take(CPUState *cpu, uint64_t pc);
@@ -252,12 +256,14 @@ static inline QEMU_ALWAYS_INLINE void sc_deliver(ScAbi *A, CPUState *cpu, PandaS
     R->fn[flags & PANDA_SYSCALL_RETURN](R->ctx, cpu, c, ret, flags);
 }
 
-/* An entry's delivery (panda_sc_entry_call names it for panda_inject_hold) */
+/* An entry's delivery (entry_call names it for panda_inject_hold) */
 static inline QEMU_ALWAYS_INLINE void sc_deliver_entry(ScAbi *A, CPUState *cpu,
                                                        PandaSyscallCall *c)
 {
-    panda_sc_entry_call = c;
-    sc_deliver(A, cpu, c, 0, panda_sc_entry_st & PANDA_SYSCALL_RESUMED);
+    ScVcpu *v = sc_vcpu(sc, cpu);
+
+    v->entry_call = c;
+    sc_deliver(A, cpu, c, 0, v->entry_st & PANDA_SYSCALL_RESUMED);
 }
 
 /* --- Architecture ------------------------------------------------------------------------ */

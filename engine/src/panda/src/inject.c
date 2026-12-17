@@ -1448,24 +1448,26 @@ out:
     complete(&d);
 }
 
-/* syscall-pair.c: the entry being delivered on this thread */
-extern __thread uint32_t panda_sc_entry_st;
-extern __thread PandaSyscallCall *panda_sc_entry_call;
+/* syscall-pair.c: the entry being delivered on a vCPU */
+uint32_t *panda_sc_entry_st_of(CPUState *cpu);
+PandaSyscallCall *panda_sc_entry_call_of(CPUState *cpu);
 #define SC_ENTRY_ON 1       /* as syscall-pair-int.h's */
 #define SC_ENTRY_HELD 2
 
 int panda_inject_entry_state(void)
 {
-    if (!(panda_sc_entry_st & SC_ENTRY_ON) || !panda_sc_entry_call) {
+    uint32_t *st = panda_sc_entry_st_of(current_cpu);
+
+    if (!st || !(*st & SC_ENTRY_ON) || !panda_sc_entry_call_of(current_cpu)) {
         return 0;
     }
-    return panda_sc_entry_st & PANDA_SYSCALL_RESUMED ? 2 : 1;
+    return *st & PANDA_SYSCALL_RESUMED ? 2 : 1;
 }
 
 int panda_inject_hold(CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn next,
                       panda_inject_done_fn done, void *opaque, uint64_t *id)
 {
-    PandaSyscallCall *c = panda_sc_entry_call;
+    PandaSyscallCall *c = panda_sc_entry_call_of(current_cpu);
     uint64_t sp;
     Session *s;
     int abi, r;
@@ -1479,7 +1481,7 @@ int panda_inject_hold(CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn n
     if (!cpu || cpu != current_cpu) {
         return PANDA_INJECT_ENOTHERE;
     }
-    if (panda_sc_entry_st & SC_ENTRY_HELD) {
+    if (*panda_sc_entry_st_of(cpu) & SC_ENTRY_HELD) {
         return PANDA_INJECT_EBUSY;
     }
     inject_init();
@@ -1509,7 +1511,7 @@ int panda_inject_hold(CPUState *cpu, uint64_t timeout_ns, panda_inject_next_fn n
 #endif
     r = submit_common(s, timeout_ns, id);
     if (r == PANDA_INJECT_QUEUED) {
-        panda_sc_entry_st |= SC_ENTRY_HELD;
+        *panda_sc_entry_st_of(cpu) |= SC_ENTRY_HELD;
         qemu_mutex_lock(&lock);
         st.holds++;
         qemu_mutex_unlock(&lock);
