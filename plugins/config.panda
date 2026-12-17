@@ -11,4 +11,5 @@ osi_isf
 proc_start_linux
 rust_skeleton
 syscalls2
+syscalls_logger
 sc2_probe

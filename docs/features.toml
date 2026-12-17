@@ -187,16 +187,17 @@ ABI declarations and pairs each return with its call by task (panda/syscall-pair
 comes from the task locator linux_task registers (panda/task-locator.h).
 """
 limits = "The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU)."
-api = ["plugin:syscalls2", "plugin:proc_start_linux", "plugin:linux_task",
+api = ["plugin:syscalls2", "plugin:proc_start_linux", "plugin:linux_task", "plugin:syscalls_logger",
        "c:panda_syscall_abi_declare", "c:panda_task_locator_register", "c:panda_task_current",
        "c:panda_current_task_id"]
 docs = ["docs/guides/plugins.md#using-a-plugin-from-python", "plugins/syscalls2/README.md",
+        "plugins/syscalls_logger/README.md",
         "plugins/linux_task/README.md", "docs/design/syscall-pairing.md"]
 tests = ["tests/guest.py", "tests/syscalls.py", "tests/syscalls_smp.py", "tests/syscall_truth.py",
          "tests/syscall_races.py", "tests/syscall_pressure.py", "tests/syscall_evict_age.py",
          "tests/syscall_unload.py", "tests/syscall_rr.py", "tests/syscall_skip.py",
          "tests/syscall_gaps.py", "tests/syscalls_kvm.py", "tests/syscall_pair_tcg.py", "tests/task_locator.py", "tests/task_key.py",
-         "tests/syscalls2_raw.py"]
+         "tests/syscalls2_raw.py", "tests/syscalls_logger.py"]
 patches = ["0102"]
 
 [[feature]]
