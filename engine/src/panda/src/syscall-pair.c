@@ -574,15 +574,29 @@ void panda_sc_enter_c(CPUState *cpu, unsigned form, uint64_t pc, uint32_t len)
     }
 }
 
-__thread uint32_t panda_sc_entry_st;
-__thread PandaSyscallCall *panda_sc_entry_call;
+/* The entry being delivered on @cpu (inject.c's panda_inject_hold): its SC_ENTRY_* state, and
+ * the call (NULL: none) */
+uint32_t *panda_sc_entry_st_of(CPUState *cpu)
+{
+    ScState *P = qatomic_read(&sc);
+
+    return P && cpu ? &sc_vcpu(P, cpu)->entry_st : NULL;
+}
+
+PandaSyscallCall *panda_sc_entry_call_of(CPUState *cpu)
+{
+    ScState *P = qatomic_read(&sc);
+
+    return P && cpu ? sc_vcpu(P, cpu)->entry_call : NULL;
+}
 
 /* After a delivery whose callback held the call: it is not made now, so it has no return */
 void panda_sc_hold_end(CPUState *cpu)
 {
-    PandaSyscallCall *c = panda_sc_entry_call;
+    ScVcpu *v = sc_vcpu(sc, cpu);
+    PandaSyscallCall *c = v->entry_call;
 
-    panda_sc_entry_call = NULL;
+    v->entry_call = NULL;
     if (c && c->keytype != PANDA_TASK_KEY_NONE) {
         panda_syscall_keep(cpu, c, false);
     }

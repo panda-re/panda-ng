@@ -130,6 +130,7 @@ static inline QEMU_ALWAYS_INLINE void sc_enter_k(const bool std,
                                                  CPUArchState *env, uint32_t wl, int64_t nr)
 {
     uint64_t pc = sc_tcg_pc(env, (wl >> 8) & 0xff);
+    ScVcpu *v = sc_vcpu(sc, env_cpu(env));
 
 #if defined(TARGET_I386)
     if (unlikely(std ? !(env->efer & MSR_EFER_SCE) : sc_x86_faults(env, wl >> 16))) {
@@ -140,7 +141,7 @@ static inline QEMU_ALWAYS_INLINE void sc_enter_k(const bool std,
      * An entry callback may hold the call (panda_inject_hold): the trap does not run now, and
      * the task stays at it. A held call made after its hold is delivered RESUMED.
      */
-    panda_sc_entry_st = SC_ENTRY_ON |
+    v->entry_st = SC_ENTRY_ON |
         (unlikely(qatomic_read(&panda_inject_resumed_n))
          ? panda_inject_resumed_take(env_cpu(env), pc) : 0);
     if (likely(!(wl & SC_W_RET))) {
@@ -148,12 +149,12 @@ static inline QEMU_ALWAYS_INLINE void sc_enter_k(const bool std,
     } else {
         keep(env, wl, nr, pc);
     }
-    if (unlikely(panda_sc_entry_st & SC_ENTRY_HELD)) {
-        panda_sc_entry_st = 0;
+    if (unlikely(v->entry_st & SC_ENTRY_HELD)) {
+        v->entry_st = 0;
         panda_sc_hold_end(env_cpu(env));
         cpu_loop_exit_restore(env_cpu(env), GETPC());
     }
-    panda_sc_entry_st = 0;
+    v->entry_st = 0;
 }
 
 #define SC_ENTER_FNS(name, task, std)                                                          \
