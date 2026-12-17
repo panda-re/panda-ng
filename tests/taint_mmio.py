@@ -28,8 +28,7 @@ import tempfile
 from pandare2 import Panda
 
 PANDA_TEST = dict(area="taint", tier="guest", fixture="busybox", args=["{fixture}", "{work}"],
-                  arches=["x86_64", "aarch64", "arm", "mipsel", "mips", "mips64el", "mips64", "ppc",
-                          "ppc64", "ppc64le", "riscv64", "loongarch64"])
+                  arches=["aarch64", "riscv64"])   # the machines whose console is an MMIO UART (UART)
 
 WORD = "typed-q7"
 CMD = f"echo {WORD}; uname -m"

@@ -3,6 +3,7 @@
 # (plugins/scsetpc.c on guest sc-bench): the skipped getppid must not be
 # delivered again.  One line per arch; exit 1 if any is not PASS.
 #   ARCHS="x86_64 aarch64 armel"   the arches with QEMU syscall events
+# PANDA_TEST = dict(area="engine", tier="guest", arches=["x86_64", "aarch64", "arm"])
 H=$(cd "$(dirname "$0")" && pwd)
 . "$H/env.sh"
 O=${1:-$OUTROOT/out-setpctest}

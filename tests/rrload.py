@@ -32,6 +32,9 @@ import threading
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], args=["{fixture}", "{work}"])
+
 LOAD_REFUSED = "does not allow loading a snapshot while recording"
 SAVE_REFUSED = "does not allow replacing snapshot"
 STARTUP_HINT = "x-rr-begin-replay"

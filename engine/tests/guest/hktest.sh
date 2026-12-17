@@ -18,6 +18,9 @@
 #   rp      register_ptr battery: argument/sp/ra registers found and equal to
 #           the gdbstub on every hit, lookups change no register, pc/flags NULL
 # exit status: 0 if every case passed (SKIP allowed), 1 otherwise
+# PANDA_TEST = dict(area="engine", tier="guest",
+#                   arches=["x86_64", "aarch64", "arm", "mipsel", "mips", "mips64el", "mips64", "ppc64",
+#                           "ppc64le", "riscv64", "loongarch64"])
 H=$(cd "$(dirname "$0")" && pwd); cd $H
 . "$H/env.sh"
 O=${OUT:-$OUTROOT/out-hktest}; mkdir -p $O

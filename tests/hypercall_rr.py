@@ -18,6 +18,9 @@ import tempfile
 
 from testlib import Checks, MAGIC, hypercall_args, progress, upload
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], args=["{fixture}", "{work}"])
+
 N = 16
 
 

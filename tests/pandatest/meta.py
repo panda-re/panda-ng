@@ -16,6 +16,7 @@ imported), and its expansion into items, one per (test, arch, variant).
                                       # in the engine build), py:<module>, or a program on PATH
         timeout=1800,                 # seconds
         nix_check="layout",           # the flake check that runs this file (static tier)
+        covers=["x86_64", "aarch64"], # without arches: the arches its one item runs guests on
     )
 
 `PANDA_TEST = None` marks a file that is not a test (a helper module or a runner). In a shell
@@ -29,7 +30,7 @@ import os
 
 TIERS = ("static", "harness", "guest", "stress", "bench")
 FIELDS = {"area", "tier", "arches", "fixture", "plugins", "variants", "xfail", "always", "args",
-          "env", "needs", "timeout", "nix_check"}
+          "env", "needs", "timeout", "nix_check", "covers"}
 
 # Variant dimensions: how each value reaches the test (argv, environment, fixture name), the
 # value `--variants default` runs, and, with "arches", the only arches the dimension applies to.

@@ -896,6 +896,7 @@
                 ./engine/src/include
                 ./engine/tests
                 ./examples
+                ./.github/workflows
               ];
             };
             nativeBuildInputs = [ (docsPython system) ];

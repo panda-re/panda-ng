@@ -35,6 +35,10 @@ import struct
 import sys
 import time
 
+PANDA_TEST = dict(area="coverage", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], plugins=["osi", "osi_isf"],
+                  args=["{fixture}", "check", "filtered", "{work}"])
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pandare2 import Panda  # noqa: E402
 from pandare2.drcov import DrcovCollector, USER_TOP  # noqa: E402

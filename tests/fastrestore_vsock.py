@@ -47,6 +47,9 @@ import time
 from pandare2 import Panda
 from pandare2.qcows_internal import Qcows
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], needs=["vhost-device-vsock"])
+
 RAM_ID = {"x86_64": "pc.ram", "aarch64": "mach-virt.ram", "riscv64": "riscv_virt_board.ram"}
 CID = 3
 PORT = 1234

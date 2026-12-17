@@ -26,6 +26,9 @@ import threading
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="snapshot", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64"])
+
 
 def child_replay(image, name, out):
     panda = Panda(generic=image)

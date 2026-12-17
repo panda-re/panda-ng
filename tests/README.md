@@ -221,6 +221,7 @@ PANDA_TEST = dict(
     needs=["cc", "glib"],               # cc, c++, glib, pandare2, all-targets, py:<module>, a program
     timeout=1800,                       # seconds (default: 1800 guest, 900 static and harness)
     nix_check="layout",                 # the flake check that runs this file
+    covers=["x86_64", "aarch64"],       # without arches: the arches its one item runs guests on
 )
 ```
 
@@ -237,6 +238,11 @@ value (`smp` 1, `intel` False, `form` `call`, `backend` `trap`, the syscalls plu
 A test can give a variant as `dict(values=[...], default=..., arches=[...], extra={arch: [...]})`:
 its own default, the only arches it applies to, and more values on some arches.
 An item's id is its test, arch and variants: `testmachine[x86_64,intel=1,smp=4]`.
+
+`tools/docs/gen.py` derives where each feature in `docs/features.toml` is tested from this
+metadata: the arches (or `covers`) of the tests the feature lists, split into the ones a workflow
+runs the test on (CI) and the rest (by hand). A test a feature lists must have metadata.
+`tools/docs/ci_evidence.py --run <id>` checks the nightly part against a guest-suite run's results.
 
 `static/flake_checks.py` (the flake check `flake-checks`) checks that every flake check that runs
 a test script is the `nix_check` that script's metadata names, and the other way round.

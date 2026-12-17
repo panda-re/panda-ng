@@ -1,5 +1,8 @@
 #!/bin/sh
 # full.sh [phase...]: the whole matrix on every penguin kernel (env: KERNELS, XOPTS, WKERNELS)
+# PANDA_TEST = dict(area="engine", tier="guest",
+#                   arches=["x86_64", "aarch64", "arm", "mipsel", "mips", "mips64el", "mips64", "ppc64",
+#                           "ppc64le", "riscv64", "loongarch64"])
 H=$(cd "$(dirname "$0")" && pwd); cd $H
 . "$H/env.sh"
 V="vext=on search=@SEARCH fixup=@FIXUP extable=@EXTABLE"

@@ -42,6 +42,9 @@ import sys
 from testlib import Checks, MAGIC, hypercall_args, in_program, progress, read_quads, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="mem", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"])
+
 LABELS = ["mw1", "mr", "mw2", "rr", "rw", "ramword", "mapping"]
 LOADED = {"x86_64": ("RCX", "R9"), "aarch64": ("X25", "X26"), "riscv64": ("S6", "S7")}
 VIRTIO_MAGIC = 0x74726976

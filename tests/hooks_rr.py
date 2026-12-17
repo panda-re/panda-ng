@@ -20,7 +20,8 @@ import tempfile
 
 from testlib import Checks, MAGIC, progress, upload
 
-PANDA_TEST = dict(area="hooks", tier="guest", fixture="cloud-debian-13", arches=["x86_64"],
+PANDA_TEST = dict(area="hooks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64"],
                   plugins=["hooks"], args=["{fixture}", "{work}"])
 
 R = 100

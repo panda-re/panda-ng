@@ -22,6 +22,9 @@ import sys
 import tempfile
 from collections import Counter
 
+PANDA_TEST = dict(area="callbacks", tier="guest", fixture="none", arches=["mips", "ppc"],
+                  args=["{arch}"], timeout=300)
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 from bare_programs import PROGRAMS  # noqa: E402
 

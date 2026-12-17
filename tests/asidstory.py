@@ -27,6 +27,9 @@ from collections import defaultdict
 from testlib import Checks, MAGIC, hypercall_args, in_program, progress, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="osi", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], plugins=["osi", "osi_isf"])
+
 M, KIDS = 20, 3
 
 # Guest time from instructions. With time following the host, the hypercall handler's host time

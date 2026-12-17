@@ -18,6 +18,12 @@ import json
 import os
 import sys
 
+PANDA_TEST = dict(area="coverage", tier="guest", fixture="testmachine",
+                  arches=["x86_64", "i386", "aarch64", "arm", "riscv64", "mipsel", "mips",
+                          "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
+                  plugins=["osi", "osi_isf"], variants=dict(smp=dict(values=[2], default=2)),
+                  args=["{fixture}", "{work}", "--smp", "1"])   # --smp 1 where the machine boots one CPU
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs"))
 import testlib  # noqa: E402
 import fastcov_programs  # noqa: E402

@@ -24,6 +24,9 @@ from collections import Counter
 from testlib import Checks, MAGIC, hypercall_args, in_program, progress, read_quads, upload
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="hooks", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], plugins=["hooks"])
+
 LABELS = ["N", "D", "setup", "loop", "ret_main", "done", "ret_r0", "f", "hook_mid", "f_odd", "f_even",
           "f_ret", "g", "g_ret", "h", "r", "r_rec", "r_ret", "r_base", "fin"]
 BLOCKS = [k for k in LABELS[2:] if k != "hook_mid"]

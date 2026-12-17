@@ -10,6 +10,9 @@ import sys
 
 from pandare2 import Panda
 
+PANDA_TEST = dict(area="osi", tier="guest", fixture="cloud-debian-13",
+                  arches=["x86_64", "aarch64", "riscv64"], plugins=["osi", "osi_isf"])
+
 # --8<-- [start:setup]
 panda = Panda(generic=sys.argv[1])
 panda.load_plugin("osi", {"disable-autoload": "true"})

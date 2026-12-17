@@ -15,6 +15,9 @@ import tempfile
 
 from testlib import Checks, MAGIC, hypercall_args, progress, upload
 
+PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13", arches=["x86_64"],
+                  args=["{fixture}", "{work}"])
+
 BASE = bytes.fromhex('8877665544332211')
 TAIL = bytes.fromhex('aabbccdd')
 EXPECTED = BASE[:2] + TAIL + BASE[6:]
