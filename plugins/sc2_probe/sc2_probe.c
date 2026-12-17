@@ -1,5 +1,7 @@
 /*
- * sc2_probe: a cost probe for system-call delivery. Each mode subscribes empty callbacks:
+ * sc2_probe: a test plugin for syscalls2's delivery. mode=check is tests/syscalls2_raw.py's
+ * subscriber; the other modes subscribe empty callbacks, to measure what each way of
+ * subscribing costs per call:
  *   enter     syscalls2 on_all_sys_enter (no return wanted)
  *   nr        syscalls2 on_all_sys_enter + on_all_sys_return
  *   ret       syscalls2 on_all_sys_return only

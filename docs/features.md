@@ -261,6 +261,7 @@ comes from the task locator linux_task registers (panda/task-locator.h).
 - `tests/syscall_pair_tcg.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64
 - `tests/task_locator.py`: by hand on x86_64, aarch64, mips, mipsel, mips64el
 - `tests/task_key.py`: by hand on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
+- `tests/syscalls2_raw.py`: by hand on x86_64, aarch64, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
 **Engine patches:** 0102 ([series](reference/patches.md))
 
