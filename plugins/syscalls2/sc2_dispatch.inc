@@ -525,7 +525,20 @@ static void SC2_HOT sc2_ctx_build(CPUState *cpu, const PandaSyscallCall *c, cons
     ctx->retaddr = c->pc + c->len;
     ctx->double_return = s->sys->flags & SC2_F_DOUBLE;
     ctx->profile = s->profile;
-    if (s->sys->nargs) {
+    if (likely(!(s->flags & SC2_S_GEN))) {
+        /* argument k in word k: X64 in 8 bytes, U32 and S32 in 4 (as sc2_ctx_args) */
+        memset(ctx->args, 0, sizeof(ctx->args));
+        for (unsigned k = 0; k < s->nargs; k++) {
+            uint64_t v = c->args[k];
+
+            if ((s->m64 >> k) & 1) {
+                memcpy(ctx->args[k], &v, 8);
+            } else {
+                uint32_t v32 = (uint32_t)v;
+                memcpy(ctx->args[k], &v32, 4);
+            }
+        }
+    } else if (s->sys->nargs) {
         uint64_t w[SC2_MAX_SLOTS], a[SC2_MAX_ARGS];
 
         sc2_decode(s->sys, sc2_words(cpu, c, s, w, entry), a);
