@@ -405,8 +405,36 @@ struct sc2_slot {
 /* index SC2_NB included; a power of two apart */
 #define SC2_NBP (SC2_NB < 1024 ? 1024 : SC2_NB < 2048 ? 2048 : SC2_NB < 4096 ? 4096 : 8192)
 static sc2_slot sc2_slots[SC2_NABI][SC2_NBP];
+/* on_all_sys_*2's syscall_info_t of each slot, once looked up with load-info (sc2_slot_info): 0
+ * not yet, 1 none, else the entry */
+static std::atomic<uintptr_t> sc2_slot_infos[SC2_NABI][SC2_NBP];
 static std::vector<uint32_t> sc2_name_slots[SC2_N_COUNT];  /* (ABI << 16 | index) of each name */
 static bool sc2_name_over[SC2_N_COUNT];                    /* has numbers from SC2_NB on */
+
+/* sc2_info() of call @c in slot @s, looked up once per slot (index SC2_NB, the numbers from SC2_NB
+ * on, at each call) */
+static inline const syscall_info_t *sc2_slot_info(const sc2_slot *s, const PandaSyscallCall *c)
+{
+    uintptr_t i = ((uintptr_t)s - (uintptr_t)&sc2_slots[0][0]) / sizeof(sc2_slot);
+
+    if (unlikely(s->flags & SC2_S_OVER) || unlikely(i >= (uintptr_t)SC2_NABI * SC2_NBP)) {
+        return sc2_info(s->profile, (int)c->nr);    /* (sc2_over's copy) */
+    }
+    std::atomic<uintptr_t> *p = &sc2_slot_infos[0][0] + i;
+    uintptr_t v = p->load(std::memory_order_acquire);
+
+    if (likely(v > 1)) {
+        return (const syscall_info_t *)v;
+    }
+    if (v == 1) {
+        return nullptr;
+    }
+    const syscall_info_t *info = sc2_info(s->profile, (int)c->nr);
+    if (load_info) {                        /* (not yet: no answer to keep) */
+        p->store(info ? (uintptr_t)info : 1, std::memory_order_release);
+    }
+    return info;
+}
 
 /* syscall_ctx_t in the call's data, and whether it was built for this call */
 struct sc2_data {
@@ -700,7 +728,7 @@ static void SC2_HOT __attribute__((noinline)) sc2_e_ctx(CPUState *cpu, PandaSysc
     sc2_data *d = (sc2_data *)c->data;
 
     sc2_ctx_build(cpu, c, s, d, true);
-    sc2_run_ctx(L, cpu, c->pc, sc2_info(s->profile, (int)c->nr), &d->ctx);
+    sc2_run_ctx(L, cpu, c->pc, sc2_slot_info(s, c), &d->ctx);
 }
 
 /* After the entry's callbacks: the keep decision if a subscription changed, the context */
@@ -773,7 +801,7 @@ static void SC2_HOT __attribute__((noinline)) sc2_r_ctx(CPUState *cpu, PandaSysc
     if (d->mark != SC2_MARK(c)) {
         sc2_ctx_build(cpu, c, s, d, false);
     }
-    sc2_run_ctx(L, cpu, c->pc + c->len, sc2_info(s->profile, (int)c->nr), &d->ctx);
+    sc2_run_ctx(L, cpu, c->pc + c->len, sc2_slot_info(s, c), &d->ctx);
 }
 
 /* A return's callbacks, when something wants every call but one plain on_all_sys_return */
