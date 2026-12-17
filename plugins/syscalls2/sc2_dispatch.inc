@@ -4,7 +4,7 @@
  * syscalls2.cpp (and tests/static/syscalls2/dispatch.cpp, against a stub engine), after:
  * profiles[] and load_info, sysinfo_load(), syscalls_get_id(), syscalls2_vcpus; and for the engine
  * (SYSCALLS2_ENGINE) SC2_NB, SC2_NABI, engine_mode, engine_abi[], engine_profile[],
- * engine_want[] and sc2_slow_word().
+ * engine_want[], sc2_slow_word() and sc2_asid_kept().
  */
 
 /* The engine delivers each number straight to its slot's functions (panda_syscall_route): no
@@ -334,7 +334,8 @@ static void sc2_ctx_args(syscall_ctx_t *ctx, const sc2_sys *sys, const uint64_t 
     }
 }
 
-/* The arguments back from syscall_ctx_t.args */
+/* The arguments back from syscall_ctx_t.args (the hooks return path) */
+#if SYSCALLS2_HOOK_RETURNS
 static void sc2_ctx_decode(const syscall_ctx_t *ctx, const sc2_sys *sys, uint64_t *a)
 {
     for (unsigned k = 0; k < sys->nargs && k < GLOBAL_MAX_SYSCALL_ARGS; k++) {
@@ -349,6 +350,7 @@ static void sc2_ctx_decode(const syscall_ctx_t *ctx, const sc2_sys *sys, uint64_
         }
     }
 }
+#endif
 
 /* on_all_sys_*2's syscall_info_t: the profile's (load-info), if it has the number */
 static std::mutex sc2_info_lock;
@@ -390,11 +392,14 @@ static SC2_HOT const syscall_info_t *sc2_info(int profile, int no)
 enum {
     SC2_S_STACK = 1u << 0,                  /* reads words the engine does not capture */
     SC2_S_OVER = 1u << 1,                   /* index SC2_NB */
-    SC2_S_CTX = 1u << 2,                    /* a kept call's return needs its entry's context */
+    SC2_S_CTX = 1u << 2,                    /* a kept call's return needs its entry's stash */
     SC2_S_GEN = 1u << 3,                    /* not argument k in word k (pairs, the stack, more
                                              * than 6): sc2_decode, not sc2_decode_fast */
     SC2_S_RAWE = 1u << 4,                   /* the raw tier wants its entries */
     SC2_S_RAWR = 1u << 5,                   /* the raw tier wants its returns */
+    SC2_S_ASID = 1u << 6,                   /* syscall_ctx_t.asid may differ at its return (a
+                                             * child's first return, or a hardware ASID): taken
+                                             * at the entry for on_all_sys_return2 */
 };
 struct sc2_slot {
     const sc2_sys *sys;
@@ -438,12 +443,24 @@ static inline const syscall_info_t *sc2_slot_info(const sc2_slot *s, const Panda
     return info;
 }
 
-/* syscall_ctx_t in the call's data, and whether it was built for this call */
+/*
+ * The call's data: what a return needs from its entry that the engine's record does not hold,
+ * stashed at the entry only for the calls that need it (SC2_S_CTX). A return's syscall_ctx_t is
+ * built at the return from the engine's record (the words captured at the entry) and this.
+ */
 struct sc2_data {
-    syscall_ctx_t ctx;
-    uint64_t mark;                          /* SC2_MARK(call): ctx is this call's */
+    uint64_t mark;                          /* SC2_MARK(call): the rest is this call's */
+    uint64_t asid;                          /* syscall_ctx_t.asid at the entry */
+#if defined(TARGET_MIPS)
+    uint64_t w[SC2_MAX_SLOTS - 4];          /* the words from the table's fast_slots on (o32) */
+#endif
 };
 #define SC2_MARK(c) ((c)->id + 1)
+#define SC2_STASHED(c) (((const sc2_data *)(c)->data)->mark == SC2_MARK(c))
+
+/* The syscall_ctx_t given to on_all_sys_enter2 / _return2, per vCPU (built at each delivery) */
+static syscall_ctx_t sc2_vctx[SYSCALLS2_VCPUS];
+#define SC2_VCTX(cpu) (&sc2_vctx[(cpu)->cpu_index & (SYSCALLS2_VCPUS - 1)])
 
 /* The table and profile that serve ABI @a's number @no */
 static const sc2_table *sc2_abi_table(unsigned a, int64_t no, ProfileType *p)
@@ -476,6 +493,9 @@ static sc2_slot sc2_slot_of(unsigned a, int64_t no)
     if (sc2_slots_used(sys) > t->fast_slots) {
         s.flags |= SC2_S_STACK | SC2_S_GEN;
     }
+    if (sc2_asid_kept(a, no)) {
+        s.flags |= SC2_S_ASID;
+    }
     s.nargs = sys->nargs;
     for (unsigned k = 0; k < sys->nargs; k++) {
         unsigned op = sys->kind[k] >> 5;
@@ -489,8 +509,8 @@ static sc2_slot sc2_slot_of(unsigned a, int64_t no)
     return s;
 }
 
-/* The call's raw argument words: the engine's, and the slow ones read at the entry (0 at a return:
- * they were saved in the context at the entry when a return callback wanted them) */
+/* The call's raw argument words: the engine's, and the slow ones read at the entry (at a return:
+ * those stashed at the entry, when a return callback wanted them, else 0) */
 static inline const uint64_t *sc2_words(CPUState *cpu, const PandaSyscallCall *c,
                                         const sc2_slot *s, uint64_t *buf, bool entry)
 {
@@ -499,10 +519,43 @@ static inline const uint64_t *sc2_words(CPUState *cpu, const PandaSyscallCall *c
     }
     ProfileType p;
     const sc2_table *t = sc2_abi_table(c->abi, c->nr, &p);
+    bool stashed = !entry && SC2_STASHED(c);
     for (unsigned i = 0; i < SC2_MAX_SLOTS; i++) {
-        buf[i] = i < t->fast_slots ? (i < 6 ? c->args[i] : 0) : entry ? sc2_slow_word(cpu, i) : 0;
+        if (i < t->fast_slots) {
+            buf[i] = i < 6 ? c->args[i] : 0;
+        } else if (entry) {
+            buf[i] = sc2_slow_word(cpu, i);
+        } else {
+#if defined(TARGET_MIPS)
+            unsigned k = i - t->fast_slots;
+            buf[i] = stashed && k < SC2_MAX_SLOTS - 4 ? ((const sc2_data *)c->data)->w[k] : 0;
+#else
+            buf[i] = 0;
+            (void)stashed;
+#endif
+        }
     }
     return buf;
+}
+
+/* At a kept call's entry: what its return needs (SC2_S_CTX) */
+static void SC2_HOT __attribute__((noinline)) sc2_stash(CPUState *cpu, const PandaSyscallCall *c,
+                                                const sc2_slot *s)
+{
+    sc2_data *d = (sc2_data *)c->data;
+
+    d->asid = syscalls_get_id(cpu);
+#if defined(TARGET_MIPS)
+    if (s->flags & SC2_S_STACK) {
+        ProfileType p;
+        const sc2_table *t = sc2_abi_table(c->abi, c->nr, &p);
+        for (unsigned i = t->fast_slots; i < SC2_MAX_SLOTS && i - t->fast_slots < SC2_MAX_SLOTS - 4;
+             i++) {
+            d->w[i - t->fast_slots] = i < t->slots ? sc2_slow_word(cpu, i) : 0;
+        }
+    }
+#endif
+    d->mark = SC2_MARK(c);
 }
 
 /* sc2_decode, for argument k in word k: the low 32 bits, sign-extended for S32, or the word */
@@ -516,14 +569,14 @@ static inline void sc2_decode_fast(const sc2_slot *s, const uint64_t *w, uint64_
     }
 }
 
-/* The context, in the call's data: as the switches built it, the arguments decoded */
+/* The context, in @ctx: as the switches built it, the arguments decoded. At a return, from the
+ * engine's record and what the entry stashed. */
 static void SC2_HOT sc2_ctx_build(CPUState *cpu, const PandaSyscallCall *c, const sc2_slot *s,
-                          sc2_data *d, bool entry)
+                          syscall_ctx_t *ctx, bool entry)
 {
-    syscall_ctx_t *ctx = &d->ctx;
-
     ctx->no = (int)c->nr;
-    ctx->asid = syscalls_get_id(cpu);
+    ctx->asid = !entry && SC2_STASHED(c) ? ((const sc2_data *)c->data)->asid
+                                         : syscalls_get_id(cpu);
     ctx->retaddr = c->pc + c->len;
     ctx->double_return = s->sys->flags & SC2_F_DOUBLE;
     ctx->profile = s->profile;
@@ -548,10 +601,10 @@ static void SC2_HOT sc2_ctx_build(CPUState *cpu, const PandaSyscallCall *c, cons
     } else {
         memset(ctx->args, 0, sizeof(ctx->args));
     }
-    d->mark = SC2_MARK(c);
 }
 
-/* Whether a call's return is wanted now; whether its return needs the context from its entry */
+/* Whether a call's return is wanted now; whether its return needs a stash from its entry (the
+ * words the engine does not capture, or the asid, for the return callbacks that get them) */
 static inline bool sc2_keep_of(const sc2_slot *s)
 {
     return !(s->sys->flags & SC2_F_NORET) &&
@@ -560,7 +613,7 @@ static inline bool sc2_keep_of(const sc2_slot *s)
 }
 static inline bool sc2_needs_ctx(const sc2_slot *s)
 {
-    return sc2_get(SC2_XLIST(SC2_L_RETURN2)) ||
+    return ((s->flags & (SC2_S_STACK | SC2_S_ASID)) && sc2_get(SC2_XLIST(SC2_L_RETURN2))) ||
            ((s->flags & SC2_S_STACK) && sc2_get(SC2_LIST(s->name, SC2_RETURN)));
 }
 
@@ -685,11 +738,11 @@ static void sc2_engine_start(void)
 /* ### Engine deliveries ################################################## */
 /*
  * An entry: the call's own callbacks (or on_unknown_sys_enter) with its arguments decoded from the
- * engine's, on_all_sys_enter with its number, on_all_sys_enter2 with its context, built in the
- * call's data. A call is kept if its return was wanted when it entered (the engine's want), or
- * its return is wanted after the entry's callbacks (a subscription changed meanwhile); a kept
- * call's context is built at the entry when its return needs one (on_all_sys_return2, or
- * arguments the engine does not capture: SC2_S_CTX).
+ * engine's, on_all_sys_enter with its number, on_all_sys_enter2 with its context, the raw tier. A
+ * call is kept if its return was wanted when it entered (the engine's want), or its return is
+ * wanted after the entry's callbacks (a subscription changed meanwhile); a kept call's stash is
+ * written at the entry only when its return needs it (SC2_S_CTX: arguments the engine does not
+ * capture, or an asid that may differ at the return).
  *
  * The common work is in small functions without arrays (no stack protector, few saved
  * registers): the dispatcher engine_call tail-calls sc2_e or sc2_r, which call the "every call"
@@ -701,7 +754,7 @@ static void SC2_HOT __attribute__((noinline)) sc2_enter_changed(CPUState *cpu, P
     bool keep = sc2_keep_of(s);
 
     if (keep && !built && sc2_needs_ctx(s)) {
-        sc2_ctx_build(cpu, c, s, (sc2_data *)c->data, true);
+        sc2_stash(cpu, c, s);
     }
     if (keep != (c->keytype != PANDA_TASK_KEY_NONE)) {
         panda_syscall_keep(cpu, c, keep);
@@ -713,7 +766,6 @@ static void SC2_HOT __attribute__((noinline)) sc2_own(CPUState *cpu, PandaSyscal
                                               const sc2_list *L, target_ulong pc, bool entry)
 {
     syscalls2_vcpu_t *sv = SYSCALLS2_VCPU(cpu);
-    sc2_data *d = (sc2_data *)c->data;
     uint64_t w[SC2_MAX_SLOTS], a[SC2_MAX_ARGS];
 
     if (unlikely(!s->name)) {
@@ -722,11 +774,7 @@ static void SC2_HOT __attribute__((noinline)) sc2_own(CPUState *cpu, PandaSyscal
         sc2_decode_fast(s, c->args, sv->a);
         sc2_run(L, cpu, pc, sv->a);
     } else {
-        if (!entry && d->mark == SC2_MARK(c)) {
-            sc2_ctx_decode(&d->ctx, s->sys, a);  /* words the engine does not capture */
-        } else {
-            sc2_decode(s->sys, sc2_words(cpu, c, s, w, entry), a);
-        }
+        sc2_decode(s->sys, sc2_words(cpu, c, s, w, entry), a);
         sc2_run(L, cpu, pc, a);
     }
 }
@@ -745,26 +793,26 @@ static inline void sc2_own1(CPUState *cpu, PandaSyscallCall *c, const sc2_slot *
     }
 }
 
-/* on_all_sys_enter2: the context, built in the call's data */
+/* on_all_sys_enter2: the context, built for the delivery */
 static void SC2_HOT __attribute__((noinline)) sc2_e_ctx(CPUState *cpu, PandaSyscallCall *c,
                                                 const sc2_slot *s, const sc2_list *L)
 {
-    sc2_data *d = (sc2_data *)c->data;
+    syscall_ctx_t *ctx = SC2_VCTX(cpu);
 
-    sc2_ctx_build(cpu, c, s, d, true);
-    sc2_run_ctx(L, cpu, c->pc, sc2_slot_info(s, c), &d->ctx);
+    sc2_ctx_build(cpu, c, s, ctx, true);
+    sc2_run_ctx(L, cpu, c->pc, sc2_slot_info(s, c), ctx);
 }
 
-/* After the entry's callbacks: the keep decision if a subscription changed, the context */
+/* After the entry's callbacks: the keep decision if a subscription changed, the stash */
 static void SC2_HOT __attribute__((noinline)) sc2_e_after(CPUState *cpu, PandaSyscallCall *c,
                                                   const sc2_slot *s, bool changed)
 {
-    bool built = ((sc2_data *)c->data)->mark == SC2_MARK(c);
+    bool built = SC2_STASHED(c);
 
     if (changed) {
         sc2_enter_changed(cpu, c, s, built);
     } else if (c->keytype != PANDA_TASK_KEY_NONE && !built && sc2_needs_ctx(s)) {
-        sc2_ctx_build(cpu, c, s, (sc2_data *)c->data, true);
+        sc2_stash(cpu, c, s);
     }
 }
 
@@ -840,16 +888,14 @@ static void SC2_HOT __attribute__((noinline)) sc2_e(void *slot, CPUState *cpu, P
     }
 }
 
-/* on_all_sys_return2: the context from the entry, or built now (a subscriber since) */
+/* on_all_sys_return2: the context, built now from the engine's record (and the entry's stash) */
 static void SC2_HOT __attribute__((noinline)) sc2_r_ctx(CPUState *cpu, PandaSyscallCall *c,
                                                 const sc2_slot *s, const sc2_list *L)
 {
-    sc2_data *d = (sc2_data *)c->data;
+    syscall_ctx_t *ctx = SC2_VCTX(cpu);
 
-    if (d->mark != SC2_MARK(c)) {
-        sc2_ctx_build(cpu, c, s, d, false);
-    }
-    sc2_run_ctx(L, cpu, c->pc + c->len, sc2_slot_info(s, c), &d->ctx);
+    sc2_ctx_build(cpu, c, s, ctx, false);
+    sc2_run_ctx(L, cpu, c->pc + c->len, sc2_slot_info(s, c), ctx);
 }
 
 /* A return's callbacks, when something wants every call but one plain on_all_sys_return */

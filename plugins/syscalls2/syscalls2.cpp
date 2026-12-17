@@ -66,6 +66,7 @@ void syscall_callback(unsigned int vcpu_index, void *udata);
 #if SYSCALLS2_ENGINE
 static inline const PandaSyscallCall *sc2_current(CPUState *cpu, uint32_t *flags);
 static uint64_t sc2_slow_word(CPUState *cpu, unsigned i);
+static bool sc2_asid_kept(unsigned abi, int64_t no);
 #endif
 
 #if SYSCALLS2_HOOK_RETURNS
@@ -1793,6 +1794,25 @@ static const LinuxAbi linux_abis[SC2_NABI] = {
 #endif
 };
 #endif
+
+/*
+ * Whether syscall_ctx_t.asid of ABI @abi's number @no is taken at its entry for its return: a
+ * shared_child call (its child's first return runs in another task), and, where the asid is a
+ * hardware ASID that the kernel recycles or keeps per CPU (MIPS, PowerPC, LoongArch), every call.
+ */
+static bool sc2_asid_kept(unsigned abi, int64_t no)
+{
+#if defined(TARGET_MIPS) || defined(TARGET_PPC) || defined(TARGET_LOONGARCH64)
+    return true;
+#else
+    for (unsigned n : linux_abis[abi].shared_child) {
+        if ((int64_t)n == no) {
+            return true;
+        }
+    }
+    return false;
+#endif
+}
 
 /* Declare the Linux ABIs. The engine takes the task key from the task locator (linux_task,
  * loaded before); task_key=false pairs on the call key. False if the engine refuses (the hooks
