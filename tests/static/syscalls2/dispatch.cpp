@@ -149,6 +149,18 @@ static void raw_return_ctx(void *x, CPUState *c, const PandaSyscallCall *call, i
     CHECK(x == &cpu); raw_return(c, call, ret, flags, info);
 }
 
+static int n_f, f_last_nr; static uint32_t f_last_flags; static void *f_opaque;
+static void filtered(void *x, CPUState *, const PandaSyscallCall *call, int64_t, uint32_t flags,
+                     const syscall_info_t *) {
+    ++n_f; f_last_nr = (int)call->nr; f_last_flags = flags; f_opaque = x;
+}
+// openat's entry, read's return, the numbers from SC2_NB on: both; in the 64-bit ABI only
+static uint32_t pick(void *, int profile, int64_t nr, const syscall_info_t *) {
+    if (profile != PROFILE_LINUX_X64) return 0;
+    return nr == 257 ? SYSCALLS2_RAW_ENTER : nr == 0 ? SYSCALLS2_RAW_RETURN
+         : nr == -1 ? SYSCALLS2_RAW_ENTER | SYSCALLS2_RAW_RETURN : 0;
+}
+
 static void reset_counts() {
     n_read = n_read_ret = n_all = n_all_ret = n_unknown = n_e2 = n_r2 = n_openat = n_pread = n_close_ret = 0;
     n_raw_e = n_raw_r = 0;
@@ -359,6 +371,36 @@ static void tests() {
     CHECK(ppp_remove_cb_on_all_sys_return_raw_with_context(raw_return_ctx, &cpu));
     CHECK(ppp_remove_cb_on_all_sys_enter_raw(raw_enter));
     CHECK(w(0, 0) == 0 && w(0, SC2_NB) == 0);
+
+    // a filtered raw subscriber: the engine wants its numbers only
+    reset_counts();
+    int h = syscalls2_raw_add(filtered, &cpu, pick);
+    CHECK(h >= 0 && w(0, 257) == PANDA_SYSCALL_WANT_ENTRY && w(0, 0) == PANDA_SYSCALL_WANT_RETURN &&
+          w(0, 1) == 0 && w(1, 3) == 0 && w(1, 5) == 0 &&
+          w(0, SC2_NB) == (PANDA_SYSCALL_WANT_ENTRY | PANDA_SYSCALL_WANT_RETURN));
+    Call fo(0, 257, { 1, 2 }), fr(0, 0, { 3 }, true), fw(0, 1, { 1 }, true), fb(0, 9999, {}, true);
+    fo.enter();
+    CHECK(n_f == 1 && f_last_nr == 257 && f_last_flags == 0 && f_opaque == &cpu);
+    fo.deliver_ret(3, PANDA_SYSCALL_RETURN);                        // its return: not asked for
+    fr.enter();
+    CHECK(n_f == 1);
+    fr.deliver_ret(1, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_MOVED);
+    CHECK(n_f == 2 && f_last_nr == 0 && f_last_flags == (PANDA_SYSCALL_RETURN | PANDA_SYSCALL_MOVED));
+    fw.deliver_ret(1, PANDA_SYSCALL_RETURN);
+    CHECK(n_f == 2);
+    fb.enter();
+    fb.deliver_ret(0, PANDA_SYSCALL_RETURN | PANDA_SYSCALL_RESTART);
+    CHECK(n_f == 4 && f_last_nr == 9999);
+    // with every call's raw entries too: each gets its own
+    ppp_add_cb_on_all_sys_enter_raw(raw_enter);
+    fw.enter();
+    CHECK(n_f == 4 && n_raw_e == 1);
+    fo.enter();
+    CHECK(n_f == 5 && n_raw_e == 2);
+    CHECK(ppp_remove_cb_on_all_sys_enter_raw(raw_enter));
+    CHECK(w(0, 1) == 0 && w(0, 257) == PANDA_SYSCALL_WANT_ENTRY);
+    CHECK(syscalls2_raw_remove(h) && !syscalls2_raw_remove(h));
+    CHECK(w(0, 257) == PANDA_SYSCALL_WANT_ENTRY && w(0, 0) == 0 && w(0, SC2_NB) == 0);  // openat_enter
     if (!fails)
         std::puts("PASS: syscalls2 dispatch (tables, wants, argument kinds, keep, contexts, unknown numbers, raw tier)");
 }

@@ -9,6 +9,8 @@ typedef void int64_t;
 typedef void bool;
 typedef void target_long;
 typedef void CPUState;
+typedef void on_all_sys_enter_raw_with_context_t;
+typedef void syscalls2_raw_pick_t;
 
 #include "syscalls2_int_fns.h"
 
