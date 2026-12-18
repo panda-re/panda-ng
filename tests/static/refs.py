@@ -136,7 +136,7 @@ def check_arch(arch):
         elif kind == "plugin":
             p, _, sym = name.partition(".")
             if p not in handles:
-                so = Path(panda.get_plugin_path()) / f"libpanda-{p}_{arch}-softmmu.so"
+                so = Path(panda.get_plugin_path()) / f"libpanda-{p}_{arch}-softmmu.{panda.dll_extension}"
                 handles[p] = ffi.dlopen(str(so)) if so.exists() else None
             if handles[p] is None:
                 raise LookupError(f"plugin {p} is not built")

@@ -2,6 +2,7 @@ from cffi import FFI
 from os.path import join, realpath
 import gdb
 import re
+import sys
 import tree_sitter_c as tsc
 from tree_sitter import Language, Parser
 import functools
@@ -143,7 +144,8 @@ def arch_to_generic(arch):
 	return arch
 
 # QEMU names its per-host directories (tcg/<host>, host/include/<host>) after uname -m
-host_arch = __import__("platform").machine()
+# (macOS calls aarch64 arm64).
+host_arch = {"arm64": "aarch64"}.get(__import__("platform").machine(), __import__("platform").machine())
 
 def preprocess(arch, source, include_defines=False): #,fake_sysroot=True):
 	from subprocess import check_output
@@ -179,7 +181,7 @@ def preprocess(arch, source, include_defines=False): #,fake_sysroot=True):
 		simple_c, simple_out = join(tmp, "simple.c"), join(tmp, "simple.out")
 		with open(simple_c,"w") as f:
 			f.write(source)
-		cmd = f"gcc -E {defines} -pthread -Wno-unused-result -Wsign-compare -DNDEBUG -g -fwrapv -O3 -Wall -fPIC -UNDEBUG {includes} {simple_c} -o {simple_out} {'-m64' if host_arch == 'x86_64' else ''} -Wall -Winvalid-pch -std=gnu11 -O2 -g -fstack-protector-strong -Wempty-body -Wendif-labels -Wexpansion-to-defined -Wformat-security -Wformat-y2k -Wignored-qualifiers -Wimplicit-fallthrough=2 -Winit-self -Wmissing-format-attribute -Wmissing-prototypes -Wnested-externs -Wold-style-declaration -Wold-style-definition -Wredundant-decls -Wshadow=local -Wstrict-prototypes -Wtype-limits -Wundef -Wvla -Wwrite-strings -Wno-missing-include-dirs -Wno-psabi -Wno-shift-negative-value"
+		cmd = f"gcc -E {defines} -pthread -Wno-unused-result -Wsign-compare -DNDEBUG -g -fwrapv -O3 -Wall -fPIC -UNDEBUG {includes} {simple_c} -o {simple_out} {'-m64' if host_arch == 'x86_64' else ''} {'-fno-blocks' if sys.platform == 'darwin' else ''} -Wall -Winvalid-pch -std=gnu11 -O2 -g -fstack-protector-strong -Wempty-body -Wendif-labels -Wexpansion-to-defined -Wformat-security -Wformat-y2k -Wignored-qualifiers -Wimplicit-fallthrough=2 -Winit-self -Wmissing-format-attribute -Wmissing-prototypes -Wnested-externs -Wold-style-declaration -Wold-style-definition -Wredundant-decls -Wshadow=local -Wstrict-prototypes -Wtype-limits -Wundef -Wvla -Wwrite-strings -Wno-missing-include-dirs -Wno-psabi -Wno-shift-negative-value"
 		print(cmd)
 		check_output(cmd, shell=True)
 		return open(simple_out).read()
@@ -562,6 +564,11 @@ def handle_python(arch, total):
 	total = remove_functions(total)
 	total = simplify_brackets(total)
 	total = total.replace("typedef __signed__ ", "typedef ")
+	# macOS's libc headers give declarations asm labels (__asm("_" "getrlimit")), which cffi can't
+	# parse; the label only renames the symbol, which pandare2 looks up by its C name.
+	# They also mark pointers with clang's nullability qualifiers, which change nothing in a layout.
+	total = re.sub(r'\s*__asm(__)?\s*\((\s*"[^"]*")+\s*\)', '', total)
+	total = re.sub(r'\b_(Nonnull|Nullable|Null_unspecified)\b', '', total)
 	with open(f"panda_python_{arch}.h","w") as f:
 		f.write(total)
 
@@ -572,7 +579,7 @@ def get_current_file():
 
 def get_context():
 	curfile = get_current_file()
-	regex = r"libpanda-(?P<arch>\S*)-(?P<target>softmmu|linux-user).so"
+	regex = r"libpanda-(?P<arch>\S*)-(?P<target>softmmu|linux-user)\.(so|dylib)"
 	s = re.search(regex, curfile)
 	arch, target = s.group("arch"), s.group("target")
 	bits = gdb.execute("ptype target_ulong", to_string=True)

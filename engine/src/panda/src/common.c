@@ -1,7 +1,6 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <threads.h>
 
 #include "panda/debug.h"
 #include "panda/plugin.h"

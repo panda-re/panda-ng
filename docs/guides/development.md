@@ -121,3 +121,31 @@ Changes to the series are made in a tree of your own and exported with
 The Rust bindings (`rust/panda-bindings`) are checked in, not generated from the dev headers:
 after an engine header change, `nix run .#regen-rust-bindings` makes them from the nix-built
 engine. The Rust plugin (`rust_skeleton`) builds with cargo, against those bindings.
+
+## macOS
+
+The flake has no macOS systems, so on macOS (arm64) `dev.sh` has no dev shell to enter: run
+`tools/dev/dev.py` directly, with the dev shell's variables set by hand.
+
+```sh
+brew install meson ninja pkgconf glib pixman sqlite nlohmann-json xz gdb
+curl -LO https://download.qemu.org/qemu-11.1.2.tar.xz            # engine/base.json's tarball
+export PANDA_DEV_QEMU_TARBALL=$PWD/qemu-11.1.2.tar.xz PANDA_DEV_QEMU_VERSION=11.1.2
+# A Python with cffi, pycparser, pyyaml, tree-sitter and tree-sitter-c first on PATH, and the
+# site-packages of one with cffi, pycparser, tree-sitter and tree-sitter-c for gdb's own Python
+# version (gdb -batch -ex 'python import sys; print(sys.version)'):
+export PANDA_DEV_GDB_PYTHONPATH=<site-packages>
+python3 tools/dev/dev.py build --targets x86_64,aarch64 --no-h2b
+.dev/bin/python3 tests/smoke.py x86_64
+```
+
+The libraries and plugins are `.dylib`s. gdb cannot read clang's default DWARF 5 from Mach-O
+objects, so `dev.py` configures the engine with `-gdwarf-4 -fno-eliminate-unused-debug-types`,
+and libpanda-ng reads the engine's types from a dSYM of `libpanda-<arch>-softmmu.dylib` and from
+its objects. Cargo (for `rust_skeleton`) is taken from `PATH`.
+
+Not on macOS: KVM (TCG only), the taint H2b helpers (`--no-h2b`; not tried on macOS),
+and the release build (`nix build`, the wheel). `tests/static/layout.py` reports cffi layouts
+that differ from the compiler's on arm64 macOS: cffi has no 16-byte-aligned type there
+(`long double` is 8 bytes), so in pandare2 fields after a 16-byte-aligned member (x86's
+`xmm_regs`, arm's vector registers) are at the wrong offsets.
