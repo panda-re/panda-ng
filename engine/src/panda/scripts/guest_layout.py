@@ -67,6 +67,12 @@ def extract_member(archive, out):
             continue
         if name.startswith('/') and not name[1:2].isdigit():
             continue            # symbol table
+        if name.startswith('#1/'):
+            # BSD (macOS) long name: the name is the first bytes of the member's body.
+            n = int(name[3:])
+            name, body = body[:n].rstrip(b'\0').decode(), body[n:]
+        if name.startswith('__.SYMDEF'):
+            continue            # BSD symbol table
         if not thin:
             with open(out, 'wb') as f:
                 f.write(body)

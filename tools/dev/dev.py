@@ -63,12 +63,19 @@ ARCHES = ("x86_64", "i386", "arm", "aarch64", "mips", "mipsel", "mips64", "mips6
 CONFIGURE = ["--enable-plugins", "--enable-panda", "--disable-docs", "--disable-werror",
              "--disable-gtk", "--disable-sdl", "--disable-opengl", "--disable-virglrenderer",
              "--disable-spice", "--disable-vnc", "--disable-containers"]
+if sys.platform == "darwin":
+    # gdb, which guest_layout.py and libpanda-ng read the engine's types with, cannot read DWARF 5
+    # from Mach-O objects (clang's default); and libpanda-ng needs the enums no code uses, which
+    # clang leaves out by default.
+    CONFIGURE.append("--extra-cflags=-gdwarf-4 -fno-eliminate-unused-debug-types")
 # The engine's additive API headers the flake installs into include/panda (mkEngine).
 PANDA_HEADERS = ("analysis-effect.h", "guest-write.h", "events.h", "syscall-pair.h",
                  "address-hook.h", "proc-provider.h", "task-locator.h")
 # QEMU's firmware bundle in the build tree (configure's default prefix, /usr/local).
 FIRMWARE = BUILD / "qemu-bundle/usr/local/share/qemu"
 CCACHE = None  # the ccache compiles go through (find_ccache), set by main()
+# The host's shared library suffix: meson names the engine's libraries .dylib on macOS.
+SO = ".dylib" if sys.platform == "darwin" else ".so"
 
 
 def log(msg):
@@ -362,9 +369,9 @@ def firmware_wanted(path, targets):
 def ninja_engine(targets, jobs):
     outs = []
     for t in targets:
-        outs += [f"libpanda-{t}-softmmu.so", f"libpanda_plugin_interface-{t}-softmmu.so",
+        outs += [f"libpanda-{t}-softmmu{SO}", f"libpanda_plugin_interface-{t}-softmmu{SO}",
                  f"guest-layout-{t}-softmmu.h"]
-    outs += ["contrib/plugins/libpanda_plugin_interface.so"]
+    outs += [f"contrib/plugins/libpanda_plugin_interface{SO}"]
     # The firmware: what the default target builds in pc-bios/ (decompressed EDK2 images, device
     # trees) and qemu-bundle/, the install tree of links -L points at (prefix/share/qemu).
     allq = subprocess.run(["ninja", "-C", BUILD, "-t", "query", "all"], check=True,
@@ -388,9 +395,9 @@ def stage_prefix(targets):
     lib.mkdir(parents=True, exist_ok=True)
     want = {}
     for t in targets:
-        for n in (f"libpanda-{t}-softmmu.so", f"libpanda_plugin_interface-{t}-softmmu.so"):
+        for n in (f"libpanda-{t}-softmmu{SO}", f"libpanda_plugin_interface-{t}-softmmu{SO}"):
             want[n] = BUILD / n
-    want["libpanda_plugin_interface.so"] = BUILD / "contrib/plugins/libpanda_plugin_interface.so"
+    want[f"libpanda_plugin_interface{SO}"] = BUILD / f"contrib/plugins/libpanda_plugin_interface{SO}"
     for p in lib.iterdir():
         if p.is_symlink() and p.name not in want and p.name != "panda-taint":
             p.unlink()
@@ -463,7 +470,7 @@ def gen_headers(target):
     work.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PYTHONPATH=os.environ["PANDA_DEV_GDB_PYTHONPATH"])
     r = subprocess.run(["bash", ROOT / "tools/libpanda-ng/run_one.sh", TREE,
-                        BUILD / f"libpanda-{target}-softmmu.so"], cwd=work, env=env,
+                        BUILD / f"libpanda-{target}-softmmu{SO}"], cwd=work, env=env,
                        capture_output=True, text=True)
     (work / "log").write_text(r.stdout + r.stderr)
     return target, r.returncode, work
@@ -708,7 +715,8 @@ def cmd_build(args):
             die(f"unknown step {s!r} (steps: {' '.join(STEPS)})")
     if "h2b" in steps and not args.steps and args.no_h2b:
         steps.remove("h2b")
-    jobs = args.jobs or len(os.sched_getaffinity(0))
+    jobs = args.jobs or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                         else os.cpu_count())
     ccache_env()
     log(f"ccache: {CCACHE}" if CCACHE else "ccache: none")
     names = [n for n in (args.plugins or "").split(",") if n]

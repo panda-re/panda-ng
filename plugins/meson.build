@@ -27,6 +27,10 @@ foreach plugin: plugin_list
     endif
 endforeach
 
+# The host's shared library suffix: the engine's libraries, cargo's cdylibs and the plugins
+# (the engine loads plugins with its host DSO suffix) are .dylib on macOS.
+shlib_suffix = host_machine.system() == 'darwin' ? 'dylib' : 'so'
+
 # Second pass: Build plugins
 foreach plugin: plugin_list
     if plugin.strip() == '' or plugin.startswith('#')
@@ -76,11 +80,18 @@ foreach plugin: plugin_list
 
             # DT_NEEDED on this target's engine (top-level meson.build), and a RUNPATH to it.
             engine_link_args = []
-            if engine_libdir != '' and fs.exists(engine_libdir / 'libpanda-' + target + '.so')
-                engine_link_args = ['-L' + engine_libdir, '-l:libpanda-' + target + '.so',
-                                    '-Wl,-rpath,' + engine_libdir]
+            engine_lib = 'libpanda-' + target + '.' + shlib_suffix
+            if engine_libdir != '' and fs.exists(engine_libdir / engine_lib)
+                if host_machine.system() == 'darwin'
+                    # ld64 has no -l:; the library's path links it (its install name is
+                    # @rpath/<name>).
+                    engine_link_args = [engine_libdir / engine_lib, '-Wl,-rpath,' + engine_libdir]
+                else
+                    engine_link_args = ['-L' + engine_libdir, '-l:' + engine_lib,
+                                        '-Wl,-rpath,' + engine_libdir]
+                endif
             else
-                warning('no ' + engine_libdir / 'libpanda-' + target + '.so: plugins for ' + target +
+                warning('no ' + engine_libdir / engine_lib + ': plugins for ' + target +
                         ' are not linked against the engine and load only next to an engine in the global scope')
             endif
 
@@ -98,10 +109,10 @@ foreach plugin: plugin_list
 
                 if get_option('plugin_debug_rust')
                     rust_build_cmd += ['--debug']
-                    output_so = '@BUILD_ROOT@/plugins/rust/@0@/@1@/debug/lib@0@.so'.format(plugin,tgt)
+                    output_so = '@BUILD_ROOT@/plugins/rust/@0@/@1@/debug/lib@0@.@2@'.format(plugin,tgt,shlib_suffix)
                 else
                     rust_build_cmd += ['--release']
-                    output_so = '@BUILD_ROOT@/plugins/rust/@0@/@1@/release/lib@0@.so'.format(plugin,tgt)
+                    output_so = '@BUILD_ROOT@/plugins/rust/@0@/@1@/release/lib@0@.@2@'.format(plugin,tgt,shlib_suffix)
                 endif
                 if engine_link_args.length() > 0
                     rust_build_cmd += ['--']
@@ -128,7 +139,7 @@ foreach plugin: plugin_list
                     input: [tgt1],
                     build_by_default: true,
                     build_always_stale: true,
-                    output: ['libpanda-@0@_@1@'.format(plugin, rust_tgt)+'.so'],
+                    output: ['libpanda-@0@_@1@.@2@'.format(plugin, rust_tgt, shlib_suffix)],
                     install: true,
                     install_dir: 'plugin/' + plugin,
                     command: [bin_cp, output_so, '@OUTPUT0@'],
