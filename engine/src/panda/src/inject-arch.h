@@ -315,19 +315,40 @@ static G_NORETURN void inj_enter(CPUState *cs, int abi, uint64_t ret_pc, const P
     cpu_loop_exit(cs);
 }
 
-#elif defined(TARGET_RISCV64)
-/* ECALL 4 bytes before ret_pc: the kernel steps sepc past it */
+#elif defined(TARGET_RISCV)
+/*
+ * ECALL 4 bytes before ret_pc: the kernel steps sepc past it. riscv64 and riscv32: env keeps
+ * riscv32's registers and PC in 64-bit fields of which translated code uses the low 32 bits.
+ * Every read is cut to target_ulong; a register write changes the low 32 bits only, as translated
+ * code does (other readers of env may not cut), and the PC is sign-extended, as QEMU's set_pc
+ * does (all no-ops on riscv64).
+ */
+#if defined(TARGET_RISCV32)
+#define INJ_RV_XL MXL_RV32
+#define INJ_RV_ABI PANDA_INJECT_ABI_RISCV32
+#else
+#define INJ_RV_XL MXL_RV64
+#define INJ_RV_ABI PANDA_INJECT_ABI_RISCV64
+#endif
+static inline uint64_t inj_rv_get(uint64_t r)
+{
+    return (target_ulong)r;
+}
+static inline void inj_rv_put(uint64_t *r, uint64_t v)
+{
+    *r = (*r & ~(uint64_t)(target_ulong)-1) | (target_ulong)v;
+}
 static int inj_user(CPUState *cs, uint64_t *sp, int *abi)
 {
     CPURISCVState *env = cpu_env(cs);
     if (env->priv != PRV_U || env->virt_enabled) {
         return 0;
     }
-    if (env->xl != MXL_RV64) {
+    if (env->xl != INJ_RV_XL) {
         return -1;
     }
-    *sp = env->gpr[2];
-    *abi = PANDA_INJECT_ABI_RISCV64;
+    *sp = inj_rv_get(env->gpr[2]);
+    *abi = INJ_RV_ABI;
     return 1;
 }
 static bool inj_can(CPUState *cs, int abi, uint64_t ret_pc)
@@ -354,36 +375,40 @@ static void inj_restore(CPUState *cs, const InjRegs *h)
 }
 static int64_t inj_retval(CPUState *cs, int abi)
 {
-    return (int64_t)cpu_env(cs)->gpr[10];
+    return (int64_t)(target_long)cpu_env(cs)->gpr[10];
 }
 /* s11 */
 static bool inj_marker_ok(int abi, int nargs)
 {
     return true;
 }
-static uint64_t inj_marker_get(CPUState *cs, int abi) { return cpu_env(cs)->gpr[27]; }
-static void inj_marker_set(CPUState *cs, int abi, uint64_t v) { cpu_env(cs)->gpr[27] = v; }
+static uint64_t inj_marker_get(CPUState *cs, int abi)
+{
+    return inj_rv_get(cpu_env(cs)->gpr[27]);
+}
+static void inj_marker_set(CPUState *cs, int abi, uint64_t v)
+{
+    inj_rv_put(&cpu_env(cs)->gpr[27], v);
+}
 static void inj_set_pc(CPUState *cs, uint64_t pc)
 {
-    cpu_env(cs)->pc = pc;
+    cpu_env(cs)->pc = (uint64_t)(int64_t)(target_long)pc;
 }
 static void inj_set_call(CPUState *cs, int abi, const PandaInjectCall *c)
 {
     CPURISCVState *env = cpu_env(cs);
 
-    env->gpr[17] = c->nr;
+    inj_rv_put(&env->gpr[17], c->nr);
     for (int i = 0; i < 6; i++) {
         if (c->nargs < 0 || i < c->nargs) {
-            env->gpr[10 + i] = c->args[i];
+            inj_rv_put(&env->gpr[10 + i], c->args[i]);
         }
     }
 }
 static G_NORETURN void inj_enter(CPUState *cs, int abi, uint64_t ret_pc, const PandaInjectCall *c)
 {
-    CPURISCVState *env = cpu_env(cs);
-
     inj_set_call(cs, abi, c);
-    env->pc = ret_pc - 4;
+    inj_set_pc(cs, ret_pc - 4);
     cs->exception_index = RISCV_EXCP_U_ECALL;
     cpu_loop_exit(cs);
 }
@@ -687,8 +712,8 @@ static void inj_set_ret(CPUState *cs, int abi, int64_t ret)
 
     env->gpr[3] = (target_ulong)(err ? -ret : ret);
     env->crf[0] = err ? (env->crf[0] | 1) : (env->crf[0] & ~1);
-#elif defined(TARGET_RISCV64)
-    cpu_env(cs)->gpr[10] = ret;
+#elif defined(TARGET_RISCV)
+    inj_rv_put(&cpu_env(cs)->gpr[10], ret);
 #elif defined(TARGET_LOONGARCH64)
     cpu_env(cs)->gpr[4] = ret;
 #endif

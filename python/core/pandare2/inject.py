@@ -119,7 +119,7 @@ _DONE, _CALL, _AGAIN, _FAIL, _REPLACE = 0, 1, 2, 3, 4
 TARGET_ASID, TARGET_TASK = 0, 1
 
 # 32-bit ABIs: values come back as their low 32 bits
-_BITS = {"i386": 32, "arm": 32, "mips_o32": 32, "ppc": 32}
+_BITS = {"i386": 32, "arm": 32, "mips_o32": 32, "ppc": 32, "riscv32": 32}
 # fork-like calls: refused (the child returns with the injected registers); the engine refuses
 # them by number too
 _FORKS = {"fork", "vfork", "clone", "clone3"}

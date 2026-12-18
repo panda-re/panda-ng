@@ -44,8 +44,6 @@ PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                                          arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
                                                  "riscv64", "mipsel", "mips", "ppc", "ppc64",
                                                  "ppc64le", "loongarch64"])),
-                  xfail=[dict(when=dict(arch="riscv32"),
-                              reason="the engine has no riscv32 system-call injector")],
                   timeout=900)
 
 BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|segfault|"
@@ -84,9 +82,9 @@ def cstr(ctx, addr, limit=512):
     return out
 
 
-def timespec(ctx, secs, nsecs=0):
+def timespec(ctx, secs, nsecs=0, bits=None):
     w = ">" if ctx.byteorder == "big" else "<"
-    return In(struct.pack(w + ("qq" if ctx.bits == 64 else "ii"), secs, nsecs))
+    return In(struct.pack(w + ("qq" if (bits or ctx.bits) == 64 else "ii"), secs, nsecs))
 
 
 def arg(cpu, i):
@@ -201,7 +199,10 @@ def inet_socket(cpu, callno):
 
 def held_sleep(inject_secs):
     def gen(ctx):
-        r = yield syscall("nanosleep", timespec(ctx, inject_secs), 0)
+        if ctx.number("nanosleep") is None:     # riscv32: time64 calls only
+            r = yield syscall("clock_nanosleep", 1, 0, timespec(ctx, inject_secs, bits=64), 0)
+        else:
+            r = yield syscall("nanosleep", timespec(ctx, inject_secs), 0)
         return r
     return gen
 

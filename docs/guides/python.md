@@ -254,12 +254,13 @@ buffers and `ctx.read_file`/`ctx.write_file`.
 Where the guest's kernel refills the TLB itself (MIPS, LoongArch, PowerPC), a page the debug walk
 still misses (or one of a `ctx.alloc` range) is first accessed by the task itself. Call numbers
 come from the task's ABI (`ctx.abi`: `"x86_64"`, `"i386"`, `"aarch64"`, `"arm"`, `"riscv64"`,
-`"mips_o32"`, `"mips_n64"`, `"ppc"`, `"ppc64"`, `"loongarch64"`); give a number instead of a name
+`"riscv32"`, `"mips_o32"`, `"mips_n64"`, `"ppc"`, `"ppc64"`, `"loongarch64"`); give a number instead of a name
 for a call the table lacks. `ctx.bits` and `ctx.byteorder` (`"little"` or `"big"`: a little-endian
 PowerPC guest's is little) give the task's structure layout. Names are the kernel's: on the 32-bit ABIs a call with a 64-bit time
 variant has it under the plain name, so `syscall("clock_nanosleep")` is the time64 call there
 (64-bit `struct timespec`), and the old one is `"clock_nanosleep_time32"`; `nanosleep`, which has
-no time64 variant, is under its plain name everywhere. `s.result(timeout)` waits for the generator's return value from a
+no time64 variant, is under its plain name everywhere but riscv32, whose kernel has only the
+time64 calls (sleep with `clock_nanosleep` there). `s.result(timeout)` waits for the generator's return value from a
 `queue_blocking` function or another thread of yours; inside a callback use `done`.
 
 Errors are `InjectError`s: `InjectRefused` (during record/replay, under KVM, a target or task

@@ -28,6 +28,7 @@ ABIS = [
     ("ppc64", "linux_ppc64", None),
     # asm-generic numbering, as riscv64 (loongarch64 has no syscalls2 table)
     ("loongarch64", "linux_riscv64", None),
+    ("riscv32", "linux_riscv32", None),
 ]
 
 ALIASES = {"mmap_pgoff": "mmap2"}
