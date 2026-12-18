@@ -64,8 +64,6 @@ PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                                                  "ppc64le", "loongarch64"]),
                                 intel=dict(values=[False, True], arches=["x86_64"]),
                                 thumb=dict(values=[False, True], arches=["arm"])),
-                  xfail=[dict(when=dict(arch="riscv32"),
-                              reason="the engine has no riscv32 system-call injector")],
                   timeout=900)
 
 MAGIC = 0x46525431
@@ -141,11 +139,12 @@ def kaddr(cpu, tb):
 
 def off64(ctx, off):
     """A 64-bit file offset as a 32-bit ABI passes it: a register pair in memory order, starting
-    at an even register (a pad word before it) on arm, o32 and ppc"""
+    at an even register (a pad word before it) on arm, o32 and ppc; the next two registers on
+    i386 and riscv32"""
     lo, hi = off & 0xffffffff, off >> 32
     if ctx.bits == 64:
         return [off]
-    if ctx.abi == "i386":
+    if ctx.abi in ("i386", "riscv32"):
         return [lo, hi]
     big = prog in ("mips", "ppc")
     return [0] + ([hi, lo] if big else [lo, hi])
@@ -381,17 +380,27 @@ def sleeper():
     C.check("sleeper: the sleep exits 0", b"exit=0" in sout, repr(sout))
 
 
+def nanosleep(ctx, secs):
+    """An injected sleep of @secs: (timespec bytes, the call given its address). nanosleep, or
+    clock_nanosleep(CLOCK_MONOTONIC) with 64-bit fields where the ABI has only time64 calls
+    (riscv32)"""
+    if ctx.number("nanosleep") is not None:
+        b = ctx.bits // 8
+        return (secs.to_bytes(b, ctx.byteorder) + bytes(b),
+                lambda ts: syscall("nanosleep", ts, 0))
+    return secs.to_bytes(8, ctx.byteorder) + bytes(8), lambda ts: syscall("clock_nanosleep", 1, 0, ts, 0)
+
+
 def long_call(secs, inside, extra=None):
     """A nanosleep of @secs injected into the task; @inside is set just before it goes out"""
     def gen(ctx):
         ts = yield from ctx.alloc(4096)
-        b = ctx.bits // 8
-        order = "big" if prog in ("mips", "mips64", "ppc", "ppc64") else "little"
-        yield from ctx.write(ts, secs.to_bytes(b, order) + bytes(b))
+        data, call = nanosleep(ctx, secs)
+        yield from ctx.write(ts, data)
         if extra:
             extra()
         inside.set()
-        r = yield syscall("nanosleep", ts, 0)
+        r = yield call(ts)
         return r
     return gen
 

@@ -108,6 +108,7 @@ static inline int inj_call_kinds(int abi, int64_t nr)
         break;
     case PANDA_INJECT_ABI_AARCH64:
     case PANDA_INJECT_ABI_RISCV64:
+    case PANDA_INJECT_ABI_RISCV32:
     case PANDA_INJECT_ABI_LOONGARCH64:
         tbls[0] = INJ_TBL_GENERIC;
         break;

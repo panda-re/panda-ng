@@ -509,7 +509,7 @@ is encoded. Address-space targets are refused on MIPS and LoongArch machines wit
 (per-CPU ASIDs).
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
 dropped 30 s (guest time) after its session ended. Entries from AArch32 SVC and x86 INT 0x80 are
-not held (a coopt of any call runs after the call there). No riscv32 injector yet.
+not held (a coopt of any call runs after the call there).
 """
 api = ["c:panda_inject_submit", "c:panda_inject_cancel", "c:panda_inject_hold", "py:Inject.__call__",
        "py:Inject.coopt", "py:Inject.hold", "py:Inject.skip", "py:Inject.set_args"]

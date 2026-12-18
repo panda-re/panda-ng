@@ -170,6 +170,7 @@ typedef enum PandaInjectAbi {
     PANDA_INJECT_ABI_PPC,           /* sc, 32-bit */
     PANDA_INJECT_ABI_PPC64,         /* sc, 64-bit tasks */
     PANDA_INJECT_ABI_LOONGARCH64,   /* SYSCALL, asm-generic */
+    PANDA_INJECT_ABI_RISCV32,       /* ECALL, asm-generic (32-bit: time64 calls only) */
     PANDA_INJECT_ABI_COUNT
 } PandaInjectAbi;
 

@@ -28,8 +28,6 @@ PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                   arches=["x86_64", "i386", "aarch64", "arm", "riscv32", "riscv64", "mipsel",
                           "mips", "mips64el", "mips64", "ppc", "ppc64", "ppc64le", "loongarch64"],
                   plugins=["syscalls2"],
-                  xfail=[dict(when=dict(arch="riscv32"),
-                              reason="the engine has no riscv32 system-call injector")],
                   timeout=600)
 
 os.environ["PANDA_INJECT_ORPHAN_MS"] = "3000"      # read at the first session
@@ -54,12 +52,23 @@ st = dict(arm=False, session=None, inside=threading.Event(), done=threading.Even
           arms={})
 
 
+def nanosleep(ctx, secs):
+    """An injected sleep of @secs: (timespec bytes, the call given its address). nanosleep, or
+    clock_nanosleep(CLOCK_MONOTONIC) with 64-bit fields where the ABI has only time64 calls
+    (riscv32)"""
+    if ctx.number("nanosleep") is not None:
+        b = ctx.bits // 8
+        return (secs.to_bytes(b, ctx.byteorder) + bytes(b),
+                lambda ts: syscall("nanosleep", ts, 0))
+    return secs.to_bytes(8, ctx.byteorder) + bytes(8), lambda ts: syscall("clock_nanosleep", 1, 0, ts, 0)
+
+
 def long_call(ctx, secs=2, inside=None):
     ts = yield from ctx.alloc(4096)
-    w = ctx.bits // 8
-    yield from ctx.write(ts, secs.to_bytes(w, "big" if BIG else "little") + bytes(w))
+    data, call = nanosleep(ctx, secs)
+    yield from ctx.write(ts, data)
     (inside or st["inside"]).set()
-    r = yield syscall("nanosleep", ts, 0)
+    r = yield call(ts)
     return r
 
 

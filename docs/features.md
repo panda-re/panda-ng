@@ -37,7 +37,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | **none** | - |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
 | [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | **none** | x86_64, aarch64, riscv64 |
-| [System calls injected into a task](#syscall-injection) | engine API | TCG | nightly: x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
+| [System calls injected into a task](#syscall-injection) | engine API | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | **none** | x86_64, aarch64, arm |
 | [The embedding API](#embedding) | engine API | TCG, KVM | **none** | - |
@@ -627,7 +627,7 @@ is encoded. Address-space targets are refused on MIPS and LoongArch machines wit
 (per-CPU ASIDs).
 SVE and RISC-V vector state is not saved. A thread killed inside a call has its saved registers
 dropped 30 s (guest time) after its session ended. Entries from AArch32 SVC and x86 INT 0x80 are
-not held (a coopt of any call runs after the call there). No riscv32 injector yet.
+not held (a coopt of any call runs after the call there).
 
 **Use it:** `panda_inject_submit`, `panda_inject_cancel`, `panda_inject_hold`, `Inject.__call__`, `Inject.coopt`, `Inject.hold`, `Inject.skip`, `Inject.set_args`
 
@@ -635,11 +635,11 @@ not held (a coopt of any call runs after the call there). No riscv32 injector ye
 
 **Tests:**
 
-- `tests/inject.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
-- `tests/inject_helpers.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
-- `tests/inject_hold.py`: CI (nightly) on x86_64, aarch64, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
-- `tests/inject_pagein.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
-- `tests/inject_rr.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_helpers.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_hold.py`: CI (nightly) on x86_64, aarch64, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_pagein.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
+- `tests/inject_rr.py`: CI (nightly) on x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64; by hand on i386
 - `tests/static/inject_driver.py`: CI (flake check)
 - `tests/static/inject_forks.py`: CI (flake check)
 

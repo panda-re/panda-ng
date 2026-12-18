@@ -34,8 +34,6 @@ PANDA_TEST = dict(area="inject", tier="guest", fixture="testmachine",
                                          arches=["x86_64", "i386", "aarch64", "arm", "riscv32",
                                                  "riscv64", "mipsel", "mips", "ppc", "ppc64",
                                                  "ppc64le", "loongarch64"])),
-                  xfail=[dict(when=dict(arch="riscv32"),
-                              reason="the engine has no riscv32 system-call injector")],
                   timeout=600)
 
 BAD = re.compile(r"(Oops|BUG:|Kernel panic|Unable to handle|general protection|segfault|"
