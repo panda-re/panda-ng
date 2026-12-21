@@ -110,7 +110,9 @@ int panda_debug_stopped(void);
 
 /**
  * panda_debug_on_stop() - Call @fn(opaque, running, runstate) at each VM run-state change
- * (QEMU's VM change-state handlers); NULL removes it. One handler.
+ * (QEMU's VM change-state handlers); NULL removes it. One handler. At a debug stop the vCPUs'
+ * registers are synchronized from the accelerator (KVM) before @fn runs, and written back when
+ * they resume.
  */
 void panda_debug_on_stop(void (*fn)(void *opaque, bool running, int state), void *opaque);
 

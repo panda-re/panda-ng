@@ -218,10 +218,12 @@ static int panda_debug_sstep_flags(void) {
 }
 
 void panda_debug_single_step(CPUState *cpu, int on) {
+    BQL_LOCK_GUARD();           /* KVM sets the vCPU's guest debug state with run_on_cpu */
     cpu_single_step(cpu, on ? panda_debug_sstep_flags() : 0);
 }
 
 int panda_debug_step_cpu(CPUState *cpu) {
+    panda_debug_gdb_init();     /* the step ends in a debug exception the gdbstub reports */
     if (!runstate_check(RUN_STATE_DEBUG) || !(panda_debug_sstep_flags() & SSTEP_ENABLE)) {
         return -1;
     }
@@ -239,16 +241,25 @@ int panda_debug_stopped(void) {
 }
 
 static VMChangeStateEntry *panda_debug_vmse;
+static void (*panda_debug_stop_fn)(void *opaque, bool running, int state);
+
+static void panda_debug_state_change(void *opaque, bool running, RunState state) {
+    if (!running && state == RUN_STATE_DEBUG) {
+        /* registers as the vCPUs hold them (KVM); written back when they resume */
+        cpu_synchronize_all_states();
+    }
+    panda_debug_stop_fn(opaque, running, state);
+}
 
 void panda_debug_on_stop(void (*fn)(void *opaque, bool running, int state), void *opaque) {
     if (panda_debug_vmse) {
         qemu_del_vm_change_state_handler(panda_debug_vmse);
         panda_debug_vmse = NULL;
     }
+    panda_debug_stop_fn = fn;
     if (fn) {
         panda_debug_gdb_init();
-        panda_debug_vmse = qemu_add_vm_change_state_handler(
-            (VMChangeStateHandler *)fn, opaque);
+        panda_debug_vmse = qemu_add_vm_change_state_handler(panda_debug_state_change, opaque);
     }
 }
 

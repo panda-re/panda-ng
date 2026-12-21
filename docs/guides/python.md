@@ -449,6 +449,8 @@ included.)
 
 ## Debugging: panda.dbg
 
+`panda.dbg` is experimental: its API may change.
+
 `panda.dbg` stops the VM, inspects it and resumes it from Python, in the same process: a
 register read costs about a microsecond, where a gdb round trip costs hundreds. The stop is
 QEMU's debug stop (every vCPU paused, the virtual clock held), so a gdb attached with `-gdb`
@@ -489,7 +491,9 @@ def session():
   A line that is one of these runs as the command, any other line as Python (write `(c)` to see
   a Python variable named `c`).
 
-Under KVM there are no address hooks, so `breakpoint()` raises `NotImplementedError`.
+Under KVM there are no address hooks or callbacks, so `breakpoint()` raises `NotImplementedError`;
+`interrupt()`, the reads and writes, `step()` and `cont()` work, with the registers synchronized
+from KVM at each stop (`tests/pydbg_kvm.py`, x86_64).
 
 ## PyPlugin
 
