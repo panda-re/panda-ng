@@ -502,6 +502,7 @@
               dependencies = [
                 ps.cffi
                 ps.pyyaml # Panda(generic=<.yaml image>)
+                ps.capstone # panda.dbg.disas
               ];
               pythonImportsCheck = [ "pandare2" ];
             };
@@ -928,6 +929,7 @@
                 ps.cffi
                 ps.pycparser
                 ps.pyyaml
+                ps.capstone
                 ps.tree-sitter
                 ps.tree-sitter-grammars.tree-sitter-c
                 # tests/run

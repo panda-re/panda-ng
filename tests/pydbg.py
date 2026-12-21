@@ -1,6 +1,6 @@
 """pandare2's in-process debugger (panda.dbg): stop, inspect, step, continue, and gdb on the same stop.
 
-Run: panda-python tests/pydbg.py <dir>/busybox-<arch>.json [--no-gdb]
+Run: panda-python tests/pydbg.py <dir>/busybox-<arch>.json [--smp N] [--no-gdb]
 (an image from tests/mkbusybox.py; the machine is tests/testmachine.py's)
 
 The guest runs `cat /proc/version` (read system calls) through the agent:
@@ -11,6 +11,17 @@ The guest runs `cat /proc/version` (read system calls) through the agent:
   moves, each a step stop), then the breakpoint is deleted and the guest continued: the command
   finishes and the plain hook counted exactly the reference (the stop site's hooks run once);
 - stop: dbg.stop() from a plain hook callback, then cont();
+- repeat: one breakpoint stops the VM ten times in a row (dd bs=1: a read per byte), each
+  continued, and the site's other hook runs at every read;
+- shorthand: dbg.cmd()'s gdb-style commands (b, c, p, info r, x/i, x/gx, x/xb, si, bt, info b, d)
+  at an interrupt and a breakpoint stop, and which lines are shorthand and which Python;
+- interrupt: dbg.interrupt() from the test's thread while the guest runs (reason "interrupt");
+- syscalls2: dbg.stop() from a system call's entry callback stops at the kernel's entry point
+  (x86_64: entry_SYSCALL_64; aarch64: the lower-EL synchronous vector, vectors + 0x400), and from
+  its return callback in user mode;
+- memory callback: dbg.stop() from virt_mem_after_write stops that vCPU (the end of its block);
+- smp (--smp 4): a shell loop on every other vCPU; at a breakpoint stop Stop.cpu is the vCPU that
+  hit it, no vCPU moves while stopped, step() moves only the stepped vCPU, and cont() resumes all;
 - gdb (unless --no-gdb): gdb-multiarch attached to -gdb and continuing; a dbg breakpoint stops
   the VM, gdb reports the stop at the same pc and continues the guest.
 Timings (register read, 8-byte read, single step) are printed as PYDBG-TIMING.
@@ -30,7 +41,8 @@ from testlib import Checks  # noqa: E402
 from testmachine import Agent, Machine  # noqa: E402
 
 PANDA_TEST = dict(area="debugger", tier="guest", fixture="testmachine",
-                  arches=["x86_64", "aarch64"], plugins=["hooks"], timeout=600)
+                  arches=["x86_64", "aarch64"], plugins=["hooks", "syscalls2"],
+                  variants=dict(smp=[1, 4]), timeout=900)
 
 KSYM = {"x86_64": "__x64_sys_read", "aarch64": "__arm64_sys_read"}
 PC = {"x86_64": "rip", "aarch64": "pc"}
@@ -39,14 +51,42 @@ REG = {"x86_64": "RAX", "aarch64": "X0"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
+ap.add_argument("--smp", type=int, default=1)
 ap.add_argument("--no-gdb", action="store_true")
 opt = ap.parse_args()
 arch = json.load(open(opt.image))["arch"]
 port = 21000 + os.getpid() % 10000
 
-m = Machine(opt.image)
+m = Machine(opt.image, smp=opt.smp)
 panda = m.panda(extra_args=[] if opt.no_gdb else ["-gdb", f"tcp:127.0.0.1:{port}"])
 agent = Agent(panda)
+panda.load_plugin("syscalls2", {"load-info": False})
+sc = {"arm": None, "kind": None}
+
+
+@panda.ppp("syscalls2", "on_all_sys_enter")
+def sc_enter(cpu, pc, callno):
+    if sc["arm"] == "enter":
+        sc["arm"] = None
+        sc["kind"] = (cpu.cpu_index, pc, callno)
+        panda.dbg.stop(cpu, "sys-enter")
+
+
+@panda.ppp("syscalls2", "on_all_sys_return")
+def sc_return(cpu, pc, callno):
+    if sc["arm"] == "return":
+        sc["arm"] = None
+        sc["kind"] = (cpu.cpu_index, pc, callno)
+        panda.dbg.stop(cpu, "sys-return")
+
+
+@panda.cb_virt_mem_after_write(name="pydbg_mw", enabled=False)
+def mem_write(cpu, pc, addr, size, buf):
+    if sc["arm"] == "mem":
+        sc["arm"] = None
+        sc["kind"] = (cpu.cpu_index, pc, addr)
+        panda.dbg.stop(cpu, "mem-write")
+
 ck = Checks(arch)
 
 
@@ -143,6 +183,175 @@ def drive():
         t.join(60)
         chk(not t.is_alive(), "continues after stop()")
         stopper.delete()
+
+        # ---- the same breakpoint stops again and again (stop, cont), and gdb-style shorthand
+        bp = dbg.breakpoint(ksym, kernel=True)
+        count["n"] = 0
+        t, out = guest("dd if=/proc/version of=/dev/null bs=1 count=16")
+        stops = 0
+        for _ in range(10):
+            s = dbg.wait(30)
+            if s is None:
+                break
+            stops += 1
+            dbg.cont()
+        bp.delete()
+        if stops == 10:
+            dbg.wait(5) and dbg.cont()
+        t.join(60)
+        chk(stops == 10 and not t.is_alive(), f"10 stops in a row at one breakpoint: {stops} (hits {bp.hits}, plain {count['n']})")
+        chk(count["n"] >= 16, f"its hooks ran at every read: {count['n']}")
+
+        sh = {"c": True, "si": True, "c = 1": False, "x/4xw $sp": True, "print(1)": False,
+              "b": False, "b 0x10": True, "p $pc": True, "info r": True, "d.keys()": False}
+        chk(all(dbg._is_cmd(k) == v for k, v in sh.items()),
+            f"shorthand or Python: {[k for k, v in sh.items() if dbg._is_cmd(k) != v]}")
+        t, out = guest("cat /proc/version")
+        dbg.interrupt()
+        dbg.wait(30)
+        r = dbg.cmd(f"b {ksym:#x}")
+        chk(r == f"breakpoint 1 at {ksym:#x}", f"b: {r}")
+        r = dbg.cmd("c", timeout=30)
+        chk(r.startswith("vCPU") and f"{ksym:#x}" in r and "Breakpoint" in r, f"c: {r!r}")
+        r = dbg.cmd("p $pc")
+        chk(r.startswith(f"{ksym:#x} "), f"p $pc: {r}")
+        r = dbg.cmd(f"info r {REG[arch].lower()}")
+        chk(r.split()[0] == REG[arch], f"info r: {r}")
+        chk(len(dbg.cmd("info r").splitlines()) > 8, "info r: every register")
+        r = dbg.cmd("x/3i $pc").splitlines()
+        chk(len(r) == 3 and r[0].startswith(f"{ksym:#x}:"), f"x/3i $pc: {r}")
+        r = dbg.cmd("x/2gx $sp")
+        sp = dbg._reg_value("sp")
+        want = [int.from_bytes(dbg.read(sp + 8 * i, 8), "little") for i in range(2)]
+        chk(r.split()[1:] == [f"{v:#018x}" for v in want], f"x/2gx $sp: {r}")
+        r = dbg.cmd(f"x/4xb {ksym:#x}")
+        chk(r.split()[1:] == [f"{v:#04x}" for v in code[:4]], f"x/4xb: {r}")
+        r = dbg.cmd("si 2")
+        chk(r.startswith("vCPU") and r.splitlines()[0].endswith(": step"), f"si 2: {r!r}")
+        chk("not yet" in dbg.cmd("bt"), "bt: not yet")
+        chk(dbg.cmd("info b").split()[:2] == ["1", f"{ksym:#x}"], "info b")
+        chk(dbg.cmd("d 1") is None and dbg.cmd("info b") == "no breakpoints", "d 1")
+        r = dbg.cmd("c", timeout=0.5)
+        chk(r.startswith("running"), f"c without a stop: {r}")
+        t.join(60)
+        chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "continues after the shorthand")
+
+        # ---- interrupt() from this thread while the guest runs
+        t, out = guest("i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done")
+        time.sleep(0.2)
+        dbg.interrupt()
+        s = dbg.wait(30)
+        chk(s is not None and s.reason == "interrupt" and not s.others,
+            f"interrupt(): {s and s.reason}")
+        chk(len(dbg.read(s.pc, 4)) == 4 and dbg.reg(REG[arch]) is not None,
+            "reads at an interrupt stop")
+        dbg.cont()
+        t.join(120)
+        chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "continues after interrupt()")
+
+        # ---- stops from syscalls2 callbacks
+        _, o = agent.run("grep -E ' (entry_SYSCALL_64|vectors|tramp_vectors)$' /proc/kallsyms")
+        syms = {ln.split()[2]: int(ln.split()[0], 16) for ln in o.decode().splitlines()}
+        if arch == "x86_64":
+            entries = {syms["entry_SYSCALL_64"]}
+        else:
+            entries = {v + 0x400 for v in syms.values()}
+        for kind in ("enter", "return"):
+            t, out = guest("cat /proc/version")
+            sc["arm"] = kind
+            s = dbg.wait(30)
+            got = sc["kind"]
+            ok = s is not None and s.reason == f"sys-{kind}" and s.cpu.cpu_index == got[0]
+            if kind == "enter":
+                chk(ok and s.pc in entries,
+                    f"stop from a system call's entry, at the kernel's entry point: "
+                    f"{s and hex(s.pc)} in {[hex(e) for e in entries]} (call {got and got[2]})")
+            else:
+                chk(ok and s.pc < 1 << 63,
+                    f"stop from a system call's return, in user mode: {s and hex(s.pc)} "
+                    f"(call {got and got[2]}, returning to {got and hex(got[1])})")
+            st = dbg.step()
+            chk(st.reason == "step" and st.cpu.cpu_index == s.cpu.cpu_index,
+                f"step after a sys-{kind} stop: {st.pc:#x}")
+            dbg.cont()
+            t.join(60)
+            chk(not t.is_alive() and out.get("r", (1,))[0] == 0, f"continues after sys-{kind}")
+
+        # ---- stop from a memory callback
+        panda.enable_memcb()
+        panda.enable_callback("pydbg_mw")
+        t, out = guest("cat /proc/version")
+        sc["arm"] = "mem"
+        s = dbg.wait(30)
+        panda.disable_callback("pydbg_mw")
+        got = sc["kind"]
+        chk(s is not None and s.reason == "mem-write" and s.cpu.cpu_index == got[0],
+            f"stop from a memory callback: write at {got and hex(got[1])}, stopped at "
+            f"{s and hex(s.pc)}")
+        dbg.cont()
+        t.join(60)
+        chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "continues after a memory stop")
+        panda.disable_memcb()
+
+        # ---- SMP: the right vCPU, everything held, step one vCPU
+        if opt.smp > 1:
+            _, o = agent.run("for c in $(seq 1 %d); do (while :; do :; done) >/dev/null 2>&1 & "
+                             "echo $!; done" % (opt.smp - 1))
+            loops = o.decode().split()
+            time.sleep(0.5)
+            who = {}
+
+            def cpu_of(cpu):
+                who["cpu"] = cpu.cpu_index
+                return True
+            bp = dbg.breakpoint(ksym, cond=cpu_of, kernel=True)
+            t, out = guest("cat /proc/version")
+            s = dbg.wait(30)
+            bp.delete()
+            chk(s is not None and s.reason is bp and s.cpu.cpu_index == who.get("cpu") and
+                s.pc == ksym, f"smp: stop reports the vCPU that hit: {s and s.cpu.cpu_index} "
+                f"== {who.get('cpu')}")
+            cpus = [panda.libpanda.panda_cpu_by_index(i) for i in range(opt.smp)]
+
+            def pcs():
+                return [panda.arch.get_pc(c) for c in cpus]
+            before = pcs()
+            time.sleep(0.3)
+            chk(pcs() == before, f"smp: no vCPU runs while stopped: {[hex(p) for p in before]}")
+            me = s.cpu.cpu_index
+            st = dbg.step(20)
+            after = pcs()
+            chk(st.reason == "step" and st.cpu.cpu_index == me and after[me] != before[me] and
+                all(after[i] == before[i] for i in range(opt.smp) if i != me),
+                f"smp: step(20) moves only vCPU {me}: {[hex(p) for p in after]}")
+            dbg.cont()
+            t.join(60)
+            chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "smp: continues")
+            moved = pcs()
+            chk(moved != after, "smp: every vCPU runs again")
+            # breakpoints hit on every vCPU at once: stop, continue, many times
+            n = {"hits": 0, "others": 0}
+            bp = dbg.breakpoint(ksym, kernel=True)
+            t, out = guest("for i in $(seq 1 %d); do dd if=/proc/version of=/dev/null bs=1 "
+                           "count=16 2>/dev/null & done; wait" % (2 * opt.smp))
+            for _ in range(200):
+                s = dbg.wait(30)
+                if s is None:
+                    break
+                n["hits"] += 1
+                n["others"] += len(s.others)
+                if n["hits"] == 40:
+                    bp.delete()
+                dbg.cont()
+                if n["hits"] >= 40:
+                    break
+            if n["hits"] < 40:
+                bp.delete()
+            t.join(120)
+            chk(n["hits"] >= 1 and not t.is_alive() and out.get("r", (1,))[0] == 0,
+                f"smp: {n['hits']} breakpoint stops from every vCPU (others {n['others']}), "
+                "the commands finish")
+            agent.run("kill " + " ".join(loops))
 
         # ---- gdb attached: sees our stop at the same pc
         if not opt.no_gdb:
