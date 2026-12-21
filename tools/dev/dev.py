@@ -62,7 +62,8 @@ ARCHES = ("x86_64", "i386", "arm", "aarch64", "mips", "mipsel", "mips64", "mips6
 # The flake's configure line (mkEngine in flake.nix).
 CONFIGURE = ["--enable-plugins", "--enable-panda", "--disable-docs", "--disable-werror",
              "--disable-gtk", "--disable-sdl", "--disable-opengl", "--disable-virglrenderer",
-             "--disable-spice", "--disable-vnc", "--disable-containers"]
+             "--disable-spice", "--enable-vnc", "--enable-vnc-jpeg", "--enable-png", "--enable-nettle",
+             "--disable-gnutls", "--disable-gcrypt", "--disable-containers"]
 # The engine's additive API headers the flake installs into include/panda (mkEngine).
 PANDA_HEADERS = ("analysis-effect.h", "guest-write.h", "events.h", "syscall-pair.h",
                  "address-hook.h", "proc-provider.h", "task-locator.h")
