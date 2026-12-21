@@ -77,6 +77,7 @@ Packages (`nix build .#<name>`), for x86_64-linux and aarch64-linux:
 |---|---|
 | `engine` | QEMU + PANDA: `lib/libpanda-<arch>-softmmu.so`, `include/panda-ng/`, `share/qemu/`, QEMU's tools |
 | `engine-x86_64` | one target, for iterating on the build |
+| `engine-embed` | the engine for a host that dlopens it: `lib/` and `share/qemu/` of 10 targets, `qemu-img` (below) |
 | `engine-src` | the patched QEMU tree the engine builds from (tarball + `engine/patches` + `engine/src`) |
 | `plugins` (default) | `lib/panda/plugins/libpanda-<plugin>_<arch>-softmmu.so` |
 | `pandare2` | the Python package, wired to this engine and these plugins |
@@ -89,6 +90,24 @@ Packages (`nix build .#<name>`), for x86_64-linux and aarch64-linux:
 | `wheel` | the pip wheel |
 
 Apps: `nix run .#qemu-system-<arch> -- <qemu args>`, `nix run .#python -- script.py`.
+
+`engine-embed` is for a host that loads the engine library itself and calls the embedding API
+(`system/panda-embed.h`; penguin, the firmware rehosting tool, does). It is about 315 MiB (380 MiB
+with its closure) where `engine` is 1 GB, and the engine is not in its closure. It holds:
+
+- `lib/libpanda-<target>-softmmu.so`, with `libqemu-system-<target>.so` (and
+  `libqemu-kvm-x86_64.so`) linked to it, and `libpanda_plugin_interface-<target>-softmmu.so`, for
+  x86_64, aarch64, arm, mips, mipsel, mips64, mips64el, ppc64, riscv64 and loongarch64;
+- `bin/qemu-img`;
+- `share/qemu/`: the firmware, option ROMs and keymaps, without the aarch64, arm and riscv UEFI
+  flash images (`edk2-{aarch64,arm,riscv}-*`, 257 MiB).
+
+It has no `qemu-system-<arch>` programs, none of QEMU's other tools, no headers (`include/`, the
+board SDK) and no taint helpers (`lib/panda-taint`). The default paths QEMU compiled in point at
+`engine`, which is not there: pass `-L <engine-embed>/share/qemu`. Another set of targets or
+firmware is `lib.<system>.mkEngineEmbed { targets = [ ... ]; dropFirmware = [ ... ]; }`. The
+`engine-embed` check holds it under 340 MiB (420 MiB with its closure), checks the engine is not in
+its closure, and loads every library.
 
 ### Using it from another flake
 
@@ -120,8 +139,10 @@ plugin against the engine, runs a pandare2 script that loads it, and re-exports 
 - `overlays.default` adds `pandaNext` (everything in the table above, plus the helpers below)
   built with the consumer's nixpkgs, and `pandare2` to every Python package set through
   `pythonPackagesExtensions`.
-- `lib.<system>`: this flake's `engine`, `plugins`, `pluginDir`, `pluginSdk`, `qemu`, `pandare2`,
-  `python`, and:
+- `lib.<system>`: this flake's `engine`, `engineEmbed`, `plugins`, `pluginDir`, `pluginSdk`, `qemu`,
+  `pandare2`, `python`, and:
+  - `mkEngineEmbed { engine ? <engine>, targets ? [ ... ], dropFirmware ? [ ... ] }`: an
+    `engine-embed` of other targets or firmware (above).
   - `buildPandaPlugin { pname, src, targets ? [ "x86_64" "aarch64" "riscv64" ], buildInputs, extraCFlags }`:
     compiles every `*.c` in `src` into `lib/panda/plugins/libpanda-<pname>_<arch>-softmmu.so`.
     It builds against `engine`'s generated headers; such a plugin also works with the wheel's

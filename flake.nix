@@ -226,6 +226,74 @@
 
           engine = mkEngine { };
 
+          # The engine for a host that dlopens it (the embedding API; README.md, "The flake"): the
+          # libraries of some targets, qemu-img and the firmware, copied out of `engine`, without the
+          # qemu-system-<arch> programs, QEMU's other tools, the headers, taint's helpers or the
+          # largest UEFI images. The copies' references to the engine's own store path (default
+          # paths QEMU compiled in: the bridge helper, the ifup scripts, the install prefix) are
+          # cut, so the engine is not in the closure: a host passes -L <this>/share/qemu.
+          mkEngineEmbed =
+            {
+              engine ? mkEngine { },
+              # QEMU targets (their libpanda-<target>-softmmu.so and its libqemu-* names). The
+              # default is every target firmware rehosting runs (penguin): all but i386, ppc and
+              # riscv32.
+              targets ? [
+                "x86_64"
+                "aarch64"
+                "arm"
+                "mips"
+                "mipsel"
+                "mips64"
+                "mips64el"
+                "ppc64"
+                "riscv64"
+                "loongarch64"
+              ],
+              # Firmware left out (share/qemu, shell patterns): the 32-64 MiB UEFI flash images,
+              # which only a UEFI boot of those arches loads.
+              dropFirmware ? [
+                "edk2-aarch64-*"
+                "edk2-arm-*"
+                "edk2-riscv-*"
+              ],
+            }:
+            pkgs.runCommand "panda-engine-embed-${version}"
+              {
+                nativeBuildInputs = [
+                  pkgs.removeReferencesTo
+                  pkgs.patchelf
+                ];
+                disallowedReferences = [ engine ];
+                passthru = { inherit engine targets; };
+              }
+              ''
+                mkdir -p $out/lib $out/bin $out/share
+                for t in ${lib.concatStringsSep " " targets}; do
+                  cp ${engine}/lib/libpanda-$t-softmmu.so ${engine}/lib/libpanda_plugin_interface-$t-softmmu.so $out/lib/
+                  for l in ${engine}/lib/libqemu-system-$t.so ${engine}/lib/libqemu-kvm-$t.so; do
+                    if [ -e "$l" ]; then ln -s libpanda-$t-softmmu.so $out/lib/''${l##*/}; fi
+                  done
+                done
+                cp ${engine}/bin/qemu-img $out/bin/
+                cp -r ${engine}/share/qemu $out/share/
+                chmod -R u+w $out
+                for p in ${lib.escapeShellArgs dropFirmware}; do
+                  find $out/share/qemu -name "$p" -delete
+                done
+                # The firmware descriptors name their images by absolute path: this package's, and
+                # none for an image left out.
+                for j in $out/share/qemu/firmware/*.json; do
+                  sed -i "s|${engine}|$out|g" $j
+                  for f in $(sed -n 's/.*"filename": "\([^"]*\)".*/\1/p' $j); do
+                    if [ ! -e "$f" ]; then rm $j; break; fi
+                  done
+                done
+                # The plugin interface finds its target's library beside it, not in the engine
+                patchelf --set-rpath '$ORIGIN' $out/lib/libpanda_plugin_interface-*.so
+                find $out -type f -exec remove-references-to -t ${engine} {} +
+              '';
+
           # Stock QEMU, for upstream behavior (docs/design/capabilities.md): the engine's tarball
           # unpatched, with the engine's stdenv, dependencies, targets and configure line minus
           # --enable-panda, and none of the engine's extra build steps (libpanda-ng headers, taint
@@ -814,6 +882,7 @@
             qemuStock
             qemuStockIrGate
             mkEngine
+            mkEngineEmbed
             pluginSdk
             buildPandaPlugin
             pluginDirWith
@@ -886,6 +955,7 @@
           };
           # A fast engine for iterating on the build: one target.
           engine-x86_64 = mkEngine { targets = [ "x86_64-softmmu" ]; };
+          engineEmbed = mkEngineEmbed { };
         };
 
       perSystem = system: mkPandaNext nixpkgs.legacyPackages.${system};
@@ -1011,6 +1081,8 @@
             wheel
             ;
           plugin-sdk = p.pluginSdk;
+          # The engine for a host that dlopens it: some targets' libraries, qemu-img, the firmware.
+          engine-embed = p.engineEmbed;
           engine-src = p.engineSrc;
           # Stock QEMU from the engine's tarball and configure line.
           qemu-stock = p.qemuStock;
@@ -1127,8 +1199,10 @@
         {
           inherit (p)
             mkEngine
+            mkEngineEmbed
             mkBoard
             engine
+            engineEmbed
             plugins
             pluginDir
             pluginSdk
@@ -1195,6 +1269,28 @@
               touch $out
             '';
           docs = docsSite system;
+          # engine-embed: under its size budget, without the engine in its closure, and every
+          # library loads and qemu-img runs.
+          engine-embed =
+            pkgs.runCommand "panda-engine-embed-check"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                closure = pkgs.closureInfo { rootPaths = [ p.engineEmbed ]; };
+              }
+              ''
+                e=${p.engineEmbed}
+                own=$(du -sm --apparent-size $e | cut -f1)
+                total=$(xargs du -scm --apparent-size < $closure/store-paths | tail -1 | cut -f1)
+                echo "engine-embed: $own MiB, closure $total MiB"
+                [ "$own" -le 340 ] || { echo "engine-embed is $own MiB, over 340" >&2; exit 1; }
+                [ "$total" -le 420 ] || { echo "engine-embed's closure is $total MiB, over 420" >&2; exit 1; }
+                if grep -qF ${p.engine} $closure/store-paths; then echo "the engine is in the closure" >&2; exit 1; fi
+                for l in $e/lib/libqemu-*.so $e/lib/libpanda_plugin_interface-*.so; do
+                  python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' $l
+                done
+                $e/bin/qemu-img --version
+                touch $out
+              '';
           # Each qemu-system-<arch> starts and lists its machines.
           qemu-system = pkgs.runCommand "panda-qemu-system-check" { } ''
             for a in ${nixpkgs.lib.concatStringsSep " " arches}; do
