@@ -157,4 +157,12 @@ void tcg_hook_restore_state(CPUState *cpu);
 /* From a callback: skip or redirect, resuming at @pc. */
 G_NORETURN void tcg_hook_set_pc(CPUState *cpu, vaddr pc);
 
+/*
+ * From a callback of @cpu's: stop for the debugger before the hooked
+ * instruction once the site's callbacks return. False outside a callback.
+ */
+bool tcg_hook_debug_stop(CPUState *cpu);
+/* Forget the site a debug stop was made at (it is skipped until then). */
+void tcg_hook_debug_skip_clear(CPUState *cpu);
+
 #endif
