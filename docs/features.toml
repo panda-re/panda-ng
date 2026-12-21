@@ -212,6 +212,20 @@ tests = ["tests/calls.py", "tests/hookalias.py", "tests/hooks.py", "tests/hooken
          "tests/hooks_rr.py", "tests/static/hooks_events.py", "tests/kernel_func_arg.py"]
 
 [[feature]]
+id = "debugger"
+name = "In-process debugger (panda.dbg)"
+status = "experimental"
+accel = ["TCG"]
+summary = """
+Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
+(capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
+shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too.
+"""
+api = ["py:Panda.dbg", "c:panda_debug_stop", "c:panda_debug_step_cpu"]
+docs = ["docs/guides/python.md#debugging-pandadbg"]
+tests = ["tests/pydbg.py"]
+
+[[feature]]
 id = "hypercalls"
 name = "Guest hypercalls"
 status = "supported"

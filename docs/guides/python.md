@@ -447,6 +447,50 @@ callback doesn't reach the device: PANDA's readers fail on device memory, and
 (QEMU's own readers, such as `address_space_read`, would perform a device access, side effects
 included.)
 
+## Debugging: panda.dbg
+
+`panda.dbg` stops the VM, inspects it and resumes it from Python, in the same process: a
+register read costs about a microsecond, where a gdb round trip costs hundreds. The stop is
+QEMU's debug stop (every vCPU paused, the virtual clock held), so a gdb attached with `-gdb`
+sees it as an ordinary stop. Nothing is registered until `panda.dbg` is first used.
+
+```python
+dbg = panda.dbg
+bp = dbg.breakpoint(addr, cond=lambda cpu: panda.arch.get_reg(cpu, "RDI") == 3, kernel=True)
+
+@panda.queue_blocking
+def session():
+    stop = dbg.wait()                   # Stop(cpu, pc, reason, others)
+    print(dbg.regs(), dbg.read(stop.pc, 16), dbg.disas(n=4))
+    dbg.step(3)                         # only stop.cpu runs
+    bp.delete()
+    dbg.cont()
+```
+
+- `breakpoint(addr, cond=None, **filters)` takes `panda.hook`'s filters (`kernel`, `asid`,
+  `procname`, `pid`); `cond(cpu)` is plain Python, run at each hit.
+- `stop(cpu, reason)` from any vCPU callback. In an address hook the vCPU stops before the hooked
+  instruction, and the site's callbacks do not run again when it resumes; from a system call's
+  entry callback (syscalls2) it stops at the kernel's entry point; from any other callback
+  (system call returns, memory callbacks) when it leaves the block it is executing. The other
+  vCPUs stop where they are. `Stop.cpu` is the vCPU that asked; others that asked for the same
+  stop are in `Stop.others`.
+- `interrupt()` stops the VM from another thread (`reason` is `"interrupt"`).
+- `wait(timeout)`, `step(n, cpu=None)` and `cont()` block: call them from a thread of their own
+  (`queue_blocking`, the REPL), never from a callback. `step` runs one vCPU with interrupts and
+  timers held; `cont` first steps each vCPU stopped at a hook site over it, as gdb does.
+- `regs()`, `reg(name)`, `pc()`, `read(addr, n)`, `write(addr, data)`, `proc()` (osi's process
+  name) and `disas(addr=None, n=5)` (capstone) read the reported vCPU, or the one given as `cpu=`.
+- `repl()` opens a Python prompt (IPython when installed) at the stop with `dbg`, `panda`, `cpu`
+  and `stop` in scope. It also takes gdb-style shorthand, the same commands as `dbg.cmd(line)`:
+  `b ADDR`, `d N`, `delete`, `info b`, `c`, `si [N]`, `x/NFU ADDR` (formats `x d u o t a c s i`,
+  sizes `b h w g`), `info r [REG...]`, `p EXPR`, `disas [ADDR [N]]`; `bt` is not there yet.
+  Addresses and expressions are Python, with `$pc`, `$sp` and `$<register>` for register values.
+  A line that is one of these runs as the command, any other line as Python (write `(c)` to see
+  a Python variable named `c`).
+
+Under KVM there are no address hooks, so `breakpoint()` raises `NotImplementedError`.
+
 ## PyPlugin
 
 A `PyPlugin` is a class that groups an analysis's callbacks and state so it can be loaded into

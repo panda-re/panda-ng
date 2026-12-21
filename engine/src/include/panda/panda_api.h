@@ -80,7 +80,9 @@ void panda_cont(void);
  * From an address hook's callback the vCPU stops before the hooked instruction, once the
  * site's callbacks return, and the site is skipped once when the vCPU resumes (resume with
  * panda_debug_single_step(), then panda_debug_skip_clear()). From any other vCPU callback the
- * vCPU stops at the end of its current block. An attached gdb sees an ordinary stop.
+ * vCPU stops when it leaves its current block (from a system call's entry callback: at the
+ * kernel's entry point, the system call instruction done), the other vCPUs when the main loop
+ * stops the VM. An attached gdb sees an ordinary stop.
  * Returns 1 for a stop at the hooked instruction, 0 for one at the end of the block.
  */
 int panda_debug_stop(CPUState *cpu);
@@ -93,6 +95,15 @@ void panda_debug_skip_clear(CPUState *cpu);
  * (on != 0), or normal running (on == 0). Each instruction ends in a debug stop.
  */
 void panda_debug_single_step(CPUState *cpu, int on);
+
+/**
+ * panda_debug_step_cpu() - From a debug stop, on the main loop thread: run one instruction of
+ * @cpu (interrupts and timers held where the accelerator can), every other vCPU stays stopped
+ * (gdbstub's single-CPU step). The step ends in a debug stop; clear the flag after it with
+ * panda_debug_single_step(cpu, 0). Returns 0, or -1 when not in a debug stop or the
+ * accelerator cannot single-step.
+ */
+int panda_debug_step_cpu(CPUState *cpu);
 
 /** panda_debug_stopped() - Whether the VM is in a debug stop (RUN_STATE_DEBUG). */
 int panda_debug_stopped(void);

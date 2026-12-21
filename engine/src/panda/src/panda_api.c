@@ -34,6 +34,8 @@
 #include "hw/core/boards.h"
 #include "system/tcg.h"
 #include "exec/gdbstub.h"
+#include "accel/accel-ops.h"
+#include "gdbstub/internals.h"
 
 QEMU_BUILD_BUG_ON(PANDA_CAP_RECORD != STARTUP_CAP_RECORD);
 QEMU_BUILD_BUG_ON(PANDA_CAP_TAINT != STARTUP_CAP_TAINT);
@@ -172,12 +174,35 @@ void panda_cont(void) {
     vm_start();
 }
 
+/*
+ * QEMU reports a debug stop to the gdbstub (cpu_handle_guest_debug), which must be set up:
+ * without -gdb, set it up as -gdb none does (no connection; `gdbserver` in the monitor can
+ * still open one).
+ */
+static void panda_debug_gdb_init(void) {
+    Error *err = NULL;
+
+    if (qatomic_read(&gdbserver_state.init) || !first_cpu) {
+        return;
+    }
+    BQL_LOCK_GUARD();
+    if (!gdbserver_state.init && !gdbserver_start("none", &err)) {
+        warn_report_err(err);
+    }
+}
+
 int panda_debug_stop(CPUState *cpu) {
+    panda_debug_gdb_init();
     if (tcg_enabled() && tcg_hook_debug_stop(cpu)) {
         return 1;
     }
+    /*
+     * Not in a hook: this vCPU stops when it leaves its current block (cpu->stop is handled
+     * by its own thread before it runs again), the others when the main loop stops the VM.
+     */
     gdb_set_stop_cpu(cpu);
     qemu_system_debug_request();
+    qatomic_set(&cpu->stop, true);
     cpu_exit(cpu);
     return 0;
 }
@@ -188,8 +213,25 @@ void panda_debug_skip_clear(CPUState *cpu) {
     }
 }
 
+static int panda_debug_sstep_flags(void) {
+    return (SSTEP_ENABLE | SSTEP_NOIRQ | SSTEP_NOTIMER) & current_accel()->gdbstub.sstep_flags;
+}
+
 void panda_debug_single_step(CPUState *cpu, int on) {
-    cpu_single_step(cpu, on ? (SSTEP_ENABLE | SSTEP_NOIRQ | SSTEP_NOTIMER) : 0);
+    cpu_single_step(cpu, on ? panda_debug_sstep_flags() : 0);
+}
+
+int panda_debug_step_cpu(CPUState *cpu) {
+    if (!runstate_check(RUN_STATE_DEBUG) || !(panda_debug_sstep_flags() & SSTEP_ENABLE)) {
+        return -1;
+    }
+    cpu_single_step(cpu, panda_debug_sstep_flags());
+    if (vm_prepare_start(true) < 0) {
+        cpu_single_step(cpu, 0);
+        return -1;
+    }
+    cpu_resume(cpu);
+    return 0;
 }
 
 int panda_debug_stopped(void) {
@@ -204,6 +246,7 @@ void panda_debug_on_stop(void (*fn)(void *opaque, bool running, int state), void
         panda_debug_vmse = NULL;
     }
     if (fn) {
+        panda_debug_gdb_init();
         panda_debug_vmse = qemu_add_vm_change_state_handler(
             (VMChangeStateHandler *)fn, opaque);
     }

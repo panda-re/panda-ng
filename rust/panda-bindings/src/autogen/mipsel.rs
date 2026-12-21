@@ -45620,6 +45620,33 @@ unsafe extern "C" {
     pub fn panda_cont();
 }
 unsafe extern "C" {
+    pub fn panda_debug_stop(cpu: *mut CPUState) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_debug_skip_clear(cpu: *mut CPUState);
+}
+unsafe extern "C" {
+    pub fn panda_debug_single_step(cpu: *mut CPUState, on: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn panda_debug_step_cpu(cpu: *mut CPUState) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_debug_stopped() -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_debug_on_stop(
+        fn_: ::std::option::Option<
+            unsafe extern "C" fn(
+                opaque: *mut ::std::os::raw::c_void,
+                running: bool,
+                state: ::std::os::raw::c_int,
+            ),
+        >,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
     pub fn panda_main_loop_kick();
 }
 unsafe extern "C" {

@@ -23,6 +23,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [Operating system introspection](#osi) | supported | TCG | nightly: x86_64, aarch64, riscv64 | i386, arm, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [System calls](#syscalls) | supported | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
 | [Address hooks](#hooks) | supported | TCG | PR: x86_64, aarch64; nightly: riscv64 | i386, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
+| [In-process debugger (panda.dbg)](#debugger) | experimental | TCG | **none** | x86_64, aarch64 |
 | [Guest hypercalls](#hypercalls) | supported | TCG, KVM | nightly: x86_64, aarch64, riscv64 | - |
 | [Record and replay](#record-replay) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
 | [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | static checks | x86_64 |
@@ -284,6 +285,22 @@ Run a callback when the guest reaches an address, optionally only in one address
 - `tests/hooks_rr.py`: CI (nightly) on x86_64, aarch64
 - `tests/static/hooks_events.py`: CI (flake check)
 - `tests/kernel_func_arg.py`: by hand on x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64
+
+
+<a id="debugger"></a>
+## In-process debugger (panda.dbg)
+
+Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
+(capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
+shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too.
+
+**Use it:** `Panda.dbg`, `panda_debug_stop`, `panda_debug_step_cpu`
+
+**Docs:** [docs/guides/python.md#debugging-pandadbg](guides/python.md#debugging-pandadbg)
+
+**Tests:**
+
+- `tests/pydbg.py`: by hand on x86_64, aarch64
 
 
 <a id="hypercalls"></a>
