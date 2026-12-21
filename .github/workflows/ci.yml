@@ -64,6 +64,8 @@ jobs:
         run: nix build -L --out-link result-python .#python
       - name: Smoke (x86_64 firmware, plugins, a Python callback)
         run: ./result-python/bin/python3 tests/smoke.py x86_64
+      - name: VNC (no server unless asked for; password authentication)
+        run: ./result-python/bin/python3 tests/vnc.py
       - name: aarch64 snapshot with a pending timer interrupt resumes (bare metal, seconds)
         run: ./result-python/bin/python3 tests/timer_loadvm.py
       - name: arm debug reads through a no-access domain (bare metal, seconds)

@@ -946,6 +946,11 @@ class Panda(TaintMixin):
             # "{biospath}" in an argument is the firmware directory (-L), for firmware QEMU doesn't look
             # up there itself (pflash: riscv64's EDK2).
             args += [a.replace("{biospath}", biospath) for a in extra_args]
+            # Built with VNC, QEMU opens a VNC server on localhost:5900+ when no display is
+            # given; a run gets none unless it asks for one.
+            if not any(a.lstrip("-").split("=")[0] in ("display", "vnc", "nographic", "spice")
+                       for a in args if a.startswith("-")):
+                args += ["-display", "none"]
             if self.qcow and ((rr and self.arch_name in rr_disk) or disk_device):
                 # After extra_args' -devices, where a -drive's own device goes: the same PCI slot, so
                 # the image's snapshots still load.

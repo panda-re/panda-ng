@@ -95,6 +95,10 @@
               libcap_ng
               libslirp
               dtc
+              # VNC (-vnc): JPEG/PNG encodings; nettle for VNC password auth (DES)
+              libjpeg
+              libpng
+              nettle
             ];
           };
 
@@ -155,7 +159,7 @@
                   --target-list=${lib.concatStringsSep "," targets} \
                   --enable-plugins --enable-panda \
                   --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-opengl \
-                  --disable-virglrenderer --disable-spice --disable-vnc --disable-containers${lib.optionalString portable " --extra-ldflags=${glibcCompat}/termios-compat.o"}
+                  --disable-virglrenderer --disable-spice --enable-vnc --enable-vnc-jpeg --enable-png --enable-nettle --disable-gnutls --disable-gcrypt --disable-containers${lib.optionalString portable " --extra-ldflags=${glibcCompat}/termios-compat.o"}
                 cd ..
                 runHook postConfigure
               '';
