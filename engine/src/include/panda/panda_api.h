@@ -73,6 +73,36 @@ void panda_stop(int code);
  */
 void panda_cont(void);
 
+/**
+ * panda_debug_stop() - Stop the VM for a debugger (RUN_STATE_DEBUG, as a gdbstub breakpoint).
+ * @cpu: the vCPU whose callback asks
+ *
+ * From an address hook's callback the vCPU stops before the hooked instruction, once the
+ * site's callbacks return, and the site is skipped once when the vCPU resumes (resume with
+ * panda_debug_single_step(), then panda_debug_skip_clear()). From any other vCPU callback the
+ * vCPU stops at the end of its current block. An attached gdb sees an ordinary stop.
+ * Returns 1 for a stop at the hooked instruction, 0 for one at the end of the block.
+ */
+int panda_debug_stop(CPUState *cpu);
+
+/** panda_debug_skip_clear() - Forget the site a debug stop of @cpu was made at. */
+void panda_debug_skip_clear(CPUState *cpu);
+
+/**
+ * panda_debug_single_step() - One instruction at a time, with interrupts and timers held
+ * (on != 0), or normal running (on == 0). Each instruction ends in a debug stop.
+ */
+void panda_debug_single_step(CPUState *cpu, int on);
+
+/** panda_debug_stopped() - Whether the VM is in a debug stop (RUN_STATE_DEBUG). */
+int panda_debug_stopped(void);
+
+/**
+ * panda_debug_on_stop() - Call @fn(opaque, running, runstate) at each VM run-state change
+ * (QEMU's VM change-state handlers); NULL removes it. One handler.
+ */
+void panda_debug_on_stop(void (*fn)(void *opaque, bool running, int state), void *opaque);
+
 
 /**
  * panda_main_loop_kick() - Wake the main loop.

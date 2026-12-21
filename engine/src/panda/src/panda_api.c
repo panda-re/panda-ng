@@ -33,6 +33,7 @@
 #include "qemu/accel.h"
 #include "hw/core/boards.h"
 #include "system/tcg.h"
+#include "exec/gdbstub.h"
 
 QEMU_BUILD_BUG_ON(PANDA_CAP_RECORD != STARTUP_CAP_RECORD);
 QEMU_BUILD_BUG_ON(PANDA_CAP_TAINT != STARTUP_CAP_TAINT);
@@ -169,6 +170,43 @@ void panda_stop(int code) {
 
 void panda_cont(void) {
     vm_start();
+}
+
+int panda_debug_stop(CPUState *cpu) {
+    if (tcg_enabled() && tcg_hook_debug_stop(cpu)) {
+        return 1;
+    }
+    gdb_set_stop_cpu(cpu);
+    qemu_system_debug_request();
+    cpu_exit(cpu);
+    return 0;
+}
+
+void panda_debug_skip_clear(CPUState *cpu) {
+    if (tcg_enabled()) {
+        tcg_hook_debug_skip_clear(cpu);
+    }
+}
+
+void panda_debug_single_step(CPUState *cpu, int on) {
+    cpu_single_step(cpu, on ? (SSTEP_ENABLE | SSTEP_NOIRQ | SSTEP_NOTIMER) : 0);
+}
+
+int panda_debug_stopped(void) {
+    return runstate_check(RUN_STATE_DEBUG);
+}
+
+static VMChangeStateEntry *panda_debug_vmse;
+
+void panda_debug_on_stop(void (*fn)(void *opaque, bool running, int state), void *opaque) {
+    if (panda_debug_vmse) {
+        qemu_del_vm_change_state_handler(panda_debug_vmse);
+        panda_debug_vmse = NULL;
+    }
+    if (fn) {
+        panda_debug_vmse = qemu_add_vm_change_state_handler(
+            (VMChangeStateHandler *)fn, opaque);
+    }
 }
 
 void panda_main_loop_kick(void) {

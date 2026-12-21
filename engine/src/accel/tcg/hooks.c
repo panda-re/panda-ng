@@ -1104,6 +1104,64 @@ void tcg_hook_set_pc(CPUState *cpu, vaddr pc)
     cpu_loop_exit(cpu);
 }
 
+/*
+ * Debug stops from a callback (pandare2's panda.dbg). The callback only asks;
+ * the helper stops after every callback at the site has returned, so the
+ * longjmp never crosses the caller's frames. The vCPU stops before the
+ * hooked instruction (EXCP_DEBUG, as a gdbstub breakpoint), and the next
+ * hook call of the vCPU is skipped if it is the same site (resuming runs the
+ * hooked instruction again; its callbacks have already run).
+ */
+#define HOOK_SKIP_CPUS 256
+static __thread bool hook_stop_req;
+static bool hook_skip_armed[HOOK_SKIP_CPUS];
+static vaddr hook_skip_pc[HOOK_SKIP_CPUS];
+
+bool tcg_hook_debug_stop(CPUState *cpu)
+{
+    if (!cpu->tcg_hook_ra || current_cpu != cpu) {
+        return false;
+    }
+    hook_stop_req = true;
+    return true;
+}
+
+void tcg_hook_debug_skip_clear(CPUState *cpu)
+{
+    if (cpu->cpu_index < HOOK_SKIP_CPUS) {
+        qatomic_set(&hook_skip_armed[cpu->cpu_index], false);
+    }
+}
+
+/* One-shot: the first hook call after the stop is the stop site's, or the skip is moot. */
+static inline bool hook_skip(CPUState *cpu, vaddr pc)
+{
+    unsigned i = cpu->cpu_index;
+
+    if (likely(i >= HOOK_SKIP_CPUS || !qatomic_read(&hook_skip_armed[i]))) {
+        return false;
+    }
+    qatomic_set(&hook_skip_armed[i], false);
+    return hook_skip_pc[i] == pc;
+}
+
+static void hook_maybe_stop(CPUState *cpu, vaddr pc)
+{
+    if (likely(!hook_stop_req)) {
+        return;
+    }
+    hook_stop_req = false;
+    cpu_restore_state(cpu, cpu->tcg_hook_ra);
+    cpu->tcg_hook_ra = 0;
+    hook_tb = NULL;
+    if (cpu->cpu_index < HOOK_SKIP_CPUS) {
+        hook_skip_pc[cpu->cpu_index] = pc;
+        qatomic_set(&hook_skip_armed[cpu->cpu_index], true);
+    }
+    cpu->exception_index = EXCP_DEBUG;
+    cpu_loop_exit(cpu);
+}
+
 TranslationBlock *tcg_hook_tb(CPUState *cpu)
 {
     uintptr_t ra = cpu->tcg_hook_ra;
@@ -1125,12 +1183,16 @@ tcg_hook_helper(CPUArchState *env, void *opaque, void *tb)
     CPUState *cpu = env_cpu(env);
     TCGHook *h;
 
+    if (hook_skip(cpu, s->pc)) {
+        return;
+    }
     cpu->tcg_hook_ra = (uintptr_t)__builtin_return_address(0);
     hook_tb = tb;
     hook_tb_ra = cpu->tcg_hook_ra;
     QLIST_FOREACH_RCU(h, &s->hooks, next) {
         h->fn(cpu, s->pc, h->opaque);
     }
+    hook_maybe_stop(cpu, s->pc);
     cpu->tcg_hook_ra = 0;
     hook_tb = NULL;
 }
@@ -1191,10 +1253,14 @@ tcg_hook_one_helper(CPUArchState *env, void *opaque, void *tb)
             return;
         }
     }
+    if (hook_skip(cpu, h->site->pc)) {
+        return;
+    }
     cpu->tcg_hook_ra = (uintptr_t)__builtin_return_address(0);
     hook_tb = tb;
     hook_tb_ra = cpu->tcg_hook_ra;
     h->fn(cpu, h->site->pc, h->opaque);
+    hook_maybe_stop(cpu, h->site->pc);
     cpu->tcg_hook_ra = 0;
     hook_tb = NULL;
 }

@@ -3921,6 +3921,20 @@ class Panda(TaintMixin):
         del self.ppp_registered_cbs[name] # It's now safe to be garbage collected
         self._ppp_observers.pop(name, None)
 
+    ########## DEBUGGER ##############
+    @property
+    def dbg(self):
+        '''
+        The in-process debugger (pandare2.dbg.Debugger): stop the VM from a callback or at a
+        breakpoint, inspect registers, memory and the current process, step and continue. Made
+        at first use; nothing is registered before.
+        '''
+        d = self.__dict__.get("_dbg")
+        if d is None:
+            from .dbg import Debugger
+            d = self.__dict__["_dbg"] = Debugger(self)
+        return d
+
     ########## GDB MIXINS ##############
     """
     Provides the ability to interact with a QEMU attached gdb session by setting and clearing breakpoints. Experimental.
