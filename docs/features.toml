@@ -215,15 +215,16 @@ tests = ["tests/calls.py", "tests/hookalias.py", "tests/hooks.py", "tests/hooken
 id = "debugger"
 name = "In-process debugger (panda.dbg)"
 status = "experimental"
-accel = ["TCG"]
+accel = ["TCG", "KVM"]
 summary = """
 Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
 (capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
-shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too.
+shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
+interrupt, inspect, step and continue; breakpoints and stops from callbacks need TCG.
 """
 api = ["py:Panda.dbg", "c:panda_debug_stop", "c:panda_debug_step_cpu"]
 docs = ["docs/guides/python.md#debugging-pandadbg"]
-tests = ["tests/pydbg.py"]
+tests = ["tests/pydbg.py", "tests/pydbg_kvm.py"]
 
 [[feature]]
 id = "hypercalls"

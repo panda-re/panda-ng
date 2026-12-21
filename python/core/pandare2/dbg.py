@@ -28,7 +28,8 @@ vCPUs that asked for the same stop are in Stop.others. step() runs only the give
 others stay stopped; cont() first steps every vCPU stopped at a hook site over it, as gdb steps
 over a breakpoint. interrupt() stops the VM from another thread (Stop.reason "interrupt").
 
-Under KVM there are no address hooks: breakpoint() raises NotImplementedError.
+Under KVM there are no address hooks: breakpoint() raises NotImplementedError; interrupt(),
+the reads, step() and cont() work (the registers are synchronized from KVM at each stop).
 
 wait(), step() and cont() block, so they run on a thread of their own (queue_blocking, or the
 REPL that dbg.repl() starts at a stop), never in a callback.
