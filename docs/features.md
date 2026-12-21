@@ -40,7 +40,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [System calls injected into a task](#syscall-injection) | engine API | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
 | [Translation-time hooks and register pointers](#engine-hooks) | engine API | TCG | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
 | [Syscall trap and host-side introspection](#syscall-trap) | engine API | TCG | **none** | x86_64, aarch64, arm |
-| [The embedding API](#embedding) | engine API | TCG, KVM | **none** | - |
+| [The embedding API](#embedding) | engine API | TCG, KVM | PR: x86_64, aarch64 | - |
 | [Custom machines and modules](#machines) | supported | TCG | **none** | aarch64, arm, riscv64, mips, mipsel, ppc |
 | [Packages](#packaging) | supported | - | **none** | - |
 | [QEMU fixes](#qemu-fixes) | supported | - | **none** | - |
@@ -685,11 +685,13 @@ What a host that drives the engine as a library (penguin, the firmware rehosting
 needs from it: the engine as shared libraries, a snapshot ABI with a migratable vhost-user-vsock,
 reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h).
 
-**Limits.** Tested by the hosts' own suites, not here.
+**Limits.** tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64; the MMIO regions, reset-request and QMP command callbacks are tested by the hosts' own suites.
 
 **Use it:** `panda_handle_qmp`, `panda_qmp_emit_event`
 
-**Tests:** none yet.
+**Tests:**
+
+- `tests/embed_api.py`: CI (PR) on x86_64, aarch64
 
 **Engine patches:** 0002, 0010-0011, 0028 ([series](reference/patches.md))
 

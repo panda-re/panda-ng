@@ -557,8 +557,9 @@ What a host that drives the engine as a library (penguin, the firmware rehosting
 needs from it: the engine as shared libraries, a snapshot ABI with a migratable vhost-user-vsock,
 reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h).
 """
-limits = "Tested by the hosts' own suites, not here."
+limits = "tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64; the MMIO regions, reset-request and QMP command callbacks are tested by the hosts' own suites."
 api = ["c:panda_handle_qmp", "c:panda_qmp_emit_event"]
+tests = ["tests/embed_api.py"]
 patches = ["0002", "0010", "0011", "0028"]
 
 [[feature]]
