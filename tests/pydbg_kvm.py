@@ -12,6 +12,7 @@ per step; the checks read them.
 - read() at pc: the code bytes (not all zero);
 - context_text(): every section of the view;
 - step(): moves pc (reason "step") or raises RuntimeError naming KVM;
+- next(), finish(): raise NotImplementedError, and the VM stays stopped;
 - cont(): the guest runs on (a later interrupt stops it again at a fresh state).
 """
 import argparse
@@ -83,6 +84,11 @@ def child():
                     say(f"step{i} refused", repr(str(e)))
                 except Exception as e:
                     say(f"step{i} other", type(e).__name__, repr(str(e)))
+                for fn in (dbg.next, dbg.finish):
+                    try:
+                        say(f"{fn.__name__}{i} ran", fn(timeout=5))
+                    except NotImplementedError as e:
+                        say(f"{fn.__name__}{i} refused", dbg.stop_info is not None, repr(str(e)))
                 dbg.cont()
                 say(f"cont{i} ok")
         except Exception as e:
@@ -141,5 +147,8 @@ for i in range(2):
     ms = re.search(r"reason=step pc=(0x[0-9a-f]+)", stp)
     C.check(f"interrupt {i}: step() moves pc or refuses naming KVM",
             (ms is not None and int(ms[1], 16) != pc) or ("refused" in stp and "KVM" in stp), stp)
+    C.check(f"interrupt {i}: next() and finish() refuse, the VM still stopped",
+            all("refused True" in lines.get(f"{n}{i}", "") for n in ("next", "finish")),
+            (lines.get(f"next{i}"), lines.get(f"finish{i}")))
     C.check(f"interrupt {i}: cont() resumes", f"cont{i}" in lines, lines.get(f"cont{i}"))
 sys.exit(C.report("PYDBG_KVM"))

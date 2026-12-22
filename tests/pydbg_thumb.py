@@ -5,7 +5,8 @@ Run: panda-python tests/pydbg_thumb.py [arm|aarch64]
 On the virt board's Cortex-A15 (for aarch64: the same 32-bit CPU in the aarch64 engine), a loop of
 Arm code calls a Thumb function with 2- and 4-byte instructions. Single steps go around it twice;
 at each stop the instruction at pc must be the one the program has there, CPSR's T bit must be the
-mode's, and the context view must show it. The mode can also be given (thumb=, an odd address).
+mode's, and the context view must show it. next() steps over the call and finish() out of the
+function. The mode can also be given (thumb=, an odd address).
 """
 import sys
 import tempfile
@@ -61,6 +62,16 @@ def drive():
         regs = dbg.reg_groups()
         C.check("32-bit registers", len(regs["general"]) == 15 and
                 {r.size for r in regs["general"]} == {4} and regs["special"][0].name == "PC", regs)
+        while dbg.pc() != BASE + 4:
+            dbg.step()
+        s = dbg.next(timeout=10)
+        C.check("next() over a call from Arm to Thumb", s.pc == BASE + 8 and s.reason == "step", s)
+        for at in (BASE + 12, BASE + 14):
+            while dbg.pc() != at:
+                dbg.step()
+            s = dbg.finish(timeout=10)
+            C.check(f"finish() from Thumb to Arm, from {at:#x}", s.pc == BASE + 8 and
+                    dbg.reg("CPSR") >> 5 & 1 == 0, s)
         view = dbg.context_text()
         print(view, flush=True)
         C.check("the whole view", "unavailable" not in view and "CPSR" in view, view)

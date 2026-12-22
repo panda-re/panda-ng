@@ -27,13 +27,15 @@ From any vCPU callback, dbg.stop(cpu, reason) stops the VM. Where that vCPU stop
 The other vCPUs stop where they are when the VM stops. Stop.cpu is the vCPU that asked; other
 vCPUs that asked for the same stop are in Stop.others. step() runs only the given vCPU, the
 others stay stopped; cont() first steps every vCPU stopped at a hook site over it, as gdb steps
-over a breakpoint. interrupt() stops the VM from another thread (Stop.reason "interrupt"; Stop.cpu
+over a breakpoint. next() and finish() step over and out: every vCPU runs while a called function
+does. interrupt() stops the VM from another thread (Stop.reason "interrupt"; Stop.cpu
 is a vCPU that was not idle, if there is one).
 
-Under KVM there are no address hooks: breakpoint() raises NotImplementedError; interrupt(),
-the reads, step() and cont() work (the registers are synchronized from KVM at each stop).
+Under KVM there are no address hooks: breakpoint(), next() and finish() raise NotImplementedError;
+interrupt(), the reads, step() and cont() work (the registers are synchronized from KVM at each
+stop).
 
-wait(), step() and cont() block, so they run on a thread of their own (queue_blocking, a listener,
+wait(), step(), next(), finish() and cont() block, so they run on a thread of their own (queue_blocking, a listener,
 or the REPL that dbg.repl() starts at a stop), never in a callback.
 
 A frontend follows the VM with dbg.listen(stopped=..., continued=...): any number of listeners,
@@ -51,7 +53,7 @@ class StopKind(Enum):
     '''Why the VM stopped (Stop.kind).'''
     BREAKPOINT = "breakpoint"   # a dbg.breakpoint()
     CALLBACK = "callback"       # dbg.stop() from a callback
-    STEP = "step"               # the end of dbg.step()
+    STEP = "step"               # the end of dbg.step(), next() or finish()
     INTERRUPT = "interrupt"     # dbg.interrupt()
     EXTERNAL = "external"       # an attached gdb, the monitor
 
@@ -77,6 +79,10 @@ class Stop(namedtuple("Stop", "cpu pc reason others", defaults=((),))):
 
 # One register: size in bytes
 Register = namedtuple("Register", "name value size")
+# What next() and finish() need to know of an instruction: kind is "call", "trap" (a system call or
+# breakpoint instruction), "return", "eret" (from an exception), "jump", "unsure" (a jump that may
+# be a return), "halt", "other", or "unreadable"; near: a call to code beside it
+Flow = namedtuple("Flow", "kind size near text", defaults=(False, ""))
 # One disassembled instruction: raw its bytes; text "(bad)" where there is no instruction
 Insn = namedtuple("Insn", "addr raw text")
 
@@ -144,6 +150,7 @@ class Debugger:
         self._last_regs = None      # cpu_index -> registers at the last stop, for context()
         self.context_sections = ("regs", "code", "stack")   # what context() shows by default
         self.context_on_stop = True                         # repl() shows it at each stop
+        self._flows = {}            # disassemblers, for next() and finish()
         self._skip = {}             # cpu_index -> vCPU stopped at a hook site (skipped once on resume)
         self._cb = self._ffi.callback("void(void *, bool, int)", self._on_state)
         self._lib.panda_debug_on_stop(self._cb, self._ffi.NULL)
@@ -207,6 +214,7 @@ class Debugger:
         with self._lock:
             hits = [(self._lib.panda_cpu_by_index(i), r) for i, r in sorted(self._why.items())
                     if i >= 0]
+            hits.sort(key=lambda h: h[1] == [_ARRIVED])     # next()'s own stop after the others
             outside = self._why.pop(-1, None)
             self._why.clear()
             stepping = self._stepping
@@ -215,8 +223,9 @@ class Debugger:
             if mine or (hits and stepping is None):     # mine: a breakpoint or stop() in the step
                 first = mine[0] if mine else hits[0]
                 hits.remove(first)
-                cpu, reason = first[0], first[1][-1]
-                kind = StopKind.BREAKPOINT if isinstance(reason, Breakpoint) else StopKind.CALLBACK
+                cpu, reason = first[0], _shown(first[1])
+                kind = StopKind.BREAKPOINT if isinstance(reason, Breakpoint) else \
+                    StopKind.STEP if first[1] == [_ARRIVED] else StopKind.CALLBACK
                 hits.insert(0, first)
             elif stepping is not None:
                 kind = StopKind.INTERRUPT if outside else StopKind.STEP
@@ -228,7 +237,7 @@ class Debugger:
                            self._panda.get_cpu())
                 reason = kind.value
             s = Stop(cpu, self._panda.arch.get_pc(cpu), reason,
-                     tuple((c, r[-1]) for c, r in hits if c.cpu_index != cpu.cpu_index))
+                     tuple((c, _shown(r)) for c, r in hits if c.cpu_index != cpu.cpu_index))
             s.kind = kind
             s.breakpoints = tuple(r for _, rs in hits for r in rs if isinstance(r, Breakpoint))
             self.stop_info = s
@@ -341,7 +350,7 @@ class Debugger:
             before, pc = self.stop_info, self.pc(cpu)
             site = self._skip.pop(cpu.cpu_index, None)
             self._resume(self._step_cpu, cpu)
-            s = self.wait(timeout)
+            s = self._wait(timeout)
             if s is None:                   # e.g. halted until an interrupt: back to a stop
                 self._lib.panda_stop(RUN_STATE_DEBUG)
                 self.wait(10)
@@ -362,6 +371,199 @@ class Debugger:
             if s.kind is not StopKind.STEP:
                 break
         return s
+
+    def _wait(self, timeout):
+        '''wait(), where ^C stops the guest, as in gdb.'''
+        try:
+            return self.wait(timeout)
+        except KeyboardInterrupt:
+            self.interrupt()
+            return self.wait(10)
+
+    @property
+    def can_step_over(self):
+        '''Whether next() and finish() work on this machine: TCG, on x86_64, i386, aarch64 or arm.'''
+        return self._panda.accel == "tcg" and self._panda.arch_name in _FLOWS
+
+    def next(self, cpu=None, timeout=None):
+        '''
+        Step over: run one instruction of the stopped vCPU (or of cpu), and all of what it enters: a
+        called function, a system call, an exception's handler, the wait for an interrupt (hlt,
+        wfi), every round of an x86 rep.
+
+        What it enters runs with every vCPU running, to a stop back at this level: the same vCPU at
+        the next instruction, with the stack pointer as it was and, in user mode, in the same
+        address space. So recursion, other threads, other processes and other vCPUs do not end it.
+        A call that does not come back here (longjmp, exit, a thread that the guest moves to another
+        vCPU) does not end it either: a breakpoint, stop(), interrupt() or the timeout does. Any
+        other instruction is a step().
+
+        Args:
+            timeout (float): seconds; None for no limit
+
+        Returns:
+            Stop: reason "step", or what stopped the VM on the way
+
+        Raises:
+            NotImplementedError: under KVM (no breakpoints) and on an architecture without it; see
+                can_step_over
+            TimeoutError: the VM is stopped then too
+        '''
+        return self._over_or_out(self._next, cpu, timeout)
+
+    def finish(self, cpu=None, timeout=None):
+        '''
+        Step out: run the stopped vCPU (or cpu) until its function has returned. The stop is at the
+        caller's next instruction.
+
+        It does not unwind the stack. It runs the function's own instructions one at a time and
+        what they enter as next() does, up to the return instruction, so it needs no symbols and no
+        frame pointers, and a long loop in the function itself is slow (about 5,000 instructions
+        a second). It relies on the function returning with a return instruction: x86 `ret` to just
+        after a call; AArch64 `ret`; Arm `bx lr`, `mov pc, lr` or a load of pc from the stack.
+        Tail calls are followed. In an exception's or system call's code outside any function, it
+        ends after the return from the exception. Arguments, stops and errors are next()'s, and:
+
+        Raises:
+            RuntimeError: at an Arm `bx`/`mov pc` with another register, which may or may not be a
+                return; the VM is stopped at it
+        '''
+        return self._over_or_out(self._finish, cpu, timeout)
+
+    def _over_or_out(self, fn, cpu, timeout):
+        import time
+        if not self.can_step_over:
+            raise NotImplementedError("panda.dbg: next() and finish() need TCG (KVM has no breakpoints)"
+                                      f" and one of {', '.join(_FLOWS)}")
+        s = self.stop_info
+        if s is None:
+            raise RuntimeError("next, finish: the VM is not in a debug stop")
+        cpu = cpu or s.cpu
+        _capstone_module()                  # raises before anything runs
+        self._leave(None)
+        try:
+            return fn(cpu, None if timeout is None else time.monotonic() + timeout)
+        finally:
+            self._arrive()
+
+    def _next(self, cpu, deadline):
+        return self._over(cpu, self._flow(cpu), deadline)
+
+    def _finish(self, cpu, deadline):
+        near = set()            # (return address, stack pointer) of the calls stepped into
+        for count in itertools.count(1):
+            flow, pc = self._flow(cpu), self.pc(cpu)
+            after = pc + flow.size
+            if flow.kind == "unsure":
+                raise RuntimeError(f"finish: can't tell whether `{flow.text}` at {pc:#x} is a return")
+            if flow.near:       # x86 thunks: a call to code beside it, which drops the return address
+                sp = self._sp(cpu)
+                s = self._steps(1, cpu, _left(deadline))
+                if s.pc != after:
+                    near.add((after, sp))
+            else:
+                # The other vCPUs and interrupts are held in a step: let them run now and then, for
+                # a loop that waits for one of them.
+                s = self._over(cpu, flow, deadline, free=count % 256 == 0)
+            if s.kind is not StopKind.STEP or flow.kind == "eret" and s.pc != after:
+                return s
+            if flow.kind == "return" and s.pc not in (pc, after):
+                came = (s.pc, self._sp(cpu))
+                if came in near:
+                    near.remove(came)
+                elif self._after_call(cpu, s.pc):
+                    return s
+
+    def _over(self, cpu, flow, deadline, free=False):
+        '''next(): one instruction and what it enters. free: let every vCPU run meanwhile.'''
+        sp, pc = self._sp(cpu), self.pc(cpu)
+        after = pc + flow.size
+        space = None if self._panda.in_kernel(cpu) else self._panda.current_asid(cpu)
+        if flow.kind == "halt" or free and flow.kind == "other":
+            return self._run_to(cpu, {after}, sp, space, deadline)
+        while True:
+            s = self._steps(1, cpu, _left(deadline))
+            if s.kind is not StopKind.STEP or s.pc == after and flow.size:
+                return s
+            faulted = space is not None and self._panda.in_kernel(cpu)
+            if flow.kind in ("call", "trap") or s.pc == pc and flow.kind == "other":    # pc: x86 rep
+                back = {after}
+            elif faulted or flow.kind == "other":       # in an exception's handler
+                back = {pc, after}
+            else:                                       # a jump, a return
+                return s
+            s = self._run_to(cpu, back, sp, space, deadline)
+            if s.kind is not StopKind.STEP or s.pc != pc:
+                return s
+            flow = self._flow(cpu)                      # the page is there now
+            after = pc + flow.size
+
+    def _run_to(self, cpu, addrs, sp, space, deadline):
+        '''Run every vCPU until cpu is at one of addrs with this stack pointer and address space.'''
+        index = cpu.cpu_index
+        # a 32-bit x86 function may take its arguments off the stack (ret N)
+        above = 256 if self._x86_bits(cpu) in (16, 32) else 0
+
+        def fire(c, tb, h):
+            if c.cpu_index == index and 0 <= self._sp(c) - sp <= above and \
+                    (space is None or self._panda.current_asid(c) == space):
+                self.stop(c, _ARRIVED)
+        hooks = []
+        try:
+            for a in addrs:
+                hooks.append(self._panda.hook(a, kernel=space is None)(fire))
+            for c in list(self._skip.values()):
+                if c.cpu_index == index and self._flow(cpu).kind == "halt":
+                    continue                # a step would wait for an interrupt with interrupts held
+                s = self._steps(1, c, _left(deadline))
+                if s.kind is not StopKind.STEP or c.cpu_index == index and s.pc in addrs:
+                    return s
+            self._skip.pop(index, None)     # the engine skips it once
+            left = _left(deadline)
+            self._resume(self._go)
+            s = self._wait(left)
+            if s is None:
+                self.interrupt()
+                self.wait(10)
+                raise TimeoutError(f"vCPU {index} did not come back to "
+                                   f"{' or '.join(hex(a) for a in addrs)} in time; stopped again")
+            return s
+        finally:
+            for h in hooks:
+                h.delete()
+
+    def _flow(self, cpu):
+        '''The Flow of the instruction at cpu's pc.'''
+        cs = _capstone_module()
+        pc = self.pc(cpu)
+        name, extra, _, longest = self._code_mode(cpu, pc)
+        md = self._flows.get((name, *extra))
+        if md is None:
+            md = self._flows[(name, *extra)] = _capstone(name, cs, extra)
+            md.detail = True
+        code = self._read_some(pc, longest, cpu)
+        if not code:
+            return Flow("unreadable", 0)
+        i = next(md.disasm(code, pc, 1), None)
+        if i is None:
+            return Flow("other", longest) if name not in _X86 else Flow("jump", 0)
+        return _FLOWS[self._panda.arch_name if name != "arm" else "arm"](cs, i)
+
+    def _after_call(self, cpu, pc):
+        '''Whether pc is where a return goes. x86 code also jumps with ret: then it is not just
+        after a call.'''
+        name, extra, _, _ = self._code_mode(cpu, pc)
+        if name not in _X86:
+            return True
+        cs, md = _capstone_module(), self._flows[(name, *extra)]
+        for n in range(2, 9):
+            try:
+                i = next(md.disasm(self.read(pc - n, n, cpu), pc - n, 1), None)
+            except ValueError:
+                return False
+            if i is not None and i.size == n and i.group(cs.CS_GRP_CALL):
+                return True
+        return False
 
     def cont(self):
         '''Resume the guest: each vCPU stopped at a hook site first steps over it (as gdb steps
@@ -541,30 +743,32 @@ class Debugger:
         Raises:
             ValueError: if the memory at addr can't be read
         '''
-        try:
-            import capstone
-        except ImportError:
-            raise RuntimeError("panda.dbg.disas needs the capstone package") from None
+        capstone = _capstone_module()
         cpu = cpu or self.cpu
         addr = self.pc(cpu) if addr is None else addr
-        name = self._panda.arch_name
-        extra = []
-        if name == "arm" or self._arch(cpu) is not self._panda.arch:
-            name = "arm"
-            if thumb is None:
-                thumb = addr & 1 or self._panda.cpu_env(cpu).thumb
-            if thumb:
-                addr, extra = addr & ~1, ["CS_MODE_THUMB"]
-        elif name in ("x86_64", "i386"):
-            name = {64: "x86_64", 32: "i386", 16: "i8086"}[self._x86_bits(cpu)]
+        name, extra, unit, longest = self._code_mode(cpu, addr, thumb)
+        if extra:
+            addr &= ~1
         md = _capstone(name, capstone, extra)
-        unit = 2 if extra or name.startswith("riscv") else 1 if name in _X86 else 4
-        longest = 15 if unit == 1 else 4
         code = self._read_some(addr, longest * n, cpu)
         if not code and n > 0:
             raise ValueError(f"Failed to read guest memory at {addr:x}")
         return (self._insns_before(md, addr, before, unit, longest, cpu) +
                 _decode(md, code, addr, n, unit))
+
+    def _code_mode(self, cpu, addr, thumb=None):
+        '''(arch, capstone modes, shortest, longest instruction) of the code cpu has at addr.'''
+        name, extra = self._panda.arch_name, []
+        if name == "arm" or self._arch(cpu) is not self._panda.arch:
+            name = "arm"
+            if thumb is None:
+                thumb = addr & 1 or self._panda.cpu_env(cpu).thumb
+            if thumb:
+                extra = ["CS_MODE_THUMB"]
+        elif name in ("x86_64", "i386"):
+            name = {64: "x86_64", 32: "i386", 16: "i8086"}[self._x86_bits(cpu)]
+        unit = 2 if extra or name.startswith("riscv") else 1 if name in _X86 else 4
+        return name, extra, unit, 15 if unit == 1 else 4
 
     def _insns_before(self, md, addr, n, unit, longest, cpu):
         if n < 1:
@@ -695,6 +899,17 @@ class Debugger:
     def _cmd_stepi(self, arg, scope, timeout):
         return self._describe(self.step(int(self._eval(arg, scope)) if arg else 1))
 
+    def _cmd_nexti(self, arg, scope, timeout):
+        n = int(self._eval(arg, scope)) if arg else 1
+        for _ in range(n):
+            s = self.next()
+            if s.kind is not StopKind.STEP:
+                break
+        return self._describe(s)
+
+    def _cmd_finish(self, arg, scope, timeout):
+        return self._describe(self.finish())
+
     def _cmd_print(self, arg, scope, timeout):
         v = self._eval(arg, scope)
         return f"{v:#x} ({v})" if isinstance(v, int) else repr(v)
@@ -738,8 +953,8 @@ class Debugger:
     def repl(self, banner=None):
         '''
         An interactive prompt at the stop: Python with dbg, panda, cpu and stop in scope, and
-        gdb-style shorthand (dbg.cmd): b ADDR, d N, delete, info b, c, si [N], x/NFU ADDR, x/Ni $pc,
-        info r [REG...], p EXPR, disas [ADDR [N]], ctx [SECTION...], bt. A line that is one of these
+        gdb-style shorthand (dbg.cmd): b ADDR, d N, delete, info b, c, si [N], ni [N] (step over),
+        finish (step out), x/NFU ADDR, x/Ni $pc, info r [REG...], p EXPR, disas [ADDR [N]], ctx [SECTION...], bt. A line that is one of these
         runs as the command; any other line is Python (write (c) or print(c) for a Python name c).
 
         Each stop is shown with context(); `ctx off` (dbg.context_on_stop = False) ends that, and
@@ -857,6 +1072,91 @@ class _Prompt:
         sh()
 
 
+def _shown(reasons):
+    '''The reason to report of those one vCPU stopped for: the last that is not next()'s own.'''
+    return next((r for r in reversed(reasons) if r is not _ARRIVED), "step")
+
+
+def _left(deadline):
+    '''Seconds to next()'s or finish()'s deadline, None for none.'''
+    import time
+    if deadline is None:
+        return None
+    if (left := deadline - time.monotonic()) <= 0:
+        raise TimeoutError("next, finish: not done in time; the VM is stopped")
+    return left
+
+
+def _flow_x86(cs, i):
+    kind, near = "other", False
+    if i.mnemonic.split()[-1] in ("hlt", "mwait"):
+        kind = "halt"
+    elif i.group(cs.CS_GRP_CALL):
+        kind = "call"
+        to = i.operands[0]
+        near = to.type == cs.x86.X86_OP_IMM and abs(to.imm - i.address) < 64
+    elif i.group(cs.CS_GRP_INT):
+        kind = "trap"
+    elif i.group(cs.CS_GRP_IRET):
+        kind = "eret"
+    elif i.group(cs.CS_GRP_RET):
+        kind = "return"
+    elif i.group(cs.CS_GRP_JUMP):
+        kind = "jump"
+    return Flow(kind, i.size, near)
+
+
+def _flow_arm64(cs, i):
+    kind = "other"
+    if i.mnemonic in ("wfi", "wfe", "wfit", "wfet"):
+        kind = "halt"
+    elif i.mnemonic.startswith("eret"):
+        kind = "eret"
+    elif i.group(cs.CS_GRP_CALL):
+        kind = "call"
+    elif i.mnemonic in ("svc", "brk"):
+        kind = "trap"
+    elif i.group(cs.CS_GRP_RET) or i.mnemonic == "br" and i.op_str == "x30":
+        kind = "return"
+    elif i.group(cs.CS_GRP_JUMP):
+        kind = "jump"
+    return Flow(kind, i.size)
+
+
+def _flow_arm(cs, i):
+    import re
+    name, ops = i.mnemonic.split(".")[0], i.op_str
+    kind = "other"
+    if name.startswith(("wfi", "wfe")):
+        kind = "halt"
+    elif i.group(cs.CS_GRP_CALL):
+        kind = "call"
+    elif name.startswith(("svc", "bkpt")):
+        kind = "trap"
+    elif name.startswith("rfe") or ops.endswith("^") and "pc" in ops or \
+            name.startswith(("subs", "movs")) and ops.startswith("pc, lr"):
+        kind = "eret"
+    elif cs.arm.ARM_REG_PC in i.regs_access()[1]:
+        if ops in ("lr", "pc, lr") or name.startswith("pop") or \
+                re.match(r"(pc, \[sp|(sp|fp|r11)!?, \{)", ops):
+            kind = "return"
+        elif name.startswith("bx") or re.fullmatch(r"pc, \w+", ops):
+            kind = "unsure"
+        else:
+            kind = "jump"
+    elif i.group(cs.CS_GRP_JUMP):
+        kind = "jump"
+    return Flow(kind, i.size, False, f"{i.mnemonic} {ops}")
+
+
+def _capstone_module():
+    try:
+        import capstone
+    except ImportError:
+        raise RuntimeError("panda.dbg needs the capstone package to disassemble") from None
+    return capstone
+
+
 def _capstone(arch, cs, extra=[]):
     '''A capstone disassembler for a PANDA arch name.'''
     if arch not in _CS:
@@ -904,12 +1204,16 @@ _CS = {
 }
 
 
+_ARRIVED = object()                     # stop()'s reason for the end of next()
+# arch -> how to read an instruction's Flow; next() and finish() work on these
+_FLOWS = {"x86_64": _flow_x86, "i386": _flow_x86, "aarch64": _flow_arm64, "arm": _flow_arm}
 _SHORTHAND = {
     "b": Debugger._cmd_break, "break": Debugger._cmd_break,
     "d": Debugger._cmd_delete, "delete": Debugger._cmd_delete,
     "info": Debugger._cmd_info, "i": Debugger._cmd_info,
     "c": Debugger._cmd_cont, "continue": Debugger._cmd_cont,
     "si": Debugger._cmd_stepi, "stepi": Debugger._cmd_stepi,
+    "ni": Debugger._cmd_nexti, "nexti": Debugger._cmd_nexti, "finish": Debugger._cmd_finish,
     "p": Debugger._cmd_print, "print": Debugger._cmd_print,
     "ctx": Debugger._cmd_context, "context": Debugger._cmd_context,
     "disas": Debugger._cmd_disas, "bt": Debugger._cmd_bt,
