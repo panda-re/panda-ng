@@ -89,14 +89,14 @@ class Image:
             if os.path.basename(path) == self.name:
                 refused.append(f"{path}: {why}")
         for path in self.syms._debug_candidates(self):
+            mine = self.build_id or self.file and self.file.build_id
             try:
                 elf = self.syms._open(path)
+                if mine and elf.build_id == mine:
+                    self.debug = elf
+                    break
             except (OSError, Bad):
                 continue
-            mine = self.build_id or self.file and self.file.build_id
-            if mine and elf.build_id == mine:
-                self.debug = elf
-                break
         if self.debug is None and self.file is not None and self.file.has_debug_info:
             self.debug = self.file
         if refused and not self.file:
@@ -126,16 +126,24 @@ class Image:
         if self.bias is None:
             return None
         for elf in self.elfs:
-            s = elf.symbols.at(addr - self.bias)
+            s = self._ask(lambda: elf.symbols.at(addr - self.bias))
             if s is not None:
                 return s._replace(addr=s.addr + self.bias)
         return None
+
+    def _ask(self, question):
+        '''The answer, or None from a damaged file, which `why` tells then: the others may have it.'''
+        try:
+            return question()
+        except Bad as e:
+            self.why = str(e)
+            return None
 
     def named(self, name):
         if self.bias is None:
             return []
         for elf in self.elfs:
-            found = elf.symbols.named(name)
+            found = self._ask(lambda: elf.symbols.named(name))
             if found:
                 return [s._replace(addr=s.addr + self.bias) for s in found]
         return []
@@ -157,8 +165,13 @@ class Image:
     def line(self, addr):
         if self.debug is None:
             return None
-        found = self.debug.lines.at(addr - self.bias)
+        found = self._ask(lambda: self.debug.lines.at(addr - self.bias))
         return Line(*found) if found else None
+
+    def lines(self, file, line):
+        '''(line, [addresses]) of a source line's code, in guest addresses.'''
+        at, addrs = self._ask(lambda: self.debug.lines.addresses(file, line)) or (None, [])
+        return at, [a + self.bias for a in addrs]
 
     def executable(self, addr):
         return any(s <= addr < e and f & _X_OK for s, e, _, f in self.maps)
@@ -377,7 +390,10 @@ class Kernel:
     def line(self, addr):
         if self.debug is None or not self.start <= addr < self.end:
             return None
-        found = self.debug.lines.at(addr - self.slide & (1 << 64) - 1)
+        try:
+            found = self.debug.lines.at(addr - self.slide & (1 << 64) - 1)
+        except Bad as e:
+            self.why, found = str(e), None
         return Line(*found) if found else None
 
 
@@ -488,7 +504,7 @@ class Symbols:
                 elif k.debug:
                     at, addrs = k.debug.lines.addresses(line[1], int(line[2]))
                     found = [Found(a + k.slide & (1 << 64) - 1, f"{line[1]}:{at}", "kernel", True)
-                             for a in self._firsts(k.debug.symbols, addrs)]
+                             for a in self._firsts(k.debug.symbols.at, addrs)]
             elif k is not None:
                 looked.append(k)
             mine = []
@@ -500,9 +516,9 @@ class Symbols:
                     mine += [Found(s.addr + off, s.name, image.name, False, s.thumb)
                              for s in image.named(word)]
                 elif image.debug and image.bias is not None:
-                    at, addrs = image.debug.lines.addresses(line[1], int(line[2]))
-                    mine += [Found(a + image.bias, f"{line[1]}:{at}", image.name, False)
-                             for a in self._firsts(image.debug.symbols, addrs)]
+                    at, addrs = image.lines(line[1], int(line[2]))
+                    mine += [Found(a, f"{line[1]}:{at}", image.name, False)
+                             for a in self._firsts(image.symbol, addrs)]
             found = found + mine if self._dbg._panda.in_kernel(cpu) else mine + found
             if not found:
                 raise NoSymbols(f"no {'line' if line else 'symbol'} {word!r} in " +
@@ -514,11 +530,11 @@ class Symbols:
         return self.find(name, cpu)[0].addr
 
     @staticmethod
-    def _firsts(table, addrs):
+    def _firsts(symbol, addrs):
         '''Of a line's addresses the first in each function: a loop comes back to its line.'''
         out = {}
         for a in addrs:
-            s = table.at(a)
+            s = symbol(a)
             out.setdefault(s.addr if s else a, a)
         return sorted(out.values())
 
@@ -556,13 +572,16 @@ class Symbols:
     def _find_vmlinux(self, k, cpu):
         mine = None
         for path in self._files:
-            elf = self._open(path)
-            if elf.symbols.named("init_task"):
-                mine = mine or self._kernel_build_id(k, cpu)
-                if mine and elf.build_id == mine:
-                    k.debug = elf
-                else:
-                    k.why = f"{path}: another build than the running kernel"
+            try:
+                elf = self._open(path)
+                if elf.symbols.named("init_task"):
+                    mine = mine or self._kernel_build_id(k, cpu)
+                    if mine and elf.build_id == mine:
+                        k.debug = elf
+                    else:
+                        k.why = f"{path}: another build than the running kernel"
+            except (OSError, Bad):              # it may be a program's; Image says why then
+                continue
 
     def _kernel_build_id(self, k, cpu):
         start, stop = k.address("__start_notes"), k.address("__stop_notes")
@@ -651,15 +670,21 @@ class Symbols:
     def _debug_candidates(self, image):
         build_id = image.build_id or image.file and image.file.build_id
         for f in self._files:
-            elf = self._open(f)
-            if elf.has_debug_info and build_id and elf.build_id == build_id:
-                yield f
+            try:
+                elf = self._open(f)
+                if elf.has_debug_info and build_id and elf.build_id == build_id:
+                    yield f
+            except (OSError, Bad):              # removed or damaged since add()
+                continue
         roots = [self.sysroot] if isinstance(self.sysroot, (str, os.PathLike)) else self.sysroot
         dirs = [*self.debug_dirs, *(os.path.join(r, "usr/lib/debug") for r in roots)]
         for d in dirs:
             if build_id:
                 yield os.path.join(d, ".build-id", build_id[:2], build_id[2:] + ".debug")
-        link = image.file and image.file.debug_link
+        try:
+            link = image.file and image.file.debug_link
+        except Bad:
+            link = None
         if link:
             here = os.path.dirname(image.file.path)
             yield from (os.path.join(here, link[0]), os.path.join(here, ".debug", link[0]))

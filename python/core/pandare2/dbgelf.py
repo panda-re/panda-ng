@@ -25,13 +25,20 @@ class Bad(ValueError):
     '''Not ELF, or data that does not make sense.'''
 
 
+# What reading damaged data can raise: numbers of the wrong kind or size, tables that end too soon
+_DAMAGE = (struct.error, zlib.error, LookupError, ArithmeticError, TypeError, ValueError, MemoryError,
+           RecursionError)
+
+
 def _guarded(fn):
     '''Data that is damaged, or a guest's to choose, raises Bad and nothing else.'''
     @functools.wraps(fn)
     def guarded(*args):
         try:
             return fn(*args)
-        except (struct.error, IndexError, KeyError, OverflowError, MemoryError, zlib.error) as e:
+        except Bad:
+            raise
+        except _DAMAGE as e:
             raise Bad(f"damaged: {type(e).__name__}: {e}") from None
     return guarded
 
@@ -101,6 +108,7 @@ class Elf:
 
     # ---- sections (files only)
     @property
+    @_guarded
     def sections(self):
         if self._sections is None:
             self._sections = {}
@@ -122,6 +130,7 @@ class Elf:
                 self._by_index = rows
         return self._sections
 
+    @_guarded
     def section(self, name):
         '''A section's contents, uncompressed; b"" where there is none.'''
         s = self.sections.get(name)
@@ -160,6 +169,7 @@ class Elf:
         return None
 
     @property
+    @_guarded
     def debug_link(self):
         '''(file name, CRC) of .gnu_debuglink, or None.'''
         data = self.section(".gnu_debuglink")
@@ -511,7 +521,7 @@ class Cfi:
                     entry = self._entry(lambda a, n: data[a - base:a - base + n], base + at, eh)
                     if entry is not None and entry[2] > entry[1]:
                         out.append((entry[1], entry[2], entry))
-                except (Bad, struct.error, IndexError):
+                except _DAMAGE:
                     pass
                 at = r.at + size
         out.sort(key=lambda e: e[:2])
@@ -849,7 +859,7 @@ class Lines:
             end = r.at + size
             try:
                 root = self._root(r, offset, at)
-            except (Bad, IndexError):
+            except _DAMAGE:                     # this unit's lines are missing, not the others'
                 root = None
             if root is not None:
                 unit, covers = root

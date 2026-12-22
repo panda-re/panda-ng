@@ -4,14 +4,17 @@ Run: python3 tests/static/dbg_symbols.py
 On tests/programs/frames.c's files: symbols, build ids and lines are those of the source; an image
 in memory (no sections) unwinds as the file does; on AArch64 the code of each function says the same about
 its return address as its CFI, at every instruction. Then x86 call instructions, DWARF expressions, and
-damaged files, which raise dbgelf.Bad and nothing else, and end.
+damaged files, which raise dbgelf.Bad and nothing else, and end. Last dbg.symbols and backtraces on a
+stand-in for the debugger and its guest's memory.
 """
 import base64
 import importlib.util
+import os
 from pathlib import Path
 import random
 import struct
 import sys
+import tempfile
 import types
 import unittest
 
@@ -60,6 +63,133 @@ def in_memory(data, base=0x7f0000001000):
             out.append(memory[at + len(out)])
         return bytes(out)
     return dbgelf.Elf.image(read, base)
+
+
+def sym(name, value, size=16):
+    return struct.pack("<IBBHQQ", name, 0x12, 0, 1, value, size)
+
+
+def make(sections, segments=()):
+    """A small ELF64 file: sections {name: (type, bytes, link)}, segments [(type, flags, address, bytes)]."""
+    out, heads, rows = bytearray(64 + 56 * len(segments)), b"", bytes(64)
+    for kind, flags, addr, data in segments:
+        out += bytes(-len(out) % 4096)
+        heads += struct.pack("<IIQQQQQQ", kind, flags, len(out), addr, addr, len(data), len(data), 4096)
+        out += data
+    names = b"\0" + b"\0".join(n.encode() for n in sections) + b"\0.shstrtab\0"
+    for name, (kind, data, link) in [*sections.items(), (".shstrtab", (3, names, 0))]:
+        rows += struct.pack("<IIQQQQIIQQ", names.index(b"\0" + name.encode() + b"\0") + 1, kind, 0, 0, len(out),
+                            len(data), link, 0, 1, 24)
+        out += data
+    out[:64] = b"\x7fELF\2\1\1" + bytes(9) + struct.pack(
+        "<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, len(out), 0, 64, 56, len(segments), 64, len(rows) // 64,
+        len(rows) // 64 - 1)
+    out[64:64 + len(heads)] = heads
+    return bytes(out) + rows
+
+
+def compressed(data, section):
+    """The file with a section marked as compressed, which its contents aren't."""
+    elf, out = dbgelf.Elf(data=data), bytearray(data)
+    offset = elf.sections[section].offset
+    i = next(i for i, r in enumerate(elf._by_index) if r[4] == offset)
+    struct.pack_into("<Q", out, elf._shoff + 64 * i + 8, 0x800)
+    return bytes(out)
+
+
+def block(data):
+    return struct.pack("<I", len(data)) + data
+
+
+def with_lines(files=b"\0\0\0\0", line_range=14, info=None, abbrev=b"\1\x11\0\x10\x17\x11\1\x12\7\0\0\0", **sections):
+    """A file with one unit, of version 5, for 0x1000-0x1100, and its line table."""
+    head = bytes([1, 1, 1, 0xfb, line_range, 13]) + bytes(12) + files
+    program = b"\0\x09\2" + struct.pack("<Q", 0x1000) + b"\x12\x20\2\x10\0\1\1"
+    line = block(struct.pack("<HBBI", 5, 8, 0, len(head)) + head + program)
+    if info is None:
+        info = block(struct.pack("<HBBI", 5, 1, 8, 0) + b"\1" + struct.pack("<IQQ", 0, 0x1000, 0x100))
+    return make({".debug_info": (1, info, 0), ".debug_abbrev": (1, abbrev, 0), ".debug_line": (1, line, 0),
+                 **{f".{k}": (1, v, 0) for k, v in sections.items()}})
+
+
+class Guest:
+    """What Symbols and backtraces use of a Debugger: memory {address: bytes}, one process and its mappings."""
+
+    def __init__(self, memory=None, maps=()):
+        self.memory, self.maps, self.regs = memory or {}, list(maps), {}
+        self.stop_info, self.cpu = object(), types.SimpleNamespace(cpu_index=0)
+        proc = types.SimpleNamespace(pid=1, create_time=5, asid=0x1000)
+        self._panda = types.SimpleNamespace(
+            bits=64, endianness="little", arch_name="x86_64", isf=None, plugins={"osi": 1, "osi_isf": 1},
+            ffi=types.SimpleNamespace(string=lambda s: s), get_current_process=lambda cpu: proc,
+            current_asid=lambda cpu: 0x1000, in_kernel=lambda cpu: False, get_mappings=lambda cpu: [
+                types.SimpleNamespace(base=b, size=n, offset=o, flags=f, file=p.encode())
+                for b, n, o, f, p in self.maps])
+        self.symbols = dbgsyms.Symbols(self)
+        self.symbols.kernel = lambda cpu=None: "no kernel here"
+
+    @classmethod
+    def running(cls, data, base=0x400000, path="/bin/x"):
+        """With a file mapped at base, as the kernel does it."""
+        guest = cls()
+        for s in dbgelf.Elf(data=data).loads:
+            start, offset = base + s.vaddr & ~4095, s.offset & ~4095
+            code = data[offset:s.offset + s.filesz]
+            guest.memory[start] = code + bytes(-len(code) % 4096)
+            guest.maps.append((start, len(guest.memory[start]), offset, 5 if s.flags & 1 else 1, path))
+        return guest
+
+    def next_stop(self):
+        self.stop_info = object()
+
+    def read_some(self, at, n, cpu=None):
+        return next((d[at - a:at - a + n] for a, d in self.memory.items() if a <= at < a + len(d)), b"")
+
+    def pc(self, cpu=None):
+        return self.regs.get("pc", 0)
+
+    def sp(self, cpu=None):
+        return self.regs.get("RSP", 0)
+
+    def word(self, cpu=None):
+        return 8
+
+    def reg(self, name, cpu=None):
+        return self.regs.get(name, 0)
+
+    def eval(self, text, scope=None):
+        return eval(text, dict(scope or {}))
+
+
+class OnGuest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def file(self, data, name="x"):
+        path = os.path.join(self.dir.name, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_damaged_host_files(self):
+        data = FILES["x86_64"]
+        where = 0x400000 + dbgelf.Elf(data=data).symbols.named("deepest")[0].addr
+        # its symbols, its lines: the name comes from elsewhere or is missing, and `why` says it
+        guest = Guest.running(data)
+        guest.symbols.add(self.file(compressed(data, ".symtab")))
+        self.assertTrue(guest.symbols.name(where).startswith("x+0x"))
+        self.assertIn(".symtab", repr(guest.symbols.images()) + str(guest.symbols.images()[0].why))
+        guest = Guest.running(data)
+        guest.symbols.add(self.file(compressed(data, ".debug_line")))
+        self.assertEqual(guest.symbols.name(where), "deepest")
+        self.assertIsNone(guest.symbols.line(where))
+        # removed since add()
+        guest = Guest.running(data)
+        guest.symbols.add(self.file(data))
+        os.remove(self.file(data))
+        self.assertTrue(guest.symbols.name(where).startswith("x+0x"))
 
 
 class Files(unittest.TestCase):
@@ -171,6 +301,19 @@ class Pieces(unittest.TestCase):
                     ask()
                 except dbgelf.Bad:
                     pass
+
+    def test_damaged_lines(self):
+        nest = block(struct.pack("<HBBI", 5, 1, 8, 0) + b"\1" + b"\x16" * 5000)
+        text = block(struct.pack("<HBBI", 5, 1, 8, 0) + b"\1a\0" + struct.pack("<QQ", 0x1000, 0x100))
+        elf = dbgelf.Elf(data=with_lines())
+        self.assertEqual(elf.lines.at(0x1000), ("?", 1))
+        self.assertIsNone(elf.lines.at(0x2000))
+        for data in (with_lines(line_range=0), with_lines(info=nest, abbrev=b"\1\x11\0\x10\x16\0\0\0"),
+                     with_lines(info=text, abbrev=b"\1\x11\0\x10\x08\x11\1\x12\7\0\0\0")):
+            try:
+                self.assertIsNone(dbgelf.Elf(data=data).lines.at(0x1000))
+            except dbgelf.Bad:
+                pass
 
 
 if __name__ == "__main__":
