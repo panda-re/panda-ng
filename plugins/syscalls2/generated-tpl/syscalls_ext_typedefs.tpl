@@ -10,10 +10,10 @@
 // between this and END_PYPANDA_NEEDS_THIS except includes of other
 // files in this directory that contain subsections like this one.
 /**
- * @brief Maximum number of arguments for a system call across
- * all supported platforms.
+ * @brief Length of syscall_ctx_t.args: at least the arguments of any system call
+ * on all supported platforms.
  */
-#define GLOBAL_MAX_SYSCALL_ARGS {{global_max_syscall_args}}
+#define GLOBAL_MAX_SYSCALL_ARGS {{ctx_args}}
 
 /**
  * @brief Maximum size for a syscall argument across all supported platforms.

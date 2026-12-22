@@ -77,8 +77,7 @@ end, for the rest of the run (one flush each; unregistering removes nothing; rec
 blocks always get both); enabling, disabling, and later registering and unregistering only set a
 gate each block tests (in a run that never registers one, no helper or gate). QEMU's translator
 emits the block instrumentation itself, as a gate test and a direct helper call. A run that registers
-no instruction or memory callback, `block_translate` (syscalls2's Windows and FreeBSD
-profiles) or coverage translates without QEMU's plugin translation path (block callbacks never
+no instruction or memory callback, `block_translate` or coverage translates without QEMU's plugin translation path (block callbacks never
 need it); the first one turns it on for the rest of the run. The first instruction callback, or a new kind of
 memory callback, flushes the translated code; unregistering the last one, or turning block coverage
 off, drops only the blocks that carry that instrumentation, or flushes when they are most of the
@@ -186,7 +185,7 @@ processes (proc_start_linux). On Linux guests the engine recognizes the calls fr
 ABI declarations and pairs each return with its call by task (panda/syscall-pair.h), whose key
 comes from the task locator linux_task registers (panda/task-locator.h).
 """
-limits = "The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Windows and FreeBSD guests track returns with the hooks plugin. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU)."
+limits = "The engine pairs x86 SYSCALL, INT 0x80, SYSENTER and compat SYSCALL, ARM SVC, RISC-V ECALL (riscv64 and riscv32), MIPS SYSCALL, PowerPC sc and scv, and LoongArch syscall (loongarch64). Linux guests only: syscalls2 refuses to load for a Windows or FreeBSD guest. MIPS SMP and 32-bit PowerPC SMP are untested (the test machines boot one CPU)."
 api = ["plugin:syscalls2", "plugin:proc_start_linux", "plugin:linux_task", "plugin:syscalls_logger",
        "c:panda_syscall_abi_declare", "c:panda_task_locator_register", "c:panda_task_current",
        "c:panda_current_task_id"]

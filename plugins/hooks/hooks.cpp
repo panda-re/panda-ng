@@ -312,8 +312,8 @@ static int64_t hook_add(struct hook *h, bool with_id)
     hook_list *cur = s->list;
     uint32_t n = cur ? cur->n : 0, at = n;
 
-    // The same hook at the same address is added once (syscalls2 adds its return hook on every
-    // system call). A hook with a spec gets a filter of its own: it is always added.
+    // The same hook at the same address is added once (a caller may add its hook on every
+    // event). A hook with a spec gets a filter of its own: it is always added.
     for (uint32_t i = 0; !with_id && h->proc == NULL && i < n; i++) {
         if (hook_enabled(cur->h[i]) && same_hook(cur->h[i], h)) {
             return 0;

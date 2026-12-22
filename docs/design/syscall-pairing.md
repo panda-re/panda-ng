@@ -368,7 +368,7 @@ defined; `entries` is the vCPUs' call ids, and the rare cases are always counted
 | mips, mipsel, mips64, mips64el | SYSCALL: o32, n64, n32 (by number) | a 64-bit kernel that addresses `kernelsp` outside the 32-bit compatibility segment (without `KBUILD_64BIT_SYM32`: not decoded, the call key is used); SMP is untested (the malta test machines boot one CPU) |
 | ppc, ppc64 | sc (64-bit tasks; 32-bit tasks on ppc64), scv | 32-bit PowerPC SMP is untested (the e500 machine boots one CPU) |
 | loongarch64 | `syscall` | — |
-| Windows and FreeBSD guests | — | syscalls2 tracks their returns with the hooks plugin, keyed by (return address, ASID) |
+| Windows and FreeBSD guests | — | not declared: syscalls2 supports Linux guests only |
 
 The engine's pairing and the syscall trap that serves the QEMU plugin syscall API
 (`system/syscall-trap.c`) are independent: each has its own consumer and pending calls.

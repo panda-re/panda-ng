@@ -435,7 +435,7 @@ entries or completions; an end callback enabled while a block runs (from a callb
 in it) sees that block's end without its entry. In a run that never registers a block callback,
 blocks carry neither a helper nor a gate. QEMU's translator emits block instrumentation itself, so
 block callbacks never need QEMU's plugin translation path. Until an instruction or memory
-callback, `block_translate` (the hooks and syscalls2 plugins) or coverage is registered, QEMU
+callback, `block_translate` or coverage is registered, QEMU
 translates as it does without plugins: no plugin pass over each block, and no extra store per
 guest load or store. The first such registration switches every vCPU to QEMU's plugin translation
 path for the rest of the run. Block callbacks don't tie a block to one virtual

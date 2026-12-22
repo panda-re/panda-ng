@@ -46,9 +46,5 @@
 	"linux:ppc64": {
 		"panda_noreturn": ["sys_exit", "sys_exit_group"],
 		"panda_doublereturn": ["sys_fork", "sys_clone3"]
-	},
-	"freebsd:x64": {
-		"panda_noreturn": ["execve", "fexecve", "__mac_execve", "sys_exit", "thr_exit"],
-		"panda_doublereturn": ["fork"]
 	}
 }

@@ -14,13 +14,6 @@
 PANDAENDCOMMENT */
 #define __STDC_FORMAT_MACROS
 
-// The return of some linux system calls is not always handled
-// correctly. This needs further investigation.
-// Uncomment next lines to enable debug prints for tracking of system
-// call context. Only for x86
-//#define SYSCALL_RETURN_DEBUG
-//#define PANDA_LOG_LEVEL PANDA_LOG_DEBUG
-
 #include "panda.h"
 #include "panda/syscall-pair.h"
 
@@ -33,20 +26,14 @@ PANDAENDCOMMENT */
 #include <memory>
 #include <vector>
 #include <iostream>
-#include <sstream>
 #include <limits>
 #include <atomic>
 #include <mutex>
-#include <set>
-#include <tuple>
 #include <map>
 
 #include "syscalls2.h"
 #include "syscalls2_info.h"
 #include "sc2_compat.h"
-#if SYSCALLS2_HOOK_RETURNS
-#include "hooks/hooks_int_fns.h"
-#endif
 
 /*
  * syscall_ctx_t.asid: the running task's identifier, panda_current_task_id (panda/task-locator.h):
@@ -62,16 +49,12 @@ target_ulong syscalls_get_id(CPUState *cpu){
 syscalls2_vcpu_t syscalls2_vcpus[SYSCALLS2_VCPUS];
 #endif
 
-void syscall_callback(unsigned int vcpu_index, void *udata);
 #if SYSCALLS2_ENGINE
 static inline const PandaSyscallCall *sc2_current(CPUState *cpu, uint32_t *flags);
 static uint64_t sc2_slow_word(CPUState *cpu, unsigned i);
 static bool sc2_asid_kept(unsigned abi, int64_t no);
 #endif
 
-#if SYSCALLS2_HOOK_RETURNS
-int (*hooks_add_hook)(struct hook*);
-#endif
 extern "C" {
 bool init_plugin(void *);
 void uninit_plugin(void *);
@@ -96,28 +79,18 @@ target_long get_return_val_x64(CPUState *cpu);
 target_long get_return_val_arm(CPUState *cpu);
 target_long get_return_val_mips(CPUState *cpu);
 target_long get_return_val_ppc(CPUState *cpu);
-uint32_t get_return_32_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint32_t get_return_32_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint64_t get_return_64_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint64_t get_return_64_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_arm(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_mips(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_riscv(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint64_t get_64_linux_ppc(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint64_t get_64_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint64_t get_64_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_arm(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_mips(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_riscv(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
 uint32_t get_32_linux_ppc(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint32_t get_32_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-uint32_t get_32_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum);
-target_ulong calc_retaddr_windows_x86(CPUState *cpu, target_ulong pc);
-target_ulong calc_retaddr_windows_x64(CPUState *cpu, target_ulong pc);
 target_ulong calc_retaddr_linux_x86(CPUState *cpu, target_ulong pc);
 target_ulong calc_retaddr_linux_x86_int80(CPUState *cpu, target_ulong pc);
 target_ulong calc_retaddr_linux_x64(CPUState *cpu, target_ulong pc);
@@ -145,9 +118,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_x86,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     { /* PROFILE_LINUX_X86_INT80 */
         .table = &sc2_table_linux_x86,
@@ -161,9 +131,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_x86,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     { /* PROFILE_LINUX_ARM */
         .table = &sc2_table_linux_arm,
@@ -177,9 +144,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_arm,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     {   /* PROFILE_LINUX_AARCH64 */
         .table = &sc2_table_linux_arm64,
@@ -193,9 +157,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_arm,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     {   /* Linux MIPS32 */
         .table = &sc2_table_linux_mips,
@@ -209,9 +170,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_mips,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     {   /* Linux MIPS64N32: identical to MIPS64 */
         .table = &sc2_table_linux_mips64n32,
@@ -225,9 +183,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_mips,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
     {   /* Linux MIPS64 */
         .table = &sc2_table_linux_mips64,
@@ -241,110 +196,8 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_mips,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
-    {   /* PROFILE_WINDOWS_2000_X86 */
-        .table = &sc2_table_windows_2000_x86,
-        .get_return_val = get_return_val_x86,
-        .calc_retaddr = calc_retaddr_windows_x86,
-        .get_32 = get_32_windows_x86,
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_windows_x86,
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_return_32_windows_x86,
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_return_64_windows_x86,
-        .get_return_s64 = get_return_s64_generic,
-#if defined(TARGET_I386)
-        .windows_return_addr_register = R_ESP,
-#else
-        .windows_return_addr_register = -1,
-#endif
-        .windows_arg_offset = 0,
-        .syscall_interrupt_number = 0x2E,
-    },
-    {   /* PROFILE_WINDOWS_XPSP2_X86 */
-        .table = &sc2_table_windows_xpsp2_x86,
-        .get_return_val = get_return_val_x86,
-        .calc_retaddr = calc_retaddr_windows_x86,
-        .get_32 = get_32_windows_x86,
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_windows_x86,
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_return_32_windows_x86,
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_return_64_windows_x86,
-        .get_return_s64 = get_return_s64_generic,
-#if defined(TARGET_I386)
-        .windows_return_addr_register = R_EDX,
-#else
-        .windows_return_addr_register = -1,
-#endif
-        .windows_arg_offset = 8,
-        .syscall_interrupt_number = 0x80,
-    },
-    {   /* PROFILE_WINDOWS_XPSP3_X86 */
-        .table = &sc2_table_windows_xpsp3_x86,
-        .get_return_val = get_return_val_x86,
-        .calc_retaddr = calc_retaddr_windows_x86,
-        .get_32 = get_32_windows_x86,
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_windows_x86,
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_return_32_windows_x86,
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_return_64_windows_x86,
-        .get_return_s64 = get_return_s64_generic,
-#if defined(TARGET_I386)
-        .windows_return_addr_register = R_EDX,
-#else
-        .windows_return_addr_register = -1,
-#endif
-        .windows_arg_offset = 8,
-        .syscall_interrupt_number = 0x80,
-    },
-    {   /* PROFILE_WINDOWS_7_X86 */
-        .table = &sc2_table_windows_7_x86,
-        .get_return_val = get_return_val_x86,
-        .calc_retaddr = calc_retaddr_windows_x86,
-        .get_32 = get_32_windows_x86,
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_windows_x86,
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_return_32_windows_x86,
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_return_64_windows_x86,
-        .get_return_s64 = get_return_s64_generic,
-#if defined(TARGET_I386)
-        .windows_return_addr_register = R_EDX,
-#else
-        .windows_return_addr_register = -1,
-#endif
-        .windows_arg_offset = 8,
-        .syscall_interrupt_number = 0x80,
-    },
-    {   /* PROFILE_WINDOWS_7_X64 */
-        .table = &sc2_table_windows_7_x64,
-        .get_return_val = get_return_val_x64,
-        .calc_retaddr = calc_retaddr_windows_x64,
-        .get_32 = get_32_windows_x64,
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_windows_x64,
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_return_32_windows_x64,
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_return_64_windows_x64,
-        .get_return_s64 = get_return_s64_generic,
-#if defined(TARGET_X86_64)
-        .windows_return_addr_register = R_ECX,
-#else
-        .windows_return_addr_register = -1,
-#endif
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
-    },
+    {}, {}, {}, {}, {},     /* 7 to 11: reserved (ProfileType) */
     {   /* PROFILE_LINUX_X64 */
         .table = &sc2_table_linux_x64,
         .get_return_val = get_return_val_x86,
@@ -357,26 +210,8 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_x64,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
     },
-    {   /* PROFILE_FREEBSD_X64 */
-        .table = &sc2_table_freebsd_x64,
-        .get_return_val = get_return_val_x86,
-        .calc_retaddr = calc_retaddr_linux_x64, // Not auto-gen, using the Linux impl
-        .get_32 = get_32_linux_x64,             // Not auto-gen, using the Linux impl
-        .get_s32 = get_s32_generic,
-        .get_64 = get_64_linux_x64,             // Not auto-gen, using the Linux impl
-        .get_s64 = get_s64_generic,
-        .get_return_32 = get_32_linux_x64,      // Not auto-gen, using the Linux impl
-        .get_return_s32 = get_return_s32_generic,
-        .get_return_64 = get_64_linux_x64,      // Not auto-gen, using the Linux impl
-        .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x80,
-    },
+    {},                     /* 13: reserved */
     {   /* PROFILE_LINUX_RISCV64 */
         .table = &sc2_table_linux_riscv64,
         .get_return_val = get_return_val_riscv,
@@ -389,9 +224,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_riscv,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = -1,
     },
     {   /* PROFILE_LINUX_PPC */
         .table = &sc2_table_linux_ppc,
@@ -405,9 +237,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_ppc,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x0,
     },
     {   /* PROFILE_LINUX_PPC64 */
         .table = &sc2_table_linux_ppc64,
@@ -421,9 +250,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_ppc,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = 0x0,
     },
     {   /* PROFILE_LINUX_LOONGARCH64 */
         .table = &sc2_table_linux_loongarch64,
@@ -437,9 +263,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_loongarch,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = -1,
     },
     {   /* PROFILE_LINUX_RISCV32 */
         .table = &sc2_table_linux_riscv32,
@@ -453,9 +276,6 @@ Profile profiles[PROFILE_LAST] = {
         .get_return_s32 = get_return_s32_generic,
         .get_return_64 = get_64_linux_riscv,
         .get_return_s64 = get_return_s64_generic,
-        .windows_return_addr_register = -1,
-        .windows_arg_offset = -1,
-        .syscall_interrupt_number = -1,
     }
 };
 
@@ -536,32 +356,6 @@ target_ulong mask_retaddr_to_pc(target_ulong retaddr){
 }
 
 // Return address calculations
-target_ulong calc_retaddr_windows_x86(CPUState* cpu, target_ulong pc) {
-#if defined(TARGET_I386)
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    target_ulong retaddr = 0;
-    assert(profiles[default_profile].windows_return_addr_register >= 0);
-    panda_virtual_memory_rw(cpu, env->regs[profiles[default_profile].windows_return_addr_register], (uint8_t *) &retaddr, 4, false);
-    return retaddr;
-#else
-    // shouldn't happen
-    assert (1==0);
-#endif
-}
-
-target_ulong calc_retaddr_windows_x64(CPUState* cpu, target_ulong pc) {
-#if defined(TARGET_I386) && defined(TARGET_X86_64)
-    // at least in 64-bit Windows 7, at the time this is called, the stub
-    // containing the syscall instruction has not yet executed, so the return
-    // address isn't in a register anywhere - but as syscall is 2 bytes...
-    target_ulong retaddr = pc + 2;
-    return retaddr;
-#else
-    // shouldn't happen
-    assert (1==0);
-#endif
-}
-
 target_ulong calc_retaddr_linux_x86(CPUState* cpu, target_ulong pc) {
 #if defined(TARGET_I386)
     // For Linux system calls using sysenter, we need to look on the stack.
@@ -768,20 +562,6 @@ uint64_t get_linux_x64_argnum(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) 
     return 0;
 }
 
-static uint32_t get_win_syscall_arg(CPUState* cpu, syscall_ctx* ctx, int nr) {
-#if defined(TARGET_I386) && !defined(TARGET_X86_64)
-    // At sysenter on 32-bit Windows7, args start at env->regs[R_EDX]+8
-    // At INT 0x2E on Windows 2000, args start at env->regs[R_EDX]
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    uint32_t arg = 0;
-    assert(profiles[default_profile].windows_arg_offset >= 0);
-    panda_virtual_memory_rw(cpu, env->regs[R_EDX] + profiles[default_profile].windows_arg_offset + (4*nr),
-                            (uint8_t *) &arg, 4, false);
-    return arg;
-#endif
-    return 0;
-}
-
 uint32_t get_32_linux_x86 (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
     assert (argnum < 6);
     return (uint32_t) get_linux_x86_argnum(cpu, ctx, argnum);
@@ -853,43 +633,6 @@ uint32_t get_32_linux_ppc (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
     CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
     assert (argnum < 8);
     return (uint32_t) (env->gpr[3 + argnum] & 0xFFFFFFFF);
-#else
-    return 0;
-#endif
-}
-
-uint32_t get_32_windows_x86 (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    return (uint32_t) get_win_syscall_arg(cpu, ctx, argnum);
-}
-
-uint32_t get_32_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-#if defined(TARGET_X86_64)
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    uint32_t argval = 0;
-    // haven't seen any structures in first 4 args to a system call, or any
-    // floating point values, so don't have to worry about those special cases
-    switch (argnum)
-    {
-        case 0:
-            argval = (uint32_t)((env->regs[R_ECX]) & 0xFFFFFFFF);
-            break;
-        case 1:
-            argval = (uint32_t)((env->regs[R_EDX]) & 0xFFFFFFFF);
-            break;
-        case 2:
-            argval = (uint32_t)((env->regs[8]) & 0xFFFFFFFF);
-            break;
-        case 3:
-            argval = (uint32_t)((env->regs[9]) & 0xFFFFFFFF);
-            break;
-        default:
-            // the rest are on the stack, 8 bytes apart
-            uint64_t argval8b = 0;
-            panda_virtual_memory_rw(cpu, env->regs[R_ESP]+8*(argnum+1),
-                    (uint8_t *)&argval8b, 8, false);
-            argval = (uint32_t)(argval8b & 0xFFFFFFFF);
-    }
-    return argval;
 #else
     return 0;
 #endif
@@ -972,75 +715,6 @@ uint64_t get_64_linux_ppc(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
 #endif
 }
 
-uint64_t get_64_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    assert (false && "64-bit arguments not supported on Windows 7 x86");
-    return 0;
-}
-
-uint64_t get_64_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-#if defined(TARGET_X86_64)
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    uint64_t argval = 0;
-    // haven't seen any structures in first 4 args to a system call, or any
-    // floating point values, so don't have to worry about those special cases
-    switch (argnum)
-    {
-        case 0:
-            argval = env->regs[R_ECX];
-            break;
-        case 1:
-            argval = env->regs[R_EDX];
-            break;
-        case 2:
-            argval = env->regs[8];
-            break;
-        case 3:
-            argval = env->regs[9];
-            break;
-        default:
-            // the rest are on the stack, 8 bytes apart
-            panda_virtual_memory_rw(cpu, env->regs[R_ESP]+8*(argnum+1),
-                    (uint8_t *)&argval, 8, false);
-    }
-    return argval;
-#else
-    return 0;
-#endif
-}
-
-// Argument getting (at syscall return)
-static uint32_t get_win_syscall_return_arg(CPUState* cpu, syscall_ctx *ctx, int nr) {
-#if defined(TARGET_I386)
-    // At sysenter on Windows7, args start at env->regs[R_EDX]+8
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    uint32_t arg = 0;
-    panda_virtual_memory_rw(cpu, env->regs[R_ESP] + 4 + (4*nr),
-                            (uint8_t *) &arg, 4, false);
-    return arg;
-#else
-    return 0;
-#endif
-}
-
-uint32_t get_return_32_windows_x86 (CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    return get_win_syscall_return_arg(cpu, ctx, argnum);
-}
-
-uint32_t get_return_32_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    // suspect the part of the profile this is for is dead code
-    LOG_WARNING("get_return_32_windows_x64, returning dummy value from presumed dead code\n");
-    return 0;
-}
-uint64_t get_return_64_windows_x86(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    assert (false && "64-bit arguments not supported on Windows 7 x86");
-}
-
-uint64_t get_return_64_windows_x64(CPUState *cpu, syscall_ctx *ctx, uint32_t argnum) {
-    // suspect the part of the profile this is for is dead code
-    LOG_WARNING("get_return_64_windows_x64, returning dummy value from presumed dead code\n");
-    return 0;
-}
-
 // Wrappers
 target_long get_return_val (CPUState *cpu, syscall_ctx *ctx) {
     return profiles[ctx->profile].get_return_val(cpu);
@@ -1102,13 +776,8 @@ void sysinfo_load(int profile){
 
 // x86_64 logic
 #if defined(TARGET_X86_64)
-    if (profile == PROFILE_WINDOWS_7_X64 || profile == PROFILE_LINUX_X64
-        || profile == PROFILE_FREEBSD_X64){
+    if (profile == PROFILE_LINUX_X64) {
         arch = "x64";
-    } else if (profile == PROFILE_LINUX_X86 || profile == PROFILE_WINDOWS_2000_X86
-        || profile == PROFILE_WINDOWS_XPSP2_X86 || profile == PROFILE_WINDOWS_XPSP3_X86
-        || profile == PROFILE_WINDOWS_7_X86) {
-        arch = "x86";
     }
 #endif
 
@@ -1159,6 +828,12 @@ void sysinfo_load(int profile){
 }
 
 void sysinfo_load_profile(int profile, syscall_info_t **syscall_info, syscall_meta_t **syscall_meta){
+    if (profile < 0 || profile >= PROFILE_LAST || !profiles[profile].table) {
+        std::cerr << PANDA_MSG "ERROR no profile " << profile << std::endl;
+        *syscall_info = NULL;
+        *syscall_meta = NULL;
+        return;
+    }
     if (profiles[profile].syscall_info == NULL){
         sysinfo_load(profile);
     }
@@ -1211,459 +886,6 @@ static uint64_t sc2_slow_word(CPUState *cpu, unsigned i)
 #endif
 
 #include "sc2_dispatch.inc"
-
-#if SYSCALLS2_HOOK_RETURNS
-/**
- * @brief Map holding the context of ongoing system calls, for the guests whose
- * returns syscalls2 tracks with hooks (not SYSCALLS2_ENGINE's). An unfinished
- * system call is identified by its return address and the asid of the process
- * that invoked it; threads of one process making the same call share the key.
- */
-context_map_t running_syscalls;
-std::mutex running_syscalls_lock;
-
-#if defined(SYSCALL_RETURN_DEBUG)
-/**
- * @brief Returns a string representation of a context_map_t container.
- */
-static inline std::string context_map_t_dump(context_map_t &cm) {
-    const syscall_info_t *si = syscall_info;
-    const syscall_meta_t *sm = syscall_meta;
-    std::stringstream ss;
-    ss << "{";
-    for (auto ctxi = cm.begin(); ctxi != cm.end(); ++ctxi) {
-	    syscall_ctx_t *ctx = &ctxi->second;
-	    ss << " ";
-	    if (si == NULL || ctx->no > sm->max_generic) {
-	        ss << ctx->no;
-	    } else {
-	        ss << si[ctx->no].name;
-	    }
-	    ss << ":" << std::hex << ctx->asid;
-	    ss << ",";
-    }
-    ss.seekp(-1, ss.cur);
-    ss << " }";
-    return ss.str();
-}
-#endif
-
-/**
- * @brief Checks if the translation block that is about to be executed
- * matches the return address of an executing system call.
- */
-static void sc2_hook_return(CPUState *cpu, target_ulong pc, const syscall_ctx_t *ctx);
-void hook_syscall_return(CPUState *cpu, TranslationBlock *tb, struct hook* h) {
-    target_ulong current_asid = syscalls_get_id(cpu);
-    target_ulong pc = panda_tb_pc(cpu, tb);
-    auto k = std::make_pair(pc, current_asid);
-    [[maybe_unused]] int no = -1;
-    // Other vCPUs enter and return calls concurrently: take this call's context out under the
-    // lock, and run the callbacks on the copy without it.
-    syscall_ctx_t ctx;
-    bool found = false, again = false;
-    {
-        std::lock_guard<std::mutex> g(running_syscalls_lock);
-        auto ctxi = running_syscalls.find(k);
-        if (ctxi == running_syscalls.end()) { [[unlikely]]
-            k = std::make_pair(pc, 0);
-            ctxi = running_syscalls.find(k);
-        }
-        if (ctxi != running_syscalls.end()) {
-            found = true;
-            ctx = ctxi->second;
-            if (ctxi->second.double_return) {
-                ctxi->second.double_return = false;
-                again = true;
-            } else {
-                running_syscalls.erase(ctxi);
-            }
-        }
-    }
-    if (found) {
-        no = ctx.no;
-        sc2_hook_return(cpu, pc, &ctx);
-        if (again) {
-            return;
-        }
-    }
-#if defined(SYSCALL_RETURN_DEBUG)
-    if (no >= 0) {
-#if PANDA_LOG_LEVEL >= PANDA_LOG_DEBUG
-        // If not guarded we get unused variable warning
-        const syscall_info_t *si = syscall_info;
-        const syscall_meta_t *sm = syscall_meta;
-        std::lock_guard<std::mutex> g(running_syscalls_lock);
-        std::string remaining = context_map_t_dump(running_syscalls);
-        LOG_DEBUG("returned: %s:" TARGET_PTR_FMT, (no > sm->max_generic ? "N/A" : si[no].name), syscalls_get_id(cpu));
-        LOG_DEBUG("remaining %zu: %s\n", running_syscalls.size(), remaining.c_str());
-#endif
-    }
-#endif
-    h->enabled = false;
-    return;
-}
-#endif /* SYSCALLS2_HOOK_RETURNS */
-
-#if SYSCALLS2_HOOK_RETURNS
-/* ### The hooks path's dispatch (Windows and FreeBSD guests) ############ */
-/* A call's entry: its arguments read from the registers (and stack) by the profile's getters */
-static void sc2_hook_enter(CPUState *cpu, ProfileType p, target_ulong pc, int static_callno)
-{
-    CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
-    const Profile &P = profiles[p];
-    syscall_ctx_t ctx = {};
-    const sc2_sys *sys;
-    const sc2_list *L, *R;
-    uint64_t a[SC2_MAX_ARGS];
-    bool noret, save;
-    unsigned name;
-
-    ctx.profile = p;
-#if defined(TARGET_I386)
-    ctx.no = static_callno == -1 ? (int)env->regs[R_EAX] : static_callno;
-#else
-    (void)env;
-    ctx.no = static_callno;             /* no hooks-path profile on these targets */
-#endif
-    ctx.asid = syscalls_get_id(cpu);
-    ctx.retaddr = calc_retaddr(cpu, &ctx, pc);
-    sys = sc2_lookup(P.table, ctx.no);
-    sys = sys ? sys : &sc2_none;
-    name = sys->name;
-    ctx.double_return = sys->flags & SC2_F_DOUBLE;
-    noret = sys->flags & SC2_F_NORET;
-    L = sc2_get(SC2_LIST(name, SC2_ENTER));
-    /* as the switches: the arguments are read for the call's own callback, or saved for a context
-     * callback or the call's own return callback */
-    save = name && (sc2_get(SC2_XLIST(SC2_L_ENTER2)) ||
-                    (!noret && (sc2_get(SC2_XLIST(SC2_L_RETURN2)) ||
-                                sc2_get(SC2_LIST(name, SC2_RETURN)))));
-    if (name && (L || save)) {
-        uint64_t w[SC2_MAX_SLOTS];
-        unsigned n = sc2_slots_used(sys);
-
-        for (unsigned k = 0; k < n; k++) {
-            w[k] = P.table->bits == 64 ? P.get_64(cpu, &ctx, k) : P.get_32(cpu, &ctx, k);
-        }
-        sc2_decode(sys, w, a);
-        if (save) {
-            sc2_ctx_args(&ctx, sys, a);
-        }
-    }
-    if (L && name) {
-        sc2_run(L, cpu, pc, a);
-    } else if (L) {
-        sc2_run_nr(L, cpu, pc, (target_ulong)ctx.no);
-    }
-    if ((L = sc2_get(SC2_XLIST(SC2_L_ALL_ENTER)))) {
-        sc2_run_nr(L, cpu, pc, (target_ulong)ctx.no);
-    }
-    if ((L = sc2_get(SC2_XLIST(SC2_L_ENTER2)))) {
-        sc2_run_ctx(L, cpu, pc, sc2_info(p, ctx.no), &ctx);
-    }
-    /* read after the callbacks: one may subscribe to this return */
-    R = sc2_get(SC2_LIST(name, SC2_RETURN));
-    if (noret || !(R || sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)) || sc2_get(SC2_XLIST(SC2_L_RETURN2)))) {
-        return;
-    }
-    struct hook h = {};
-    h.addr = ctx.retaddr;
-    h.asid = ctx.asid;
-    h.cb = hook_syscall_return;
-    h.enabled = true;
-    h.km = MODE_ANY; //you'd expect this to be user only
-    hooks_add_hook(&h);
-
-    // The return may run on another vCPU: the map is shared, under its lock.
-    std::lock_guard<std::mutex> running_guard(running_syscalls_lock);
-    auto stored = running_syscalls.emplace(std::make_pair(ctx.retaddr, ctx.asid), ctx);
-    if (!stored.second) {
-        stored.first->second = ctx;
-    }
-}
-
-/* A call's return: its arguments as saved at the entry */
-static void sc2_hook_return(CPUState *cpu, target_ulong pc, const syscall_ctx_t *ctx)
-{
-    const sc2_sys *sys = sc2_lookup(profiles[ctx->profile].table, ctx->no);
-    const sc2_list *L;
-    uint64_t a[SC2_MAX_ARGS];
-    unsigned name;
-
-    sys = sys ? sys : &sc2_none;
-    name = sys->name;
-    if ((L = sc2_get(SC2_LIST(name, SC2_RETURN))) && name) {
-        sc2_ctx_decode(ctx, sys, a);
-        sc2_run(L, cpu, pc, a);
-    } else if (L) {
-        sc2_run_nr(L, cpu, pc, (target_ulong)ctx->no);
-    }
-    if ((L = sc2_get(SC2_XLIST(SC2_L_ALL_RETURN)))) {
-        sc2_run_nr(L, cpu, pc, (target_ulong)ctx->no);
-    }
-    if ((L = sc2_get(SC2_XLIST(SC2_L_RETURN2)))) {
-        sc2_run_ctx(L, cpu, pc, sc2_info(ctx->profile, ctx->no), ctx);
-    }
-}
-#endif
-
-#ifdef DEBUG
-static std::map<target_ulong,target_ulong> syscallCounter;
-static uint32_t impossibleToReadPCs = 0;
-#endif
-
-// Check if the instruction is sysenter (0F 34),
-// syscall (0F 05) or int 0x80 (CD 80)
-target_ulong doesBlockContainSyscall(CPUState *cpu, struct qemu_plugin_tb *tb, int* static_callno, enum ProfileType* type) {
-    unsigned char buf[4] = {};
-    int n = qemu_plugin_tb_n_insns(tb);
-    struct qemu_plugin_insn *last = qemu_plugin_tb_get_insn(tb, n - 1);
-    // The last instruction's address without qemu_plugin_insn_vaddr, which would bind every TB to
-    // its address (engine patch 0034) and stop CF_PCREL sharing: the block starts at the CPU's pc
-    // (at translation) and its instructions are contiguous. block_translate binds the TBs that
-    // hold a system call, whose instrumentation carries the address.
-    target_ulong UNUSED(pc) = panda_current_pc(cpu);
-    for (int i = 0; i < n - 1; i++) {
-        pc += qemu_plugin_insn_size(qemu_plugin_tb_get_insn(tb, i));
-    }
-    int size = qemu_plugin_insn_size(last);
-    // syscalls are at most 4 bytes long
-    if (size > 4) {
-        return 0;
-    }
-    qemu_plugin_insn_data(last, &buf, size);
-#if defined(TARGET_I386)
-    // Check if the instruction is syscall (0F 05)
-    if (buf[0]== 0x0F && buf[1] == 0x05) {
-        return pc;
-    }
-    // Check if the instruction is int 0x80 (CD 80)
-    else if (buf[0]== 0xCD && buf[1] == profiles[default_profile].syscall_interrupt_number) {
-        *type = PROFILE_LINUX_X86_INT80;
-        return pc;
-    }
-    // Check if the instruction is sysenter (0F 34)
-    else if (buf[0]== 0x0F && buf[1] == 0x34) {
-#if defined(TARGET_X86_64)
-        if (*type == PROFILE_LINUX_X64){
-            *type = PROFILE_LINUX_X86;
-        }else{
-            LOG_WARNING("32-bit sysenter found in 64-bit replay - ignoring\n");
-            return 0;
-        }
-#endif
-        return pc;
-    }
-    else {
-        return 0;
-    }
-#elif defined(TARGET_ARM)
-
-#if defined(TARGET_AARCH64)
-    // AARCH64 - No thumb mode, syscall is 01 00 00 d4
-    // Check for ARM mode syscall
-    if ( (buf[0] == 0x01)  && (buf[1] == 0) && (buf[2] == 0) && (buf[3] == 0xd4) ) {
-        return pc;
-    }
-
-#endif
-    // ARM32
-    // Check for ARM mode syscall
-    CPUArchState *env = panda_cpu_env(cpu);
-    if(env->thumb == 0) {
-        // EABI
-        if ( ((buf[3] & 0x0F) ==  0x0F)  && (buf[2] == 0) && (buf[1] == 0) && (buf[0] == 0) ) {
-#ifdef TARGET_AARCH64
-            *type = PROFILE_LINUX_ARM;
-#endif
-            return pc;
-        }
-#if defined(CAPTURE_ARM_OABI)
-        // ARM's old ABI - On by default for all arm profiles (might this cause false-positives?)
-        // Here the syscall number is encoded within the instruction so we set static_callno.
-        // Note this is the only case where static_callno is used.
-        // Instruction will look like 0xFF90XXXX where XXXX is the syscall number
-        else if (((buf[3] & 0x0F) == 0x0F)  && (buf[2] == 0x90)) {  // old ABI
-            *static_callno = (buf[1]<<8) + (buf[0]);
-#ifdef TARGET_AARCH64
-            *type = PROFILE_LINUX_ARM;
-#endif
-            return pc;
-        }
-#endif
-    }
-    else {
-        // the buffer size is 4, but the read size is 2. Adjust for that
-        // in thumb mode.
-        // check for Thumb mode syscall
-        if (buf[1] == 0xDF && buf[0] == 0){
-#ifdef TARGET_AARCH64
-            *type = PROFILE_LINUX_ARM;
-#endif
-            return pc;
-        }
-    }
-    // Arm32/aarch64 - not a match
-    return 0;
-#elif defined(TARGET_MIPS)
-
-
-    // ifdef guard prevents us from misinterpreting "syscall" as "jal 0x0000" or "ehb"
-    #if TARGET_BIG_ENDIAN == 1
-        // 32-bit MIPS "syscall" instruction - big endian
-        if ((buf[0] == 0x00) && (buf[1] == 0x00) && (buf[2] == 0x00) && (buf[3] == 0x0c))
-            return pc;
-    #else
-        // 32-bit MIPS "syscall" instruction - little endian
-        if ((buf[3] == 0x00) && (buf[2] == 0x00) && (buf[1] == 0x00) && (buf[0] == 0x0c))
-            return pc;
-    #endif
-
-    return 0;
-
-#elif defined(TARGET_RISCV)
-    // ecall: 73 00 00 00 (no compressed form)
-    if (size == 4 && buf[0] == 0x73 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0) {
-        return pc;
-    }
-    return 0;
-#elif defined(TARGET_LOONGARCH64)
-    // syscall 0: 00 00 2b 00 (little endian)
-    if (size == 4 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0x2b && buf[3] == 0) {
-        return pc;
-    }
-    return 0;
-#elif defined(TARGET_PPC)
-    // sc (0x44000002) or scv 0 (0x44000001, POWER9+; glibc uses it when the kernel offers it).
-    // Both return to the next instruction. The bytes are in the guest's current byte order,
-    // which MSR[LE] gives (ppc64el guests run little-endian on the big-endian target).
-    if (size != 4) {
-        return 0;
-    }
-    CPUArchState *env_ppc = (CPUArchState *)panda_cpu_env(cpu);
-    uint32_t insn = (env_ppc->msr & 1)   // MSR[LE] is bit 0
-        ? (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24
-        : (uint32_t)buf[3] | (uint32_t)buf[2] << 8 | (uint32_t)buf[1] << 16 | (uint32_t)buf[0] << 24;
-    if (insn == 0x44000002 || insn == 0x44000001) {
-        return pc;
-    }
-    return 0;
-#else
-    return 0; // helpful as a catchall for other architectures
-#endif
-}
-
-/* A system call instruction as translated: the syscall callback's udata. A block translated on one
- * vCPU runs on every vCPU, so what the callback needs travels with the instrumentation. Interned
- * (set nodes never move), so retranslating a block adds nothing. */
-struct sysinfo {
-    target_ulong pc;
-    enum ProfileType profile;
-    int callno;
-    bool operator<(const sysinfo &o) const {
-        return std::tie(pc, profile, callno) < std::tie(o.pc, o.profile, o.callno);
-    }
-};
-static std::set<sysinfo> syscall_sites;
-static std::mutex syscall_sites_lock;
-
-void block_translate(CPUState *cpu, struct qemu_plugin_tb *tb){
-    int static_callno = -1; // Set to non -1 if syscall num can be
-                            // statically identified
-    enum ProfileType profile = default_profile;
-
-    target_ulong res = doesBlockContainSyscall(cpu, tb, &static_callno, &profile);
-#ifdef DEBUG
-    if(res == (target_ulong) -1){
-        impossibleToReadPCs++;
-    }
-#endif
-    if(res != 0 && res != (target_ulong) -1){
-        struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn_by_vaddr(tb, res);
-        if (insn != NULL){
-            qemu_plugin_insn_vaddr(insn);   // bind the TB: the callback is keyed by this address
-            const sysinfo *site;
-            {
-                std::lock_guard<std::mutex> g(syscall_sites_lock);
-                site = &*syscall_sites.insert({res, profile, static_callno}).first;
-            }
-            qemu_plugin_register_vcpu_insn_exec_cb(insn, syscall_callback, QEMU_PLUGIN_CB_NO_REGS, (void *)site);
-        }
-    }
-}
-
-// This will be called directly from the TCG stream for blocks that contain a
-// syscall (as identified by doesBlockContainSyscall). Inserted into TCG by
-// before_tcg_codegen.
-void syscall_callback(unsigned int vcpu_index, void *udata){
-    CPUState *cpu = panda_cpu_by_index(vcpu_index);
-    const sysinfo *site = (const sysinfo *)udata;
-    target_ulong pc = site->pc;
-    enum ProfileType profile = site->profile;
-    int callno = site->callno;
-#if defined(TARGET_PPC) && defined(TARGET_PPC64)
-    CPUArchState *env_ppc = (CPUArchState *)panda_cpu_env(cpu);
-    // Check MSR_SF (bit 63) to see if we're in 64-bit mode. If not, it's a 32-bit syscall.
-    if (!(env_ppc->msr & (1ULL << 63))) {
-        profile = PROFILE_LINUX_PPC;
-    } else {
-        profile = PROFILE_LINUX_PPC64;
-    }
-#endif
-#if defined(TARGET_I386) && defined(TARGET_X86_64)
-#define MSR_EFER_SCE   (1 << 0)
-#define MSR_EFER_LMA   (1 << 10)
-#define DESC_L_SHIFT    21 /* x86_64 only : 64 bit code segment */
-#define DESC_L_MASK     (1 << DESC_L_SHIFT)
-    if (panda_os_familyno == OS_WINDOWS) {
-        CPUArchState *env = (CPUArchState *)panda_cpu_env(cpu);
-        if ((env->efer & MSR_EFER_SCE) && (env->efer & MSR_EFER_LMA)) {
-            // shouldn't happen, as WOW should covert the system calls and
-            // leave compatibility mode before executing them, but just in case...
-            if (!(env->segs[R_CS].flags & DESC_L_MASK)) {
-                LOG_WARNING("x86_64 windows replay is in compatibility mode!\n");
-                return;
-            }
-        } else {
-            LOG_WARNING("x86_64 windows replay not in long mode or syscalls not enabled - not executing callback\n");
-            return;
-        }
-    }
-#endif
-
-#if defined(SYSCALL_RETURN_DEBUG) && defined(TARGET_I386)
-    CPUArchState *env = (CPUArchState*)panda_cpu_env(cpu);
-    int no = env->regs[R_EAX];
-    const syscall_info_t *si = syscall_info;
-    const syscall_meta_t *sm = syscall_meta;
-#endif
-        // run any code we need to update our state
-        if (sc2_npre.load(std::memory_order_relaxed)) {
-            sc2_run_pre(cpu, pc);
-        }
-#if SYSCALLS2_HOOK_RETURNS
-        sc2_hook_enter(cpu, profile, pc, callno);
-#else
-        (void)profile;
-        (void)callno;
-#endif
-
-#if defined(SYSCALL_RETURN_DEBUG) && defined(TARGET_I386) && SYSCALLS2_HOOK_RETURNS
-    if (no >= 0 && !si[no].noreturn) {
-        std::lock_guard<std::mutex> g(running_syscalls_lock);
-        std::string remaining = context_map_t_dump(running_syscalls);
-        const char *c = (rr_get_guest_instr_count() > 7726588867 ? "X" : "");
-        LOG_DEBUG("started%s: %s:" TARGET_PTR_FMT, c, (no > sm->max_generic ? "N/A" : si[no].name), syscalls_get_id(cpu));
-        LOG_DEBUG("remaining %zu: %s\n", running_syscalls.size(), remaining.c_str());
-    }
-#endif
-#ifdef DEBUG
-        syscallCounter[syscalls_get_id(cpu)]++;
-#endif
-    // free(sysinfo);
-}
-
 
 /* ### Engine pairing (SYSCALLS2_ENGINE) ################################## */
 /*
@@ -1815,8 +1037,8 @@ static bool sc2_asid_kept(unsigned abi, int64_t no)
 }
 
 /* Declare the Linux ABIs. The engine takes the task key from the task locator (linux_task,
- * loaded before); task_key=false pairs on the call key. False if the engine refuses (the hooks
- * path is not built for this target, so syscalls2 does not load). */
+ * loaded before); task_key=false pairs on the call key. False if the engine refuses (syscalls2
+ * does not load). */
 static bool engine_init(void *self, bool task_key)
 {
     if (!panda_syscall_consumer(self, engine_call, nullptr, sizeof(sc2_data))) {
@@ -1937,13 +1159,9 @@ const syscall_meta_t *get_syscall_meta(void) {
 
 /* ### Plugin bootstrapping ############################################# */
 /* Host-only transient state: subscriptions, profile and backend selection survive.
- * Return hooks stay: one whose syscall was dropped finds no entry and disables itself. */
+ */
 static void syscalls2_reset_transient(void *)
 {
-#if SYSCALLS2_HOOK_RETURNS
-    std::lock_guard<std::mutex> g(running_syscalls_lock);
-    running_syscalls.clear();
-#endif
     /* the engine's pending calls go with the engine's reset */
 }
 
@@ -1959,7 +1177,7 @@ bool init_plugin(void *self) {
     default_profile = PROFILE_LAST;
     if (panda_os_familyno == OS_UNKNOWN)
     {
-        std::cerr << PANDA_MSG "ERROR No OS profile specified. You can choose one with the -os switch, eg: '-os linux-32-debian-3.2.81-486' or '-os  windows-32-7sp[01]' " << std::endl;
+        std::cerr << PANDA_MSG "ERROR No OS profile specified. You can choose one with the -os switch, eg: '-os linux-32-debian-3.2.81-486' " << std::endl;
         return false;
     }
     else if (panda_os_familyno == OS_LINUX) {
@@ -2014,45 +1232,11 @@ bool init_plugin(void *self) {
         default_profile = PROFILE_LINUX_PPC64;
 #endif
 #endif
-    } else if (panda_os_familyno == OS_WINDOWS) {
-        if ((panda_os_bits != 32) && (0 != strncmp(panda_os_variant, "7", 1))) {
-            std::cerr << PANDA_MSG "only windows 7 supported for 64-bit windows" << std::endl;
-            return false;
-        }
-#if defined(TARGET_I386)
-#if !defined(TARGET_X86_64)
-        if (0 == strcmp(panda_os_variant, "xpsp2")) {
-            std::cerr << PANDA_MSG "using profile for windows sp2 x86 32-bit" << std::endl;
-            default_profile = PROFILE_WINDOWS_XPSP2_X86;
-        }
-        if (0 == strcmp(panda_os_variant, "xpsp3")) {
-            std::cerr << PANDA_MSG "using profile for windows sp3 x86 32-bit" << std::endl;
-            default_profile = PROFILE_WINDOWS_XPSP3_X86;
-        }
-        if (0 == strncmp(panda_os_variant, "7", 1)) {
-            std::cerr << PANDA_MSG "using profile for windows 7 x86 32-bit" << std::endl;
-            default_profile = PROFILE_WINDOWS_7_X86;
-        }
-        if (0 == strcmp(panda_os_variant, "2000")) {
-            std::cerr << PANDA_MSG "using profile for windows 2000 x86 32-bit" << std::endl;
-            default_profile = PROFILE_WINDOWS_2000_X86;
-        }
-#else
-        if (0 == strncmp(panda_os_variant, "7", 1)) {
-            std::cerr << PANDA_MSG "using profile for windows 7 x64 64-bit" << std::endl;
-            default_profile = PROFILE_WINDOWS_7_X64;
-        }
-#endif
-#endif
-    } else if (panda_os_familyno == OS_FREEBSD) {
-#if defined(TARGET_X86_64)
-    std::cerr << PANDA_MSG "using profile for freebsd x64 64-bit" << std::endl;
-    default_profile = PROFILE_FREEBSD_X64;
-#else
-    std::cerr << PANDA_MSG "ERROR: using profile for freebsd x86 32-bit not yet supported!" << std::endl;
-    //default_profile = PROFILE_FREEBSD_X86;
-    return false;
-#endif
+    } else {
+        std::cerr << PANDA_MSG "ERROR syscalls2 supports Linux guests only: it has no system-call profile for '"
+                  << panda_os_name << "'" << std::endl;
+        panda_free_args(plugin_args);
+        return false;
     }
 
     // make sure a system calls profile has been loaded
@@ -2062,37 +1246,18 @@ bool init_plugin(void *self) {
     }
 
     // parse arguments and initialize callbacks & info api
-#if SYSCALLS2_ENGINE
-    // Linux: the engine recognizes and pairs the calls (task_key=false: pair with the call
-    // key, for tests)
+    // The engine recognizes and pairs the calls (task_key=false: pair with the call key, for
+    // tests)
     const char *tk = panda_parse_string_opt(plugin_args, "task_key", "true",
         "Linux: pair returns by task key (true) or by call key (false)");
     bool task_key = strcmp(tk, "false") != 0 && strcmp(tk, "0") != 0;
-    if (panda_os_familyno == OS_LINUX) {
-        // the task locator (the task key; on MIPS also syscall_ctx_t.asid), before the ABIs
-        panda_require("linux_task");
-        if (!engine_init(self, task_key)) {
-            std::cerr << PANDA_MSG "ERROR the engine refused the system-call declarations" << std::endl;
-            panda_syscall_consumer_release(self);
-            panda_free_args(plugin_args);
-            return false;
-        }
-    } else
-#endif
-    {
-#if SYSCALLS2_HOOK_RETURNS
-        panda_cb pcb;
-        pcb.block_translate = block_translate;
-        if (!panda_register_callback_modes(self, PANDA_CB_BLOCK_TRANSLATE, pcb,
-                panda_callback_supported_modes(PANDA_CB_BLOCK_TRANSLATE), true)) {
-            panda_free_args(plugin_args);
-            return false;
-        }
-#else
-        std::cerr << PANDA_MSG "ERROR no system-call profile for this guest" << std::endl;
+    // the task locator (the task key; on MIPS also syscall_ctx_t.asid), before the ABIs
+    panda_require("linux_task");
+    if (!engine_init(self, task_key)) {
+        std::cerr << PANDA_MSG "ERROR the engine refused the system-call declarations" << std::endl;
+        panda_syscall_consumer_release(self);
         panda_free_args(plugin_args);
         return false;
-#endif
     }
 
     // load system call info
@@ -2104,33 +1269,11 @@ bool init_plugin(void *self) {
 #endif
     }
 
-#if defined(SYSCALL_RETURN_DEBUG)
-    assert((syscall_info != NULL) && "syscall return debugging requires loading syscall info");
-#endif
-
     // done parsing arguments
     panda_free_args(plugin_args);
-#if SYSCALLS2_HOOK_RETURNS
-    if (!SYSCALLS2_ENGINE || panda_os_familyno != OS_LINUX) {
-        void *hooks = panda_get_plugin_by_name("hooks");
-        if (hooks == NULL){
-            panda_require("hooks");
-            hooks = panda_get_plugin_by_name("hooks");
-        }
-        hooks_add_hook = (int(*)(struct hook*)) dlsym(hooks, "add_hook");
-        if (!hooks_add_hook) {
-            std::cerr << PANDA_MSG "syscalls2 requires the hooks plugin" << std::endl;
-            // Failed initialization does not run uninit_plugin.
-            panda_unregister_callbacks(self);
-            return false;
-        }
-    }
-#endif
     if (!panda_register_transient_reset(self, syscalls2_reset_transient, nullptr)) {
         std::cerr << PANDA_MSG "syscalls2 requires a transient reset registration" << std::endl;
-#if SYSCALLS2_ENGINE
         panda_syscall_consumer_release(self);
-#endif
         panda_unregister_callbacks(self);
         return false;
     }
@@ -2140,39 +1283,16 @@ bool init_plugin(void *self) {
     return false;
 #endif // x86/arm/mips
 
-    // Plugin is good to load - now let's clear the cache to make
-    // sure there aren't any previously-translated TCG blocks
-    // which already have (uninstrumented) syscalls. In engine mode the engine
-    // did that when the ABIs were declared.
-#if SYSCALLS2_ENGINE
-    if (!engine_mode)
-#endif
-        panda_do_flush_tb();
+    // Blocks translated before are not a concern: the engine dropped them when the ABIs were
+    // declared.
     return true;
 }
 
 void uninit_plugin(void *self) {
     syscalls2_reset_transient(nullptr);
-#if SYSCALLS2_ENGINE
-    if (engine_mode) {
-        // the engine drops the blocks that call into this plugin (it flushes)
-        panda_syscall_consumer_release(self);
-        engine_mode = false;
-    } else
-#endif
-    // if we don't clear tb's when this exits we have TBs which can call
-    // into our exited plugin.
-        panda_do_flush_tb();
-#ifdef DEBUG
-    std::cout << PANDA_MSG "DEBUG syscall count per asid:";
-    for(const auto &asid_count : syscallCounter){
-        std::cout << asid_count.first << "=" << asid_count.second <<", ";
-    }
-    std::cout<< std::endl;
-    if(impossibleToReadPCs){
-        std::cout << PANDA_MSG "DEBUG some instructions couldn't be read on insn_exec: " << impossibleToReadPCs << std::endl;
-    }
-#endif
+    // the engine drops the blocks that call into this plugin (it flushes)
+    panda_syscall_consumer_release(self);
+    engine_mode = false;
 }
 
 /* vim:set tabstop=4 softtabstop=4 expandtab: */

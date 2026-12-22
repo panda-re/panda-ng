@@ -5,7 +5,7 @@ Summary
 -------
 Calls a function right before the guest executes the instruction at a given virtual address. The
 address can be anywhere in a block, not just its start. pandare2's `panda.hook` uses it, and so do
-`syscalls2` and `osi_linux`.
+`osi_linux` and `osi_isf`.
 
 It is built on the engine's address hooks (`panda/address-hook.h`, over `accel/tcg/hooks.c`): one
 engine hook per hooked address, whose callback filters the hooks added there by asid,

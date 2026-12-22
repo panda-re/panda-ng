@@ -334,24 +334,6 @@ static void sc2_ctx_args(syscall_ctx_t *ctx, const sc2_sys *sys, const uint64_t 
     }
 }
 
-/* The arguments back from syscall_ctx_t.args (the hooks return path) */
-#if SYSCALLS2_HOOK_RETURNS
-static void sc2_ctx_decode(const syscall_ctx_t *ctx, const sc2_sys *sys, uint64_t *a)
-{
-    for (unsigned k = 0; k < sys->nargs && k < GLOBAL_MAX_SYSCALL_ARGS; k++) {
-        unsigned op = sys->kind[k] >> 5;
-
-        if (op == SC2_K_U32 || op == SC2_K_S32) {
-            uint32_t v;
-            memcpy(&v, ctx->args[k], 4);
-            a[k] = op == SC2_K_S32 ? (uint64_t)(int64_t)(int32_t)v : v;
-        } else {
-            memcpy(&a[k], ctx->args[k], 8);
-        }
-    }
-}
-#endif
-
 /* on_all_sys_*2's syscall_info_t: the profile's (load-info), if it has the number */
 static std::mutex sc2_info_lock;
 static SC2_HOT const syscall_info_t *sc2_info(int profile, int no)
