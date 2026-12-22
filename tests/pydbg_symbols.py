@@ -333,6 +333,25 @@ def no_cfi(dbg):
     agent.run("killall plain bare")
 
 
+def ended(dbg):
+    """Later processes with the page table's address of one that has ended, and the program where it was."""
+    agent.run("echo 0 > /proc/sys/kernel/randomize_va_space; killall frames; (/tmp/frames &) >/dev/null 2>&1; sleep 0.3")
+    s = stop_at(dbg, KSYM, in_program)
+    was, asid = panda.get_current_process(s.cpu).pid, panda.current_asid(s.cpu)
+    stopping, there = set(), set()
+    bp = dbg.breakpoint("frames!go", cond=lambda cpu: stopping.add(panda.get_current_process(cpu).pid))
+    hook = panda.hook(bp.addr, kernel=False, asid=asid)(
+        lambda cpu, tb, h: there.add(panda.get_current_process(cpu).pid))
+    dbg.cont()
+    agent.run(f"sleep 0.1; kill {was}; "
+              "for i in 1 2 3 4 5 6 7 8; do /tmp/frames >/dev/null 2>&1 & sleep 0.05; kill $!; done")
+    hook.delete()
+    bp.delete()
+    print(f"PYDBG ended: {was}, in its address space later: {there - {was}}")
+    C.check("not in a later process where the ended one was", stopping == {was}, (was, stopping, there))
+    agent.run("echo 2 > /proc/sys/kernel/randomize_va_space; (/tmp/frames &) >/dev/null 2>&1; sleep 0.3")   # past load()
+
+
 def by_name(dbg):
     from pandare2.dbgsyms import NoSymbols
     # the same program again, at other addresses: the breakpoint is not for it
@@ -348,6 +367,7 @@ def by_name(dbg):
         dbg.cont()
     bp.delete()
     C.check("only in its process", asids == {agent_asid}, asids)
+    ended(dbg)
     s = stop_at(dbg, KSYM, in_program)
     for bad in ("no_such_function", "frames!vfs_read", "nowhere.so!go", "frames.c:99999"):
         try:

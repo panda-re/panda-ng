@@ -106,6 +106,7 @@ class Breakpoint:
     before it completes (a page fault, a round of an x86 rep) and starts again.'''
 
     name = None                 # what breakpoint() was given, if not an address
+    pid = None                  # by name in a program: its process
 
     def __init__(self, dbg, addr, cond, hook_kwargs):
         self.addr, self.cond, self.hits, self.enabled = addr, cond, 0, True
@@ -116,6 +117,8 @@ class Breakpoint:
         def fire(cpu, tb, h):
             if dbg._unfinished and dbg._again(cpu, tb, self):
                 return
+            if self.pid is not None and self.pid != dbg._pid(cpu):
+                return      # the process has ended, and another one has its page table's address now
             if self.cond is None or self.cond(cpu):
                 self.hits += 1
                 dbg.stop(cpu, self)
@@ -224,17 +227,21 @@ class Debugger:
         only (its address space), unless a filter says otherwise. It is at the function's first
         instruction, where the arguments are in their registers.
         '''
-        name = None
+        name = pid = None
         if isinstance(addr, str):
             from .dbgstack import place
             found = place(self, addr)
             addr, name = found.addr, f"{found.module}!{found.name}"
             if not {"asid", "procname", "pid", "proc_filter"} & set(hook_kwargs) and not found.kernel:
-                hook_kwargs["asid"] = self._panda.current_asid(self.cpu)
+                hook_kwargs["asid"], pid = self._panda.current_asid(self.cpu), self._pid(self.cpu)
             hook_kwargs.setdefault("kernel", found.kernel)
         bp = Breakpoint(self, addr, cond, hook_kwargs)
-        bp.name = name
+        bp.name, bp.pid = name, pid
         return bp
+
+    def _pid(self, cpu):
+        proc = self._panda.get_current_process(cpu)
+        return proc.pid if proc else None
 
     # ---- symbols and backtraces (nothing is loaded before the first question)
     @property
