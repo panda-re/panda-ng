@@ -133,6 +133,23 @@ class GuestView(unittest.TestCase):
         self.env.cp15 = bytes(self.ffi.sizeof(self.ffi.typeof(self.panda.env.cp15)))
         self.assertEqual(self.calls[-1][1], offsetof(self.ffi, 'cp15'))
 
+    def test_register_numbers_are_looked_up_once(self):
+        lib, looked = self.panda.libpanda, []
+
+        def lookup(cpu, name, size):
+            looked.append((cpu, name))
+            size[0] = 8 if name == b"x0" else 0
+            return {b"x0": 3, b"odd": 4}.get(name, -1)
+        lib.panda_guest_reg_lookup = lookup
+        g = guest.Guest(self.panda)
+        self.assertEqual([g.reg_lookup("a", "x0"), g.reg_lookup("a", "x0"), g.reg_lookup("b", "x0")], [(3, 8)] * 3)
+        self.assertEqual(looked, [("a", b"x0"), ("b", b"x0")])
+        g.reg_lookup("a", "odd"), g.reg_lookup("a", "odd")      # no size yet: asked again
+        self.assertEqual(len(looked), 4)
+        for _ in range(2):
+            with self.assertRaises(guest.GuestWriteInvalid):
+                g.reg_lookup("a", "nosuch")
+
     def test_engine_results(self):
         for code, error in ((1, PermissionError), (2, ValueError), (3, ValueError),
                             (4, PermissionError), (5, guest.GuestWriteTooBig)):
