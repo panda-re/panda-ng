@@ -23,7 +23,7 @@ import readline
 # stdio interactions later (e.g., pdb, input())  without segfaults
 
 from os.path import realpath, exists, abspath, isfile, dirname, isdir, join as pjoin
-from os import getenv, environ, path, access, R_OK, W_OK
+from os import getenv, environ, path, access, fspath, PathLike, R_OK, W_OK
 from random import randint
 from time import time
 from math import ceil
@@ -571,6 +571,41 @@ def _accel_args(args):
     return found
 
 
+def _host_args(args):
+    '''Panda's host_args as a list of strings, or TypeError.'''
+    if isinstance(args, (str, bytes)):
+        raise TypeError("host_args is a list of arguments, not a string (shlex.split() makes one)")
+    args = list(args)
+    for a in args:
+        if not isinstance(a, (str, PathLike)):
+            raise TypeError(f"host_args: {a!r} is not a string or a path")
+    return [fspath(a) for a in args]
+
+
+def _host_accel(args, accel, final=False):
+    '''
+    The accelerator of a host's command line, "tcg" or "kvm": the first that -accel, -enable-kvm or
+    -machine accel= selects (QEMU's default is TCG). accel is what the host said it would be, or
+    None: ValueError if the arguments select another one, or, with final (the command line run()
+    starts), select none and it said "kvm".
+    '''
+    if accel not in (None, *ACCELS):
+        raise ValueError(f"accel={accel!r}: expected one of {', '.join(map(repr, ACCELS))}")
+    chosen = next((name for _, name in _accel_args(args)), None)
+    for opt, value in zip(args, args[1:]):
+        if chosen is None and opt in ("-machine", "--machine", "-M", "--M"):
+            chosen = next((v[len("accel="):].split(":")[0] for v in value.split(",") if v.startswith("accel=")), None)
+    if chosen is None and final:
+        chosen = "tcg"
+    if None not in (accel, chosen) and accel != chosen:
+        raise ValueError(f"this Panda was made with accel={accel!r}, and the host's arguments select {chosen!r}")
+    chosen = chosen or accel or "tcg"
+    if chosen not in ACCELS:
+        raise ValueError(f"the host's arguments select the accelerator {chosen!r}: expected one of "
+                         f"{', '.join(map(repr, ACCELS))}")
+    return chosen
+
+
 def _size(n):
     '''A byte count as QEMU's -m writes it: "1G", "512M", "64K", or bytes.'''
     for unit, shift in (("G", 30), ("M", 20), ("K", 10)):
@@ -615,6 +650,7 @@ class Panda(TaintMixin):
             accel=None, # "tcg" (the default) or "kvm"
             monitor="qmp", # "qmp", "hmp" or None: the monitor run_monitor_cmd talks to
             capabilities=None, # startup capabilities: "record", "taint" (none by default)
+            host_args=None, # for a host that builds QEMU's command line itself: these arguments, used as given
             ):
         '''
         Construct a new `Panda` object. A process has at most one `Panda` per arch, for its whole
@@ -681,6 +717,18 @@ class Panda(TaintMixin):
                     board). Its arguments go before extra_args, and its RAM size (if it set one) replaces mem.
             modules: paths of panda modules (external board or device shared objects built with the
                     engine's SDK) to load before the machine is created.
+            host_args: for a host program that builds QEMU's command line itself: a list of the
+                    arguments after argv[0], used as given (each a str or a path). pandare2 adds
+                    only its plugin interface, and -capabilities for capabilities=: no -L, -m,
+                    -display, serial console or monitor, so `run_serial_cmd` and
+                    `run_monitor_cmd` don't work. `panda.biospath` is the firmware directory, for
+                    -L. The host may still change `panda_args` until run(). The accelerator is
+                    the one the arguments select; accel= only says which one, for arguments that
+                    come later, and ValueError is raised if they disagree. The arguments that
+                    describe a machine or a console (generic, mem, qcow, machine, modules,
+                    extra_args, biospath, expect_prompt, serial_kwargs, monitor) can't be
+                    combined with it (ValueError). `panda.hypercall` answers guest hypercalls, and
+                    `panda.libpanda` has the rest of the embedding API (system/panda-embed.h).
         Returns:
             Panda: the created panda object
         '''
@@ -692,6 +740,18 @@ class Panda(TaintMixin):
         self.dll_extension = platform_dll_extensions.get(platform.system(), None)
         if self.dll_extension is None:
             raise Exception(f"Unsupported System {platform.system()}: expected one of {platform_dll_extensions.keys()}")
+        self.host_args = None   # a host's own command line (host_args=), as given
+        if host_args is not None:
+            clash = [name for name, given in (
+                ("generic", generic), ("mem", mem), ("qcow", qcow), ("machine", machine), ("modules", modules),
+                ("extra_args", extra_args), ("biospath", biospath), ("expect_prompt", expect_prompt),
+                ("serial_kwargs", serial_kwargs), ("raw_monitor", raw_monitor),
+                ("monitor", monitor not in ("qmp", None))) if given]
+            if clash:
+                raise ValueError(f"host_args= is the whole command line: {', '.join(c + '=' for c in clash)} "
+                                 f"can't be given with it")
+            self.host_args = extra_args = _host_args(host_args)
+            monitor = None
         if isinstance(extra_args, str): # Extra args can be a string or array. Use shlex to preserve quoted substrings
             extra_args = shlex_split(extra_args)
         else:
@@ -738,7 +798,9 @@ class Panda(TaintMixin):
         # accel=), else TCG. A recordable machine (capabilities=["record"], or a replay) adds its
         # own -accel.
         given = _accel_args(extra_args)
-        if accel is not None:
+        if self.host_args is not None:
+            accel = _host_accel(extra_args, accel)
+        elif accel is not None:
             if accel not in ACCELS:
                 raise ValueError(f"accel={accel!r}: expected one of {', '.join(map(repr, ACCELS))}")
             if given:
@@ -753,7 +815,7 @@ class Panda(TaintMixin):
             raise ValueError("choose startup capabilities with capabilities= only")
         self.capabilities = _startup_capabilities(capabilities, accel)
         rr = "record" in self.capabilities
-        if rr and given:
+        if rr and given and self.host_args is None:
             raise ValueError(f'capabilities=["record"] and {extra_args[given[0][0]]} in extra_args: a '
                              f'recordable machine selects the accelerator itself '
                              f'(-accel tcg,thread=single,rr-ready=on)')
@@ -864,7 +926,7 @@ class Panda(TaintMixin):
             candidates = [pjoin(_WHEEL_DATA, "share", "qemu"),
                           realpath(pjoin(dirname(self.panda), "..", "share", "qemu"))]
             biospath = next((d for d in candidates if isdir(d)), None)
-            if biospath is None:
+            if biospath is None and self.host_args is None:     # (a host passes its own -L)
                 raise FileNotFoundError(f"no firmware directory (QEMU's -L) for {self.panda}: looked in "
                                         f"{', '.join(candidates)}; pass biospath=")
         self.biospath = biospath
@@ -979,9 +1041,10 @@ class Panda(TaintMixin):
                            "refused while the disk is writable")
         # A replay builds the recording's machine (run_replay): the recordable one.
         start = len(self.panda_args)
-        self.panda_args += machine_args(rr)
+        host = self.host_args is not None       # then the host's arguments are, in both
+        self.panda_args += self.host_args if host else machine_args(rr)
         self._machine_span = (start, len(self.panda_args))
-        self._replay_machine_args = None if rr or accel != "tcg" else machine_args(True)
+        self._replay_machine_args = None if rr or host or accel != "tcg" else machine_args(True)
 
         # Configure serial - if we have an expect_prompt set. Otherwise how can we know what guest cmds are outputting?
         # The first serial port, on a socket pair like the monitor's below. Its id starts with
@@ -1154,6 +1217,8 @@ class Panda(TaintMixin):
         After initializing the class, the user has a chance to do something
         (TODO: what? register callbacks? It's something important...) before we finish initializing
         '''
+        if self.host_args is not None:
+            _host_accel(self.panda_args, self.accel, final=True)
         self._prepare_engine()
 
         self._proc_filter_provider_at_start()

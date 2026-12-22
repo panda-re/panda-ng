@@ -62,6 +62,7 @@ The arguments you will use most:
 | `arch`, `mem` | the target and RAM size (default `"i386"` and `"128M"`, or the image's) |
 | `extra_args` | more engine arguments, a list or a string (`["-icount", "shift=6,sleep=off"]`), after the image's |
 | `accel` | `"tcg"` (default) or `"kvm"` ([KVM](kvm.md)); checked when the `Panda` is made |
+| `host_args` | the whole QEMU command line, for a host program that builds it ([below](#a-host-with-its-own-command-line)) |
 | `rr` | make the VM recordable ([Record and replay](record-replay.md)); pass it to replays too |
 | `monitor` | `"qmp"` (default), `"hmp"` or `None`: the monitor `run_monitor_cmd` uses |
 | `machine`, `modules` | a `MachineBuilder` machine or panda modules ([Machines](machines.md)) |
@@ -76,6 +77,71 @@ holds nothing of pandare2's.
 
 `panda.arch_name` is the target, `panda.arch` has the register helpers, and `panda.libpanda` is
 the engine's C API through cffi (`panda.ffi`), for what has no Python wrapper yet.
+
+### A host with its own command line
+
+A program that already builds QEMU's command line, such as a firmware rehosting tool, passes it as
+`host_args=`, a list of the arguments after `argv[0]`:
+
+```python
+panda = Panda(arch="x86_64", host_args=["-M", "pc", "-m", "1G", "-kernel", kernel, "-display", "none",
+                                        "-qmp", "unix:/run/vm/qmp.sock,server=on,wait=off"])
+panda.panda_args += ["-L", panda.biospath]      # the engine's firmware directory
+```
+
+pandare2 uses the arguments as given and adds only what loads its plugin interface (and
+`-capabilities`, for `capabilities=`). So:
+
+- there is no `-L`, `-m` or `-display` that you don't pass (without a display option, QEMU opens a
+  VNC server on localhost), and no serial console or monitor of pandare2's: `run_serial_cmd` and
+  `run_monitor_cmd` don't work;
+- the arguments that describe a machine or a console (`generic`, `mem`, `qcow`, `machine`,
+  `modules`, `extra_args`, `biospath`, `expect_prompt`, `serial_kwargs`, `monitor`) raise
+  `ValueError` next to it;
+- `panda.panda_args` can change until `run()`. The accelerator is the one the arguments select. If
+  they come after the constructor (`host_args=[]`), say `accel="kvm"` there; `run()` raises
+  `ValueError` if they then select another;
+- to record, pass `capabilities=["record"]` and a recordable machine's arguments (disks behind
+  `blkreplay`); `run_replay` uses the arguments as they are.
+
+Callbacks, plugins, hooks and the rest work as on any `Panda`.
+
+[`@panda.hypercall`](kvm.md#hypercalls) answers the guest's hypercalls, under TCG and KVM. The rest of
+the engine's embedding API (`system/panda-embed.h`, which documents each function) is in
+`panda.libpanda`, with its callback types in `panda.ffi`:
+
+| | |
+|---|---|
+| `panda_read_guest_reg`, `panda_write_guest_reg` | registers by GDB number, as bytes in target order; from a callback on the vCPU's thread |
+| `panda_schedule_snapshot(name, load)` | save or load an internal snapshot from the main loop; from any thread |
+| `panda_save_snapshot`, `panda_load_snapshot` | the same now, returning whether it worked; only from a `queue_main_loop_wait_fn` function |
+| `panda_qmp_emit_event(name, json)` | send an event to every QMP client; from any thread |
+| `panda_set_qmp_callback` | answer the QMP commands QEMU doesn't know |
+| `panda_add_mmio_region` | answer the guest's accesses to a physical address range; from `cb_after_machine_init` on |
+| `panda_set_guest_hypercall_callback`, `panda_register_guest_hypercall` | one function for all the registered hypercall numbers, for a host with its own dispatcher; it is asked before `@panda.hypercall` handlers |
+
+These are plain C calls: strings are `bytes`, the engine must have started (`panda.run()`) for all but
+the callback setters and `panda_register_guest_hypercall`, and you keep a callback object alive for as
+long as the engine can call it. An exception in one is cffi's to handle: it is printed, the engine gets
+the callback's `error=` value (default 0) and the run goes on. Pass `onerror=` to do something else.
+
+```python
+ffi, lib = panda.ffi, panda.libpanda
+
+@ffi.callback("panda_qmp_cb_t")
+def on_command(command, args, result, opaque):
+    if ffi.string(command) != b"my-status":
+        return False                                    # not ours: QEMU answers CommandNotFound
+    result[0] = lib.strdup(b'{"ready": true}')          # malloc'd: the engine frees it
+    return True
+lib.panda_set_qmp_callback(on_command, ffi.NULL)
+
+@panda.hypercall(0x1338)
+def on_ready(cpu):
+    lib.panda_qmp_emit_event(b"GUEST_READY", b'{"n": 1}')
+```
+
+`tests/embed_panda.py` uses all of it.
 
 ## run() and where your code runs
 

@@ -571,11 +571,15 @@ accel = ["TCG", "KVM"]
 summary = """
 What a host that drives the engine as a library (penguin, the firmware rehosting tool, for one)
 needs from it: the engine as shared libraries, a snapshot ABI with a migratable vhost-user-vsock,
-reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h).
+reset-request and QMP command callbacks, and QMP events by name (system/panda-embed.h). From
+Python, `Panda(host_args=[...])` takes the host's own QEMU command line, `@panda.hypercall`
+answers hypercalls under TCG and KVM, and `panda.libpanda` has the API's functions.
 """
-limits = "tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64; the MMIO regions, reset-request and QMP command callbacks are tested by the hosts' own suites."
-api = ["c:panda_handle_qmp", "c:panda_qmp_emit_event"]
-tests = ["tests/embed_api.py"]
+limits = "tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64, and tests/embed_panda.py the same from pandare2, with QMP commands and MMIO regions; its KVM case needs /dev/kvm, which no CI runner has. The reset-request callback is tested by the hosts' own suites."
+api = ["py:Panda.hypercall", "c:panda_read_guest_reg", "c:panda_schedule_snapshot", "c:panda_handle_qmp",
+       "c:panda_qmp_emit_event", "flake:engine-embed"]
+docs = ["docs/guides/python.md#a-host-with-its-own-command-line", "README.md"]
+tests = ["tests/embed_api.py", "tests/embed_panda.py"]
 patches = ["0002", "0010", "0011", "0028"]
 
 [[feature]]
