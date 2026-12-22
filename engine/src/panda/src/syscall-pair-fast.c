@@ -109,7 +109,7 @@ static inline QEMU_ALWAYS_INLINE void sc_keep_k(const bool task, const bool std,
     c->key = task ? ka : ka ^ kb;
     c->keytype = kt;
     SC_COUNT(v, kept);
-    qatomic_set(&v->dlv, r);
+    qatomic_store_release(&v->dlv, r);
     qatomic_store_release(&S->tag[0], tag);
     if (wl & SC_W_ENTRY) {
         sc_deliver_entry(A, cpu, c);
