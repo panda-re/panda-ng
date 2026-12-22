@@ -16,6 +16,8 @@ The guest runs `cat /proc/version` (read system calls) through the agent:
 - shorthand: dbg.cmd()'s gdb-style commands (b, c, p, info r, x/i, x/gx, x/xb, si, bt, info b, d)
   at an interrupt and a breakpoint stop, and which lines are shorthand and which Python;
 - interrupt: dbg.interrupt() from the test's thread while the guest runs (reason "interrupt");
+  from another thread it ends a step(n), right after cont() it is not lost, at a stop it does nothing;
+- a breakpoint at the pc of a stop made by a step: the next step reports it, the one after passes it;
 - syscalls2: dbg.stop() from a system call's entry callback stops at the kernel's entry point
   (x86_64: entry_SYSCALL_64; aarch64: the lower-EL synchronous vector, vectors + 0x400), and from
   its return callback in user mode;
@@ -249,6 +251,44 @@ def drive():
         dbg.cont()
         t.join(120)
         chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "continues after interrupt()")
+
+        # ---- interrupt() ends a step(n), and is not lost just after cont()
+        t, out = guest("i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done")
+        time.sleep(0.2)
+        dbg.interrupt()
+        dbg.wait(30)
+        got = []
+        for _ in range(5):
+            timer = threading.Timer(0.1, dbg.interrupt)
+            t0 = time.perf_counter()
+            timer.start()
+            st = dbg.step(20000)
+            got.append((st.kind.value, st.reason, st is dbg.stop_info, time.perf_counter() - t0 < 2))
+            timer.join()
+        chk(got == [("interrupt", "interrupt", True, True)] * 5, f"interrupt() ends step(n): {got}")
+        dbg.interrupt()
+        st = dbg.step()
+        chk(st.reason == "step", f"interrupt() at a stop does nothing: {st.reason}")
+        kinds = []
+        for _ in range(50):
+            dbg.cont()
+            dbg.interrupt()
+            s = dbg.wait(10)
+            kinds.append(s and s.kind.value)
+            if s is None:
+                break
+        chk(kinds == ["interrupt"] * 50, f"interrupt() right after cont(): {set(kinds)}, {len(kinds)}")
+        # a breakpoint that a step arrives at: hit once by the next step, then passed
+        while (nxt := dbg.insns(n=1)[0]).text.startswith("rep"):   # a step is one round of it
+            dbg.step()
+        bp = dbg.breakpoint(dbg.stop_info.pc)
+        got = [dbg.step() for _ in range(2)]
+        bp.delete()
+        chk([g.kind.value for g in got] == ["breakpoint", "step"] and got[0].pc == nxt.addr != got[1].pc,
+            f"stepping from a breakpoint's address: {got}")
+        dbg.cont()
+        t.join(120)
+        chk(not t.is_alive() and out.get("r", (1,))[0] == 0, "continues after interrupted steps")
 
         # ---- stops from syscalls2 callbacks
         _, o = agent.run("grep -E ' (entry_SYSCALL_64|vectors|tramp_vectors)$' /proc/kallsyms")
