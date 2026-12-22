@@ -249,6 +249,8 @@ class Debugger:
                 cpu, reason = first[0], _shown(first[1])
                 kind = StopKind.BREAKPOINT if isinstance(reason, Breakpoint) else \
                     StopKind.STEP if first[1] == [_ARRIVED] else StopKind.CALLBACK
+                if outside and kind is StopKind.STEP:       # an interrupt() that came with it
+                    kind, reason = StopKind.INTERRUPT, "interrupt"
                 hits.insert(0, first)
             elif stepping is not None:
                 kind = StopKind.INTERRUPT if outside else StopKind.STEP

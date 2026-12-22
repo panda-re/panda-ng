@@ -150,14 +150,27 @@ def user(dbg):
     spin()
     who = dbg.listen(stopped=lambda s: events.append(s.kind), continued=events.append)
     threading.Timer(0.5, dbg.interrupt).start()
-    s = dbg.next()
+    s = dbg.next(timeout=30)
     C.check("interrupt() ends next()", s.kind is StopKind.INTERRUPT and s is dbg.stop_info, s)
     threading.Timer(0.5, dbg.interrupt).start()
     spinning()
-    s = dbg.finish()
+    s = dbg.finish(timeout=30)
     C.check("interrupt() ends finish()", s.kind is StopKind.INTERRUPT, s)
     time.sleep(0.3)
     who.remove()
+    # finish() lets every vCPU run now and then: an interrupt() can come just as that ends
+    ends = []
+    for i in range(60):
+        spinning()
+        timer = threading.Timer(0.02 + 0.001 * i, dbg.interrupt)
+        timer.start()
+        try:
+            ends.append(dbg.finish(timeout=3).kind)
+        except TimeoutError:
+            ends.append("lost")
+        timer.join()
+    C.check("interrupt() is never lost in finish()", ends == [StopKind.INTERRUPT] * 60,
+            (ends.count("lost"), set(ends)))
     C.check("one event each way", events[:2] == [None, StopKind.INTERRUPT] and
             events[-2:] == [None, StopKind.INTERRUPT], events)
     release()
