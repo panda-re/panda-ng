@@ -1815,8 +1815,12 @@ class Panda(TaintMixin):
         self._setup_internal_signal_handler()
         self.running.set()
         self._run_ended = False
+        if "_dbg" in self.__dict__:
+            self._dbg._machine(True)
         self.libpanda.panda_run() # Give control to panda
         self._run_ended = True
+        if "_dbg" in self.__dict__:
+            self._dbg._machine(False)
         self.running.clear() # Back from panda's execution (due to shutdown or monitor quit)
         self.unload_plugins() # Unload pyplugins and C plugins
         self.delete_callbacks() # Unload any registered callbacks

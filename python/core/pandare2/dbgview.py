@@ -168,7 +168,7 @@ def _code(dbg, cpu, width):
 
 
 def _stack(dbg, cpu, width):
-    sp, word = dbg._sp(cpu), dbg._word(cpu)
+    sp, word = dbg.sp(cpu), dbg.word(cpu)
     lines = []
     slots = [(sp + i * word) & (1 << 8 * word) - 1 for i in range(STACK_WORDS)]
     digits = max(len(f"{at:#x}") for at in slots)
@@ -183,7 +183,7 @@ def _stack(dbg, cpu, width):
 
 
 def _pointer(dbg, cpu, addr, word):
-    data = dbg._read_some(addr, word, cpu)
+    data = dbg.read_some(addr, word, cpu)
     return int.from_bytes(data, dbg._panda.endianness) if len(data) == word else None
 
 
@@ -192,7 +192,7 @@ def _follow(dbg, cpu, value, word):
     out, seen = [], set()
     while len(seen) < POINTERS and value not in seen and value >= 0x1000:
         seen.add(value)
-        data = dbg._read_some(value, 40, cpu)
+        data = dbg.read_some(value, 40, cpu)
         if len(data) < word:
             break
         string = data.split(b"\0", 1)[0]

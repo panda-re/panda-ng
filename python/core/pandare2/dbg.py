@@ -35,12 +35,14 @@ Under KVM there are no address hooks: breakpoint(), next() and finish() raise No
 interrupt(), the reads, step() and cont() work (the registers are synchronized from KVM at each
 stop).
 
-wait(), step(), next(), finish() and cont() block, so they run on a thread of their own (queue_blocking, a listener,
-or the REPL that dbg.repl() starts at a stop), never in a callback.
+wait(), step(), next(), finish() and cont() block, so they run on a thread of their own
+(queue_blocking, a listener, or the REPL that dbg.repl() starts at a stop), never in a callback.
 
 A frontend follows the VM with dbg.listen(stopped=..., continued=...): any number of listeners,
-called in order on a thread of their own.
+called in order on a thread of their own. dbg.serve_dap() is one: a server for editors that speak
+the Debug Adapter Protocol (pandare2.dap).
 '''
+import contextlib
 import itertools
 import threading
 from collections import namedtuple
@@ -89,11 +91,12 @@ Insn = namedtuple("Insn", "addr raw text")
 
 class Breakpoint:
     '''A debugger breakpoint: an address hook that stops when cond(cpu) is true (or always). `id`
-    is its number, never used again in this debugger.'''
+    is its number, never used again in this debugger; `thread` is the ident of the thread that made it.'''
 
     def __init__(self, dbg, addr, cond, hook_kwargs):
         self.addr, self.cond, self.hits, self.enabled = addr, cond, 0, True
         self.id = next(dbg._bp_ids)
+        self.thread = threading.get_ident()
         self._dbg = dbg
 
         def fire(cpu, tb, h):
@@ -123,8 +126,8 @@ class Breakpoint:
 class Listener:
     '''What dbg.listen() returns; remove() ends it.'''
 
-    def __init__(self, dbg, stopped, continued):
-        self._dbg, self.stopped, self.continued = dbg, stopped, continued
+    def __init__(self, dbg, stopped, continued, ended):
+        self._dbg, self.stopped, self.continued, self.ended = dbg, stopped, continued, ended
 
     def remove(self):
         self._dbg._unlisten(self)
@@ -136,6 +139,8 @@ class Debugger:
         self._lib = panda.libpanda
         self._ffi = panda.ffi
         self._stopped = threading.Event()
+        self._focus = {}            # thread ident -> its vCPU, in focus()
+        self.ended = False          # panda.run() has returned: there is no machine to debug
         self._lock = threading.Lock()
         self._why = {}              # cpu_index -> [reason], set by stop() before the VM stops
         self._stepping = None       # the vCPU being single-stepped
@@ -167,12 +172,13 @@ class Debugger:
 
     def interrupt(self):
         '''Stop the VM from outside the vCPUs (like gdb's ^C): any thread but a vCPU's. It ends a
-        step() or cont() that another thread is in; at a stop it does nothing.'''
+        step() or cont() that another thread is in; at a stop it does nothing, and returns False.'''
         with self._lock:
             if self.stop_info is not None and not self._inside:
-                return
+                return False
             self._why[-1] = ["interrupt"]
         self._panda.queue_main_loop_wait_fn(self._stop_now)
+        return True
 
     def _stop_now(self):
         # main loop thread: interrupt()'s. Between two steps the VM is stopped already: what
@@ -246,11 +252,13 @@ class Debugger:
                 self._emit("stopped", s)
 
     # ---- events
-    def listen(self, stopped=None, continued=None):
+    def listen(self, stopped=None, continued=None, ended=None, current=False):
         '''
         Call stopped(stop) at each debug stop and continued(cpu) when the VM leaves one: cpu is the
         vCPU that step() runs alone, None when every vCPU runs. step() and cont() are one event
         each way, whatever they do inside; stops and resumes by an attached gdb are events too.
+        ended() is called when panda.run() is about to return, which waits up to a second for it.
+        With current=True, a VM that is at a stop already is the first event.
 
         Listeners run in order on one thread of the debugger's, so they can read, step and
         continue; another thread may have resumed the VM by then (dbg.stop_info is not stop).
@@ -259,13 +267,15 @@ class Debugger:
             Listener: its remove() ends it
         '''
         import queue
-        who = Listener(self, stopped, continued)
+        who = Listener(self, stopped, continued, ended)
         with self._lock:
             self._listeners.append(who)
             if self._events is None:
                 self._events = queue.SimpleQueue()
                 threading.Thread(target=self._deliver, args=(self._events,), daemon=True,
                                  name="panda.dbg events").start()
+            if current and self.stop_info is not None and not self._inside:
+                self._events.put(("stopped", (self.stop_info,), (who,)))
         return who
 
     def _unlisten(self, who):
@@ -276,26 +286,54 @@ class Debugger:
                     self._events.put(None)
                     self._events = None
 
-    def _emit(self, what, arg):
+    def _emit(self, what, *args):
         # self._lock held
         if self._events is not None:
-            self._events.put((what, arg, tuple(self._listeners)))
+            self._events.put((what, args, tuple(self._listeners)))
 
     def _deliver(self, events):
         while (event := events.get()) is not None:
-            what, arg, listeners = event
+            what, args, listeners = event
+            if callable(what):
+                what()
             for who in listeners:
                 fn = getattr(who, what)
                 if fn is not None and who in self._listeners:       # not removed since
                     try:
-                        fn(arg)
+                        fn(*args)
                     except Exception:
                         import traceback
                         traceback.print_exc()
 
+    def _machine(self, runs):
+        '''panda.run() is about to start the machine, or its machine has ended.'''
+        if runs:
+            self.ended = False
+            self._stopped.clear()
+            if -1 in self._why:         # interrupt() before the start
+                self._panda.queue_main_loop_wait_fn(self._stop_now)
+            return
+        done = threading.Event()
+        with self._lock:
+            self.ended = True
+            self.stop_info = None
+            self._skip.clear()
+            self._emit("ended")
+            told = self._events
+            if told is not None:
+                told.put((done.set, (), ()))
+        self._stopped.set()             # wait() returns
+        if told is not None:
+            done.wait(1)
+
+    def _alive(self):
+        if self.ended:
+            raise RuntimeError("the machine has ended")
+
     # ---- waiting and resuming (a thread of its own)
     def wait(self, timeout=None):
-        '''Block until the VM is in a debug stop; the Stop, or None on timeout.'''
+        '''Block until the VM is in a debug stop; the Stop, or None on timeout and when the machine
+        ends.'''
         if not self._stopped.wait(timeout):
             return None
         return self.stop_info
@@ -336,7 +374,7 @@ class Debugger:
             raise RuntimeError("step: the VM is not in a debug stop")
         if n < 1:
             return s
-        cpu = cpu or s.cpu
+        cpu = cpu or self.cpu
         self._leave(cpu)
         try:
             return self._steps(n, cpu, timeout)
@@ -351,6 +389,7 @@ class Debugger:
             site = self._skip.pop(cpu.cpu_index, None)
             self._resume(self._step_cpu, cpu)
             s = self._wait(timeout)
+            self._alive()
             if s is None:                   # e.g. halted until an interrupt: back to a stop
                 self._lib.panda_stop(RUN_STATE_DEBUG)
                 self.wait(10)
@@ -371,6 +410,20 @@ class Debugger:
             if s.kind is not StopKind.STEP:
                 break
         return s
+
+    @property
+    def can_break(self):
+        '''Whether breakpoint() works on this machine: under TCG.'''
+        return self._panda.accel == "tcg"
+
+    @property
+    def can_disassemble(self):
+        '''Whether insns() and disas() work: capstone is there, and knows the architecture.'''
+        try:
+            _capstone(self._panda.arch_name, _capstone_module())
+            return True
+        except Exception:
+            return False
 
     def _wait(self, timeout):
         '''wait(), where ^C stops the guest, as in gdb.'''
@@ -438,7 +491,7 @@ class Debugger:
         s = self.stop_info
         if s is None:
             raise RuntimeError("next, finish: the VM is not in a debug stop")
-        cpu = cpu or s.cpu
+        cpu = cpu or self.cpu
         _capstone_module()                  # raises before anything runs
         self._leave(None)
         try:
@@ -457,7 +510,7 @@ class Debugger:
             if flow.kind == "unsure":
                 raise RuntimeError(f"finish: can't tell whether `{flow.text}` at {pc:#x} is a return")
             if flow.near:       # x86 thunks: a call to code beside it, which drops the return address
-                sp = self._sp(cpu)
+                sp = self.sp(cpu)
                 s = self._steps(1, cpu, _left(deadline))
                 if s.pc != after:
                     near.add((after, sp))
@@ -468,7 +521,7 @@ class Debugger:
             if s.kind is not StopKind.STEP or flow.kind == "eret" and s.pc != after:
                 return s
             if flow.kind == "return" and s.pc not in (pc, after):
-                came = (s.pc, self._sp(cpu))
+                came = (s.pc, self.sp(cpu))
                 if came in near:
                     near.remove(came)
                 elif self._after_call(cpu, s.pc):
@@ -476,7 +529,7 @@ class Debugger:
 
     def _over(self, cpu, flow, deadline, free=False):
         '''next(): one instruction and what it enters. free: let every vCPU run meanwhile.'''
-        sp, pc = self._sp(cpu), self.pc(cpu)
+        sp, pc = self.sp(cpu), self.pc(cpu)
         after = pc + flow.size
         space = None if self._panda.in_kernel(cpu) else self._panda.current_asid(cpu)
         if flow.kind == "halt" or free and flow.kind == "other":
@@ -505,7 +558,7 @@ class Debugger:
         above = 256 if self._x86_bits(cpu) in (16, 32) else 0
 
         def fire(c, tb, h):
-            if c.cpu_index == index and 0 <= self._sp(c) - sp <= above and \
+            if c.cpu_index == index and 0 <= self.sp(c) - sp <= above and \
                     (space is None or self._panda.current_asid(c) == space):
                 self.stop(c, _ARRIVED)
         hooks = []
@@ -522,6 +575,7 @@ class Debugger:
             left = _left(deadline)
             self._resume(self._go)
             s = self._wait(left)
+            self._alive()
             if s is None:
                 self.interrupt()
                 self.wait(10)
@@ -529,8 +583,9 @@ class Debugger:
                                    f"{' or '.join(hex(a) for a in addrs)} in time; stopped again")
             return s
         finally:
-            for h in hooks:
-                h.delete()
+            if not self.ended:
+                for h in hooks:
+                    h.delete()
 
     def _flow(self, cpu):
         '''The Flow of the instruction at cpu's pc.'''
@@ -541,7 +596,7 @@ class Debugger:
         if md is None:
             md = self._flows[(name, *extra)] = _capstone(name, cs, extra)
             md.detail = True
-        code = self._read_some(pc, longest, cpu)
+        code = self.read_some(pc, longest, cpu)
         if not code:
             return Flow("unreadable", 0)
         i = next(md.disasm(code, pc, 1), None)
@@ -591,8 +646,30 @@ class Debugger:
 
     # ---- inspecting (while stopped; also fine from a callback)
     @property
+    def panda(self):
+        return self._panda
+
+    @property
     def cpu(self):
+        '''The vCPU that reads, steps and commands are for by default: the one that stopped, or
+        focus()'s.'''
+        if self._focus and (cpu := self._focus.get(threading.get_ident())) is not None:
+            return cpu
         return self.stop_info.cpu if self.stop_info else self._panda.get_cpu()
+
+    @contextlib.contextmanager
+    def focus(self, cpu):
+        '''In a with block: dbg.cpu is this vCPU, on this thread.'''
+        me = threading.get_ident()
+        before = self._focus.get(me)
+        self._focus[me] = cpu
+        try:
+            yield
+        finally:
+            if before is None:
+                del self._focus[me]
+            else:
+                self._focus[me] = before
 
     def cpus(self):
         '''The machine's vCPUs, by cpu_index.'''
@@ -641,6 +718,30 @@ class Debugger:
                                  for n in ("CR0", "CR2", "CR3", "CR4")]
         return groups
 
+    def set_reg(self, name, value, cpu=None):
+        '''
+        Set one of reg_groups()'s general registers, or the pc (RIP, EIP, PC).
+
+        Raises:
+            ValueError: for any other register, or a value that does not fit
+        '''
+        cpu, name = cpu or self.cpu, name.upper()
+        arch = self._arch(cpu)
+        groups = self.reg_groups(cpu)
+        pc = groups["special"][0]
+        is_pc = name in (pc.name, "PC")
+        reg = pc if is_pc else next((g for g in groups["general"] if g.name.upper() == name), None)
+        if reg is None:
+            raise ValueError(f"can't set {name}: not a general register or the pc")
+        if not 0 <= value < 1 << 8 * reg.size:
+            raise ValueError(f"{name} holds {reg.size} bytes: {value:#x} does not fit")
+        if not is_pc:
+            arch.set_reg(cpu, reg.name, value)
+            return
+        arch.set_pc(cpu, value)
+        if value != pc.value and self._skip.pop(cpu.cpu_index, None) is not None:
+            self._lib.panda_debug_skip_clear(cpu)       # it leaves the hook site
+
     def _arch(self, cpu):
         '''panda.arch, or the AArch32 one while an aarch64 vCPU runs 32-bit code.'''
         arch = self._panda.arch
@@ -666,8 +767,9 @@ class Debugger:
                             (it & 3) << 25 | (it & 0xfc) << 8 | env.GE << 16 | (env.daif & 0x1c0))
         return None
 
-    def _word(self, cpu):
+    def word(self, cpu=None):
         '''The size of a stack word and a pointer in the code the vCPU runs.'''
+        cpu = cpu or self.cpu
         if self._arch(cpu) is not self._panda.arch or self._x86_bits(cpu) in (16, 32):
             return 4
         return self._panda.bits // 8
@@ -706,7 +808,7 @@ class Debugger:
         except Exception:
             return None
 
-    def _read_some(self, addr, n, cpu):
+    def read_some(self, addr, n, cpu=None):
         '''Up to n bytes at addr: those before the first page that can't be read.'''
         try:
             return self.read(addr, n, cpu)
@@ -750,7 +852,7 @@ class Debugger:
         if extra:
             addr &= ~1
         md = _capstone(name, capstone, extra)
-        code = self._read_some(addr, longest * n, cpu)
+        code = self.read_some(addr, longest * n, cpu)
         if not code and n > 0:
             raise ValueError(f"Failed to read guest memory at {addr:x}")
         return (self._insns_before(md, addr, before, unit, longest, cpu) +
@@ -782,17 +884,27 @@ class Debugger:
                 code = b""
         if unit == longest:
             return _decode(md, code, addr - len(code), n, unit)
-        best = []
-        for skip in range(0, len(code), unit):
-            at, found = addr - len(code) + skip, []
-            for a, size, m, ops in md.disasm_lite(code[skip:], at):
-                found.append((a, size, f"{m} {ops}".rstrip()))
-            if found and found[-1][0] + found[-1][1] == addr and len(found) > len(best):
-                best = found
-                if len(best) >= n:
+        # Sweep from as far back as there is code; a sweep that steps over addr is no good, then one
+        # from the next byte. Each address is decoded once: sweeps that meet go on as one.
+        best, fewest, seen, base = [], None, set(), addr - len(code)
+        for start in range(0, len(code), unit):
+            at, found = start, []
+            while at < len(code) and at not in seen:
+                run = list(md.disasm_lite(code[at:at + 16 * longest], base + at, 16))
+                for _, size, m, ops in run or [(0, unit, "(bad)", "")]:
+                    if at in seen:
+                        break
+                    seen.add(at)
+                    found.append(Insn(base + at, code[at:at + size], f"{m} {ops}".rstrip()))
+                    at += size
+            if at == len(code) and found:
+                found = found[-n:]
+                bad = sum(i.text == "(bad)" for i in found) + n - len(found)
+                if fewest is None or bad < fewest:
+                    best, fewest = found, bad
+                if not bad:
                     break
-        base = addr - len(code)
-        return [Insn(a, code[a - base:a - base + size], text) for a, size, text in best[-n:]]
+        return best
 
     # ---- the view
     def context(self, *sections, cpu=None, file=None, color=None, width=None):
@@ -833,16 +945,35 @@ class Debugger:
             return None
         return fn(self, arg, scope or {}, timeout)
 
-    def _eval(self, expr, scope):
+    def eval(self, expr, scope=None, cpu=None):
+        '''A Python expression's value, where $<register> ($pc, $sp, $rax, ...) is the register's.'''
+        cpu = cpu or self.cpu
+        return self._compiled(expr)(cpu, {"cpu": cpu, **(scope or {})})
+
+    def condition(self, expr, scope=None):
+        '''
+        An expression as eval() takes it, compiled, as a function of the vCPU: for breakpoint()'s
+        cond. `cpu` in it is that vCPU.
+
+        Raises:
+            SyntaxError
+        '''
+        value = self._compiled(expr)
+        return lambda cpu: value(cpu, {**(scope or {}), "cpu": cpu})
+
+    def _compiled(self, expr):
         import re
-        expr = re.sub(r"\$(\w+)", lambda m: str(self._reg_value(m.group(1))), expr)
-        return eval(expr, dict(scope or {}))
+        code = compile(re.sub(r"\$(\w+)", r"__reg('\1')", expr.strip()), "<expression>", "eval")
+        return lambda cpu, scope: eval(
+            code, {**scope, "__reg": lambda name: self._reg_value(name, cpu)})
 
-    def _reg_value(self, name):
-        n = name.upper()
-        return self._sp(self.cpu) if n == "SP" else self.reg(n)
+    def _reg_value(self, name, cpu=None):
+        n, cpu = name.upper(), cpu or self.cpu
+        return self.sp(cpu) if n == "SP" else self.reg(n, cpu)
 
-    def _sp(self, cpu):
+    def sp(self, cpu=None):
+        '''The stack pointer.'''
+        cpu = cpu or self.cpu
         arch = self._arch(cpu)
         return arch.get_reg(cpu, next(n for n, i in arch.registers.items()
                                       if i == arch.reg_sp and isinstance(n, str)))
@@ -858,7 +989,7 @@ class Debugger:
         return line
 
     def _cmd_break(self, arg, scope, timeout):
-        bp = self.breakpoint(int(self._eval(arg, scope)))
+        bp = self.breakpoint(int(self.eval(arg, scope)))
         return f"breakpoint {bp.id} at {bp.addr:#x}"
 
     def _cmd_delete(self, arg, scope, timeout):
@@ -897,10 +1028,10 @@ class Debugger:
         return self._describe(s) if s else "running (dbg.wait() for the next stop)"
 
     def _cmd_stepi(self, arg, scope, timeout):
-        return self._describe(self.step(int(self._eval(arg, scope)) if arg else 1))
+        return self._describe(self.step(int(self.eval(arg, scope)) if arg else 1))
 
     def _cmd_nexti(self, arg, scope, timeout):
-        n = int(self._eval(arg, scope)) if arg else 1
+        n = int(self.eval(arg, scope)) if arg else 1
         for _ in range(n):
             s = self.next()
             if s.kind is not StopKind.STEP:
@@ -911,12 +1042,12 @@ class Debugger:
         return self._describe(self.finish())
 
     def _cmd_print(self, arg, scope, timeout):
-        v = self._eval(arg, scope)
+        v = self.eval(arg, scope)
         return f"{v:#x} ({v})" if isinstance(v, int) else repr(v)
 
     def _cmd_disas(self, arg, scope, timeout):
         a = arg.split()
-        addr = int(self._eval(a[0], scope)) if a else None
+        addr = int(self.eval(a[0], scope)) if a else None
         return "\n".join(self.disas(addr, int(a[1]) if len(a) > 1 else 8))
 
     def _cmd_bt(self, arg, scope, timeout):
@@ -933,7 +1064,7 @@ class Debugger:
         if len(fmts) > 1 or len(sizes) > 1:
             return None
         fmt = fmts[0] if fmts else "x"
-        addr = int(self._eval(arg, scope))
+        addr = int(self.eval(arg, scope))
         if fmt == "i":
             return "\n".join(self.disas(addr, n))
         if fmt == "s":
@@ -950,12 +1081,36 @@ class Debugger:
         return "\n".join(f"{addr + i * size:#x}: " + " ".join(show(v) for v in vals[i:i + per])
                          for i in range(0, n, per))
 
+    def serve_dap(self, port=4711, host="127.0.0.1", path=None, allow_remote=False):
+        '''
+        Serve the Debug Adapter Protocol, so that an editor can attach to this machine: stops,
+        registers, memory, disassembly, stepping, breakpoints and the prompt's commands. See
+        pandare2.dap. One client at a time; it can come and go.
+
+        Whoever can connect can run Python in this process, as you: the editor's console is
+        dbg.repl()'s prompt. On a loopback address that is every user and process of this computer.
+        A Unix socket (path) is made with mode 0600: only you can connect.
+
+        Args:
+            port (int): the TCP port; 0 picks a free one, in the server's `address`
+            host (str): the address to listen on. One that is not loopback needs allow_remote=True
+                too: everyone who can reach it then has your account, with no password and no
+                encryption. Forward the port over ssh instead
+            path (str): listen on a Unix socket there, not on TCP
+
+        Returns:
+            pandare2.dap.Server: its `address`, and close()
+        '''
+        from .dap import Server
+        return Server(self, port, host, path, allow_remote)
+
     def repl(self, banner=None):
         '''
         An interactive prompt at the stop: Python with dbg, panda, cpu and stop in scope, and
         gdb-style shorthand (dbg.cmd): b ADDR, d N, delete, info b, c, si [N], ni [N] (step over),
-        finish (step out), x/NFU ADDR, x/Ni $pc, info r [REG...], p EXPR, disas [ADDR [N]], ctx [SECTION...], bt. A line that is one of these
-        runs as the command; any other line is Python (write (c) or print(c) for a Python name c).
+        finish (step out), x/NFU ADDR, x/Ni $pc, info r [REG...], p EXPR, disas [ADDR [N]],
+        ctx [SECTION...], bt. A line that is one of these runs as the command; any other line is
+        Python (write (c) or print(c) for a Python name c).
 
         Each stop is shown with context(); `ctx off` (dbg.context_on_stop = False) ends that, and
         dbg.context_sections says which sections.
@@ -975,7 +1130,8 @@ class Debugger:
         finally:
             listener.remove()
 
-    def _is_cmd(self, line):
+    def is_cmd(self, line):
+        '''Whether the prompt takes a line as a command (cmd()), not as Python.'''
         import re
         words = line.strip().split(None, 1)
         if not words:
@@ -1046,7 +1202,7 @@ class _Prompt:
             def push(self, line, *a, **kw):
                 prompt.before()
                 try:
-                    if self.buffer or not prompt.dbg._is_cmd(line):
+                    if self.buffer or not prompt.dbg.is_cmd(line):
                         return super().push(line, *a, **kw)
                     prompt.command(line)
                     return False
@@ -1061,7 +1217,7 @@ class _Prompt:
 
     def ipython(self, shell, banner):
         def shorthand(lines):
-            if len(lines) == 1 and self.dbg._is_cmd(lines[0]):
+            if len(lines) == 1 and self.dbg.is_cmd(lines[0]):
                 return [f"_dbg_command({lines[0].strip()!r})\n"]
             return lines
         self.scope["_dbg_command"] = self.command

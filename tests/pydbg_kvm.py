@@ -13,7 +13,9 @@ per step; the checks read them.
 - context_text(): every section of the view;
 - step(): moves pc (reason "step") or raises RuntimeError naming KVM;
 - next(), finish(): raise NotImplementedError, and the VM stays stopped;
-- cont(): the guest runs on (a later interrupt stops it again at a fresh state).
+- cont(): the guest runs on (a later interrupt stops it again at a fresh state);
+- serve_dap(): no breakpoints in the capabilities, next and stepOut are errors; pause, the registers,
+  disassembly, setVariable, stepIn and continue work.
 """
 import argparse
 import os
@@ -59,6 +61,36 @@ def child():
     except Exception as e:
         say("breakpoint other", type(e).__name__, repr(str(e)))
 
+    def dap(dbg):
+        from dapclient import Client
+        server = dbg.serve_dap(port=0)
+        c = Client(server.address)
+        caps = c.attach()
+        r = c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": "0x1000"}])
+        say("dap-breakpoints", caps.get("supportsInstructionBreakpoints"), r["breakpoints"][0])
+        c.ok("pause", threadId=1)
+        e = c.event("stopped")
+        f = c.ok("stackTrace", threadId=1)["stackFrames"][0]
+        ref = c.ok("scopes", frameId=f["id"])["scopes"][0]["variablesReference"]
+        code = c.ok("disassemble", memoryReference=f["instructionPointerReference"], instructionCount=3)
+        say("dap-stop", e["reason"], len(c.ok("variables", variablesReference=ref)["variables"]),
+            len(code["instructions"]), int(f["instructionPointerReference"], 16) == dbg.pc())
+        r = [c.request(x, threadId=1)["success"] for x in ("next", "stepOut")]
+        say("dap-over", r, c.request("next", threadId=1)["message"])
+        # a register that the instruction does not name keeps what was set, through KVM and back
+        name = next(n for n in ("R15", "R14", "R13") if n.lower() not in dbg.disas(n=1)[0])
+        old = dbg.reg(name)
+        c.ok("setVariable", variablesReference=ref, name=name, value="0x1234567")
+        c.ok("stepIn", threadId=1)
+        e = c.event("stopped")
+        say("dap-step", e["reason"], hex(dbg.reg(name)))
+        dbg.set_reg(name, old)
+        c.ok("continue", threadId=1)
+        c.ok("disconnect")
+        time.sleep(0.5)
+        say("dap-end", c.wait_closed(), dbg.stop_info)
+        server.close()
+
     @panda.queue_blocking
     def drive():
         try:
@@ -91,6 +123,7 @@ def child():
                         say(f"{fn.__name__}{i} refused", dbg.stop_info is not None, repr(str(e)))
                 dbg.cont()
                 say(f"cont{i} ok")
+            dap(dbg)
         except Exception as e:
             say("error", type(e).__name__, repr(str(e)))
         finally:
@@ -151,4 +184,9 @@ for i in range(2):
             all("refused True" in lines.get(f"{n}{i}", "") for n in ("next", "finish")),
             (lines.get(f"next{i}"), lines.get(f"finish{i}")))
     C.check(f"interrupt {i}: cont() resumes", f"cont{i}" in lines, lines.get(f"cont{i}"))
+for name, want in (("breakpoints", r"None \{'verified': False, 'message': .*TCG"),
+                   ("stop", "pause 16 3 True"), ("over", r"\[False, False\] .*TCG"),
+                   ("step", "step 0x1234567"), ("end", "True None")):
+    ln = lines.get(f"dap-{name}", "")
+    C.check(f"dap: {name}", re.search(want, ln), ln)
 sys.exit(C.report("PYDBG_KVM"))

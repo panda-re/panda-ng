@@ -80,7 +80,7 @@ def user(dbg):
     C.check("stopped in work()", s is not None and s.pc == L["work"], s)
     if s is None:
         return
-    want, pc = [], L["work"]
+    want = []
     for i in dbg.insns(L["work"], 60):
         if i.addr > L["work_end"]:
             break

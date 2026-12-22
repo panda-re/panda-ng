@@ -206,8 +206,8 @@ def drive():
 
         sh = {"c": True, "si": True, "c = 1": False, "x/4xw $sp": True, "print(1)": False,
               "b": False, "b 0x10": True, "p $pc": True, "info r": True, "d.keys()": False}
-        chk(all(dbg._is_cmd(k) == v for k, v in sh.items()),
-            f"shorthand or Python: {[k for k, v in sh.items() if dbg._is_cmd(k) != v]}")
+        chk(all(dbg.is_cmd(k) == v for k, v in sh.items()),
+            f"shorthand or Python: {[k for k, v in sh.items() if dbg.is_cmd(k) != v]}")
         t, out = guest("cat /proc/version")
         dbg.interrupt()
         dbg.wait(30)
