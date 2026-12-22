@@ -712,7 +712,7 @@ answers hypercalls under TCG and KVM, and `panda.libpanda` has the API's functio
 
 **Limits.** tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64, and tests/embed_panda.py the same from pandare2, with QMP commands and MMIO regions; its KVM case needs /dev/kvm, which no CI runner has. The reset-request callback is tested by the hosts' own suites.
 
-**Use it:** `Panda.hypercall`, `panda_read_guest_reg`, `panda_schedule_snapshot`, `panda_handle_qmp`, `panda_qmp_emit_event`, `engine-embed`
+**Use it:** `Panda.hypercall`, `panda_read_guest_reg`, `panda_schedule_snapshot`, `panda_handle_qmp`, `panda_qmp_emit_event`, `engine-embed`, `pandare2-embed`
 
 **Docs:** [docs/guides/python.md#a-host-with-its-own-command-line](guides/python.md#a-host-with-its-own-command-line), [README.md](https://github.com/panda-re/panda-ng/blob/main/README.md)
 

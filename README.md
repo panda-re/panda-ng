@@ -81,6 +81,7 @@ Packages (`nix build .#<name>`), for x86_64-linux and aarch64-linux:
 | `engine-src` | the patched QEMU tree the engine builds from (tarball + `engine/patches` + `engine/src`) |
 | `plugins` (default) | `lib/panda/plugins/libpanda-<plugin>_<arch>-softmmu.so` |
 | `pandare2` | the Python package, wired to this engine and these plugins |
+| `pandare2-embed` | the Python package on `engine-embed`, for a host that embeds it (below) |
 | `python` | nix's Python with pandare2 |
 | `qemu` | `bin/qemu-system-<arch>` for every target (+ qemu-img, qemu-io, qemu-nbd) |
 | `qemu-system-<arch>` | one of those |
@@ -108,6 +109,14 @@ board SDK) and no taint helpers (`lib/panda-taint`). The default paths QEMU comp
 firmware is `lib.<system>.mkEngineEmbed { targets = [ ... ]; dropFirmware = [ ... ]; }`. The
 `engine-embed` check holds it under 340 MiB (420 MiB with its closure), checks the engine is not in
 its closure, and loads every library.
+
+`pandare2-embed` is pandare2 for such a host (`Panda(host_args=[...])`, see
+[the Python guide](docs/guides/python.md#a-host-with-its-own-command-line)): it loads
+`engine-embed`'s libraries and firmware, and comes with the C plugins of those targets. Neither
+`engine` nor the gdb and dwarf2json that `pandare2.mkimage` runs are in its closure (`mkimage` takes
+them from `PATH`). For another Python package set or another `engine-embed`, use
+`lib.<system>.mkPandare2Embed { engineEmbed = ...; } pythonPackages`. Its check runs one with
+a plugin on it and holds what it adds to `engine-embed` and Python (112 MiB) under 125 MiB.
 
 ### Using it from another flake
 
@@ -141,6 +150,8 @@ plugin against the engine, runs a pandare2 script that loads it, and re-exports 
   `pythonPackagesExtensions`.
 - `lib.<system>`: this flake's `engine`, `engineEmbed`, `plugins`, `pluginDir`, `pluginSdk`, `qemu`,
   `pandare2`, `python`, and:
+  - `mkPandare2 pythonPackages`, `mkPandare2Embed { engineEmbed ? <engine-embed> } pythonPackages`:
+    `pandare2` and `pandare2-embed` for a Python package set.
   - `mkEngineEmbed { engine ? <engine>, targets ? [ ... ], dropFirmware ? [ ... ] }`: an
     `engine-embed` of other targets or firmware (above).
   - `buildPandaPlugin { pname, src, targets ? [ "x86_64" "aarch64" "riscv64" ], buildInputs, extraCFlags }`:
