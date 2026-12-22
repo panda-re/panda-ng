@@ -22,6 +22,7 @@ void print_strategies() {
     for (const auto &st : osicaps::strategies()) {
         std::string arches, reads;
         for (auto a : st.arches) arches += (arches.empty() ? "" : ", ") + std::string(osicaps::arch_name(a));
+        if (st.pointer_size) arches += " (" + std::to_string(8 * st.pointer_size) + "-bit)";
         for (const auto &n : st.needs) {
             std::string k = n.key();
             k = k.substr(k.find(':') + 1);
