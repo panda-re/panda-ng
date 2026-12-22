@@ -193,6 +193,22 @@ class OnGuest(unittest.TestCase):
         os.remove(self.file(data))
         self.assertTrue(guest.symbols.name(where).startswith("x+0x"))
 
+    def test_return_address_register(self):
+        """AArch64: x30 without a rule has the return address at the innermost frame only."""
+        guest = Guest()
+        guest._panda.arch_name = "aarch64"
+        walk = dbgstack._Walk(guest, guest.cpu)
+        image = types.SimpleNamespace(name="x", executable=lambda a: True)
+        guest.symbols.image = lambda addr, cpu=None: image
+        row = dbgelf.Row(("reg", 31, 0), {}, 30, False, False, 0, 100)
+        regs = {31: 0x5000, 29: 0, 30: 0x1010}
+        state, how, sure = walk.cfi(dbgstack._State(0x2000, regs, False, True), row, image)
+        self.assertEqual((state.pc, how, sure), (0x1010, "cfi", True))
+        # after a system call the pc is past the instruction too, and x30 is as it was
+        self.assertEqual(walk.cfi(dbgstack._State(0x2000, regs, False, False), row, image)[0].pc, 0x1010)
+        with self.assertRaises(dbgstack._End):
+            walk.cfi(dbgstack._State(0x1010, regs, False, False), row, image)
+
 
 class Files(unittest.TestCase):
     def test_symbols(self):
@@ -274,6 +290,13 @@ class Pieces(unittest.TestCase):
                               ("ffe0", 0), ("90909090", 0), ("e900000000", 0), ("ff30", 0)):
             code = bytes.fromhex(text)
             self.assertEqual(dbgstack._after_call(bytes(7 - len(code)) + code), bool(is_call), text)
+
+    def test_arm64_code_ends(self):
+        # sub sp, sp, #1 in a loop: the stack's depth is another each time round
+        code = struct.pack("<8002I", 0xd10007ff, *[0xd503201f] * 8000, 0x17ffffff - 8000)
+        start = time.monotonic()
+        self.assertEqual(dbgstack._arm64_state(code, 0, 0x100), (None, None))
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_expression(self):
         # the PLT's: rsp + 8 + (((rip & 15) >= 11) << 3)

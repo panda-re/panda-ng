@@ -214,6 +214,10 @@ class _Walk:
                 new[n] = evaluate(v, regs, load, stack=[cfa])
         if row.rules.get(row.ra, ("",))[0] == "undefined":
             raise _End("the outermost frame", complete=True)
+        if not state.exact and row.rules.get(row.ra, ("same",))[0] == "same" and \
+                (regs.get(row.ra, 0) ^ state.pc) & (1 << 48) - 1 == 0:
+            # it has made a call (not a system call), which left this frame's own pc there
+            raise _End(f"{image.name} says that {a.regs[row.ra]} has the return address, and a call has changed it")
         pc = new.get(row.ra) if row.ra in row.rules else regs[row.ra]
         if pc is None:
             raise KeyError(row.ra)
@@ -407,13 +411,17 @@ def _arm64_state(code, start, pc):
     # (None: not known), and x29 when it is a record's address
     states, todo = {}, [(0, ("lr", False, 0, None))]
     jumps = set()                                   # and at jumps to an address in a register
+    first, steps = 0, 1024 + 16 * len(words)
     while todo or jumps and want not in states:
         if not todo:        # a switch's cases: code that nothing else leads to, in the order it is in
-            i = next(i for i in range(want + 1) if i not in states)
-            todo = [(i, state) for state in jumps]
+            first = next(i for i in range(first, want + 1) if i not in states)
+            todo = [(first, state) for state in jumps]
         i, state = todo.pop()
         while 0 <= i < len(words) and state not in states.setdefault(i, set()):
             states[i].add(state)
+            steps -= 1
+            if steps < 0:                           # e.g. a loop that moves sp: a new state each time
+                return None, None
             where, saved, depth, up = state
             w = words[i]
             if depth is not None:
