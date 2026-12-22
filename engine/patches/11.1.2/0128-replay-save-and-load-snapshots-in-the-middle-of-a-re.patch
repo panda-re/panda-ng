@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 14:36:38 -0500
+Subject: [PATCH] replay: save and load snapshots in the middle of a recording
+ or replay
+
+savevm in a replay never returned: its own block requests go through
+blkreplay, which completes them from the log, and with the VM stopped the
+log does not move.  In a recording they, and the clocks that devices read in
+pre_save, went into the log, where the replay does not expect them.
+
+replay_seek had the same trouble: closing the loaded vmstate flushes the
+disk.
+
+Both now run outside the log: until they are done block requests and bottom
+halves complete directly, a recording does not log clock reads and a replay
+answers them with the last value.  After a save the recorded run goes on as
+if nothing had been saved.
+
+A save is refused while a request of the guest's is in flight.  The old check
+saw only requests whose host I/O was done and whose completion was queued,
+and it ran before the VM stopped.  Now the VM stops first, and the block
+nodes' in-flight counters are checked too: the vmstate has no place for such
+a request, and draining it would complete it at another instruction than the
+recording's.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ include/system/replay.h  | 13 ++++++++
+ migration/savevm.c       | 34 ++++++++++++++++++--
+ replay/replay-events.c   |  5 +++
+ replay/replay-internal.h |  4 +++
+ replay/replay-snapshot.c | 68 ++++++++++++++++++++++++++++++++++++++++
+ replay/replay-time.c     |  9 ++++++
+ replay/stubs-system.c    | 11 +++++++
+ 7 files changed, 142 insertions(+), 2 deletions(-)
+
+diff --git a/include/system/replay.h b/include/system/replay.h
+index d70c6fb74126d51b163b1055e5843424620face9..0ea003c39d2c18c1fb93677419940427548c0ee1 100644
+--- a/include/system/replay.h
++++ b/include/system/replay.h
+@@ -186,6 +186,19 @@ void replay_vmstate_init(void);
+ /*! Called to ensure that replay state is consistent and VM snapshot
+     can be created */
+ bool replay_can_snapshot(void);
++/**
++ * replay_save_begin:
++ *
++ * A snapshot is about to be saved while recording or replaying, with the VM
++ * stopped.  Until replay_save_end(), block requests and bottom halves
++ * complete directly instead of through the log, and clock reads leave the
++ * log alone: the save is not part of the recorded run.  Refused (with @errp
++ * set) while a request of the guest's is in flight.
++ */
++bool replay_save_begin(Error **errp);
++void replay_save_end(void);
++/*! Whether a snapshot is being saved or loaded in the middle of a recording or replay */
++bool replay_snapshot_mid_run(void);
+ /*! Registers the "replay" section, once; every snapshot load calls it */
+ void replay_vmstate_register(void);
+ /**
+diff --git a/migration/savevm.c b/migration/savevm.c
+index 72241582fa038b21d3decd54801836558f93223a..e5b789f4269cffaeaea19ea3b07b06f91b2cb2fe 100644
+--- a/migration/savevm.c
++++ b/migration/savevm.c
+@@ -3290,8 +3290,9 @@ void migration_snapshot_set_ignore_blockers(bool ignore)
+     snapshot_ignore_migration_blockers = ignore;
+ }
+ 
+-bool save_snapshot(const char *name, bool overwrite, const char *vmstate,
+-                  bool has_devices, strList *devices, Error **errp)
++static bool do_save_snapshot(const char *name, bool overwrite,
++                             const char *vmstate, bool has_devices,
++                             strList *devices, Error **errp)
+ {
+     BlockDriverState *bs;
+     QEMUSnapshotInfo sn1, *sn = &sn1;
+@@ -3413,6 +3414,35 @@ bool save_snapshot(const char *name, bool overwrite, const char *vmstate,
+     return ret == 0;
+ }
+ 
++bool save_snapshot(const char *name, bool overwrite, const char *vmstate,
++                  bool has_devices, strList *devices, Error **errp)
++{
++    RunState saved_state = runstate_get();
++    bool ok;
++
++    GLOBAL_STATE_CODE();
++
++    if (!replay_events_enabled()) {
++        return do_save_snapshot(name, overwrite, vmstate, has_devices, devices,
++                                errp);
++    }
++
++    /*
++     * Recording or replaying: stop the VM first, so that nothing the guest
++     * still does can come between the check for requests in flight and the
++     * save, and keep the save's own block requests out of the log.
++     */
++    vm_stop(RUN_STATE_SAVE_VM);
++    ok = replay_save_begin(errp);
++    if (ok) {
++        ok = do_save_snapshot(name, overwrite, vmstate, has_devices, devices,
++                              errp);
++        replay_save_end();
++    }
++    vm_resume(saved_state);
++    return ok;
++}
++
+ void qmp_xen_save_devices_state(const char *filename, bool has_live, bool live,
+                                 Error **errp)
+ {
+diff --git a/replay/replay-events.c b/replay/replay-events.c
+index 53b8fdec2ef854f589c7314dec7d9f9d2b9154cc..1b3fcf767d5c7ff7b48cb4991aa1c1993c7d3172 100644
+--- a/replay/replay-events.c
++++ b/replay/replay-events.c
+@@ -75,6 +75,11 @@ void replay_enable_events(void)
+     }
+ }
+ 
++void replay_pause_events(bool pause)
++{
++    events_enabled = !pause;
++}
++
+ bool replay_has_events(void)
+ {
+     return !QTAILQ_EMPTY(&events_list);
+diff --git a/replay/replay-internal.h b/replay/replay-internal.h
+index ef7e82c1d0effa3f7b95603ac557715b975e03fd..17c292a45d437fbc65fbd06aaaea530cd0443dd0 100644
+--- a/replay/replay-internal.h
++++ b/replay/replay-internal.h
+@@ -112,6 +112,10 @@ typedef struct ReplayState {
+ extern ReplayState replay_state;
+ /*! Forgets the position in a log that the state describes */
+ void replay_state_reset(void);
++/* A snapshot is being saved or loaded in the middle of a recording or replay */
++extern bool replay_in_snapshot_op;
++/*! Turns the events queue off and on again around it */
++void replay_pause_events(bool pause);
+ 
+ /* File for replay writing */
+ extern FILE *replay_file;
+diff --git a/replay/replay-snapshot.c b/replay/replay-snapshot.c
+index 75f337098b586be1c244b73e7ffbc5ea15209172..12063f94106806f52d56d57a406d6a9c78100b9a 100644
+--- a/replay/replay-snapshot.c
++++ b/replay/replay-snapshot.c
+@@ -19,6 +19,7 @@
+ #include "migration/vmstate.h"
+ #include "migration/snapshot.h"
+ #include "qemu/timer.h"
++#include "block/block_int.h"
+ 
+ static int replay_pre_save(void *opaque)
+ {
+@@ -154,6 +155,21 @@ static const VMStateDescription vmstate_replay = {
+     },
+ };
+ 
++bool replay_in_snapshot_op;
++
++/*
++ * A snapshot is saved or loaded in the middle of a recording or replay.
++ * That is not part of the recorded run: until it is done block requests and
++ * bottom halves complete directly, for the log would never deliver them with
++ * the VM stopped, and clock reads leave the log alone.
++ */
++static void replay_snapshot_op(bool begin)
++{
++    assert(replay_in_snapshot_op != begin);
++    replay_in_snapshot_op = begin;
++    replay_pause_events(begin);
++}
++
+ static bool replay_vmstate_registered;
+ /* replay_load_snapshot() or -loadvm (replay_permit_load()) loads */
+ static bool replay_loading;
+@@ -228,13 +244,20 @@ void replay_vmstate_init(void)
+  */
+ bool replay_load_snapshot(const char *name, Error **errp)
+ {
++    bool seek = replay_events_enabled();
+     bool convert;
+     bool ok;
+ 
+     replay_state.begin_start = false;
+     replay_loading = true;
+     timer_replay_load_begin();
++    if (seek) {
++        replay_snapshot_op(true);
++    }
+     ok = load_snapshot(name, NULL, false, NULL, errp);
++    if (seek) {
++        replay_snapshot_op(false);
++    }
+     /*
+      * The start snapshot of x-rr-begin-record: marked ("replay/begin"), or
+      * (one saved before the mark) by its name while x-rr-begin-* runs.
+@@ -283,3 +306,48 @@ bool replay_can_snapshot(void)
+     return replay_mode == REPLAY_MODE_NONE
+         || !replay_has_events();
+ }
++
++/*
++ * Whether the guest has a block request in flight.  One whose host I/O is
++ * done waits in the events queue; one whose host I/O is not done is only
++ * counted by its node.
++ */
++static bool replay_block_in_flight(void)
++{
++    BlockDriverState *bs = NULL;
++
++    while ((bs = bdrv_next_all_states(bs))) {
++        if (qatomic_read(&bs->in_flight)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool replay_save_begin(Error **errp)
++{
++    if (replay_has_events() || replay_block_in_flight()) {
++        /*
++         * The vmstate has no place for the request, and completing it here
++         * would give the guest its result at an instruction that is not the
++         * recording's.
++         */
++        error_setg(errp, "Record/replay does not allow making snapshot "
++                   "right now: a disk request or another event is on its way "
++                   "to the guest. Try once more later (in a replay, at "
++                   "another instruction).");
++        return false;
++    }
++    replay_snapshot_op(true);
++    return true;
++}
++
++void replay_save_end(void)
++{
++    replay_snapshot_op(false);
++}
++
++bool replay_snapshot_mid_run(void)
++{
++    return replay_in_snapshot_op;
++}
+diff --git a/replay/replay-time.c b/replay/replay-time.c
+index f3d62e1139378ec50108022e6e7ad097118b5122..ed4d27985e20d569dcf27fac4020c4dfb3f4c9da 100644
+--- a/replay/replay-time.c
++++ b/replay/replay-time.c
+@@ -20,6 +20,10 @@ int64_t replay_save_clock(ReplayClockKind kind, int64_t clock,
+     g_assert(replay_file);
+     g_assert(replay_mutex_locked());
+ 
++    if (replay_in_snapshot_op) {
++        return clock;
++    }
++
+     /*
+      * Due to the caller's locking requirements we get the icount from it
+      * instead of using replay_save_instructions().
+@@ -50,6 +54,11 @@ int64_t replay_read_clock(ReplayClockKind kind, int64_t raw_icount)
+ {
+     g_assert(replay_file && replay_mutex_locked());
+ 
++    if (replay_in_snapshot_op) {
++        /* a device's pre_save or post_load: the next event is the guest's */
++        return replay_state.cached_clock[kind];
++    }
++
+     replay_advance_current_icount(raw_icount);
+ 
+     if (replay_next_event_is(EVENT_CLOCK + kind)) {
+diff --git a/replay/stubs-system.c b/replay/stubs-system.c
+index 27e6ce79e28cddf7ba40b7f454906806d07b495c..0a8d434adb0bad55a39659a94a76759d99bd1654 100644
+--- a/replay/stubs-system.c
++++ b/replay/stubs-system.c
+@@ -76,6 +76,17 @@ void replay_vmstate_init(void)
+ void replay_vmstate_register(void)
+ {
+ }
++bool replay_save_begin(Error **errp)
++{
++    return true;
++}
++void replay_save_end(void)
++{
++}
++bool replay_snapshot_mid_run(void)
++{
++    return false;
++}
+ 
+ #include "monitor/monitor.h"
+ #include "monitor/hmp.h"

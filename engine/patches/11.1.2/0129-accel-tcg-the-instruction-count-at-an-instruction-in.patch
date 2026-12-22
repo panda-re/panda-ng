@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 14:36:38 -0500
+Subject: [PATCH] accel/tcg: the instruction count at an instruction inside a
+ block
+
+Under icount a block counts all of its instructions when it starts, and
+icount_get_raw() exits the process ("Bad icount read") when it is called
+before the block's last instruction.  cpu_unwind_icount() gives the
+correction for the instruction that a host return address belongs to, and
+icount_peek_raw() the counter without settling it, so that analysis code
+called from generated code can read the count at any instruction
+(rr_get_guest_instr_count_external(), panda/src/rr_control.c).
+
+SPDX-License-Identifier: GPL-2.0-or-later AND LGPL-2.1-or-later
+Origin: new
+---
+ accel/tcg/icount-common.c    |  5 +++++
+ accel/tcg/translate-all.c    | 19 +++++++++++++++++++
+ include/accel/tcg/cpu-loop.h | 14 ++++++++++++++
+ include/exec/icount.h        |  7 +++++++
+ 4 files changed, 45 insertions(+)
+
+diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
+index 10d1740ce1a1ef33624071a3110a74c26faa73d4..45daf143b4d8c1f56309068808d3689e672f9763 100644
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -143,6 +143,11 @@ int64_t icount_get_raw(void)
+     return icount;
+ }
+ 
++int64_t icount_peek_raw(CPUState *cpu)
++{
++    return qatomic_read(&timers_state.qemu_icount) + icount_get_executed(cpu);
++}
++
+ /* Return the virtual CPU time, based on the instruction counter.  */
+ int64_t icount_get(void)
+ {
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 2c7df12c01a67bf06c814b7179d24c9f3d78520a..ba4abd32e80df269db9fbfc3a398d77bfc7c4bd7 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -227,6 +227,25 @@ bool cpu_unwind_state_data(CPUState *cpu, uintptr_t host_pc, uint64_t *data)
+     return false;
+ }
+ 
++bool cpu_unwind_icount(uintptr_t host_pc, int *adjust)
++{
++    uint64_t data[INSN_START_WORDS];
++    TranslationBlock *tb;
++    int insns_left;
++
++    if (!in_code_gen_buffer((const void *)(host_pc - tcg_splitwx_diff))) {
++        return false;
++    }
++    tb = tcg_tb_lookup(host_pc);
++    insns_left = tb ? cpu_unwind_data_from_tb(tb, host_pc, data) : -1;
++    if (insns_left < 0) {
++        return false;
++    }
++    /* replay runs an instruction that must fault in a block without icount */
++    *adjust = (tb_cflags(tb) & CF_USE_ICOUNT ? 0 : tb->icount) - insns_left;
++    return true;
++}
++
+ void page_init(void)
+ {
+     page_table_config_init();
+diff --git a/include/accel/tcg/cpu-loop.h b/include/accel/tcg/cpu-loop.h
+index f4d38bc2bca3a66f27d68e81f2e6295152c9a5b9..b7799aac6dd71efb6b59388e25f26fa648a30525 100644
+--- a/include/accel/tcg/cpu-loop.h
++++ b/include/accel/tcg/cpu-loop.h
+@@ -33,6 +33,20 @@ void cpu_exec_step_atomic(CPUState *cpu);
+  */
+ bool cpu_unwind_state_data(CPUState *cpu, uintptr_t host_pc, uint64_t *data);
+ 
++/**
++ * cpu_unwind_icount:
++ * @host_pc: a host return address
++ * @adjust: set to what to add to the instruction count that the running
++ *          translation block shows
++ *
++ * A block under icount counts all of its instructions when it starts.
++ * @adjust makes the count that of the instructions completed before the one
++ * that @host_pc belongs to.
++ *
++ * Returns: false if @host_pc is not in a translation block
++ */
++bool cpu_unwind_icount(uintptr_t host_pc, int *adjust);
++
+ /**
+  * cpu_restore_state:
+  * @cpu: the cpu context
+diff --git a/include/exec/icount.h b/include/exec/icount.h
+index 4f84aa7e71e7ad1f1cd685a857b11c4ca1d9b5b5..67f5435e887e8d3f300ae43a5fde6c85107c2ee4 100644
+--- a/include/exec/icount.h
++++ b/include/exec/icount.h
+@@ -46,6 +46,13 @@ void icount_update(CPUState *cpu);
+ /* get raw icount value */
+ int64_t icount_get_raw(void);
+ 
++/*
++ * The raw instruction counter as the vCPU's running translation block shows
++ * it, which is ahead by the instructions the block has yet to run
++ * (cpu_unwind_icount()).  Changes no state; for the vCPU's own thread.
++ */
++int64_t icount_peek_raw(CPUState *cpu);
++
+ /* return the virtual CPU time in ns, based on the instruction counter. */
+ int64_t icount_get(void);
+ /*

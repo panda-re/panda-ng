@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 14:36:37 -0500
+Subject: [PATCH] replay: a snapshot of a recording or replay loads in a live
+ VM
+
+A snapshot saved while recording or replaying has a "replay" section, and
+only a process that had begun a recording or replay of its own had the
+section registered: any other refused the snapshot ("Unknown section or
+instance 'replay'").  Every load now registers it.  Not startup: registered
+after the devices, the section also loads after them, so that a replay moves
+to the snapshot's position in the log only when the devices' post_load hooks
+have read the clocks they read.  -icount rr= registers it at startup as
+before.
+
+A VM that is neither recording nor replaying has no log to be in: it drops
+the loaded position.  Its own snapshots do not carry the section.
+
+Starting a recording resets all of the replay state.  The block request
+counter was left out: x-rr-begin-record saves it in the start snapshot and
+then counts from 0, while the replay goes on from the saved value, so a
+recording begun after an earlier one with disk I/O in the same process, or
+after the load of such a snapshot, waited for ever for a request id that
+never came.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ include/system/replay.h  |  2 ++
+ migration/savevm.c       |  3 +++
+ replay/replay-internal.h |  7 ++-----
+ replay/replay-snapshot.c | 26 +++++++++++++++++---------
+ replay/replay.c          | 16 +++++++++++-----
+ replay/stubs-system.c    |  3 +++
+ 6 files changed, 38 insertions(+), 19 deletions(-)
+
+diff --git a/include/system/replay.h b/include/system/replay.h
+index 80ef1cf54002b6e05cc310583caae2aa6a77c9f0..d70c6fb74126d51b163b1055e5843424620face9 100644
+--- a/include/system/replay.h
++++ b/include/system/replay.h
+@@ -186,6 +186,8 @@ void replay_vmstate_init(void);
+ /*! Called to ensure that replay state is consistent and VM snapshot
+     can be created */
+ bool replay_can_snapshot(void);
++/*! Registers the "replay" section, once; every snapshot load calls it */
++void replay_vmstate_register(void);
+ /**
+  * replay_can_load_snapshot:
+  *
+diff --git a/migration/savevm.c b/migration/savevm.c
+index 4583c2ae8982753c29932604a12b30871f1a248b..72241582fa038b21d3decd54801836558f93223a 100644
+--- a/migration/savevm.c
++++ b/migration/savevm.c
+@@ -3098,6 +3098,9 @@ int qemu_loadvm_state(QEMUFile *f, Error **errp)
+         return -EINVAL;
+     }
+ 
++    /* a snapshot taken while recording or replaying has a "replay" section */
++    replay_vmstate_register();
++
+     qemu_loadvm_thread_pool_create(mis);
+ 
+     /*
+diff --git a/replay/replay-internal.h b/replay/replay-internal.h
+index 931cb5002ea5968028617aa5cfc738e8459a6d1a..ef7e82c1d0effa3f7b95603ac557715b975e03fd 100644
+--- a/replay/replay-internal.h
++++ b/replay/replay-internal.h
+@@ -110,6 +110,8 @@ typedef struct ReplayState {
+     bool begin_start;
+ } ReplayState;
+ extern ReplayState replay_state;
++/*! Forgets the position in a log that the state describes */
++void replay_state_reset(void);
+ 
+ /* File for replay writing */
+ extern FILE *replay_file;
+@@ -218,11 +220,6 @@ G_NORETURN void replay_sync_error(const char *error);
+ 
+ /* VMState-related functions */
+ 
+-/* Registers replay VMState.
+-   Should be called before virtual devices initialization
+-   to make cached timers available for post_load functions. */
+-void replay_vmstate_register(void);
+-
+ /*
+  * load_snapshot() under record/replay: decide which virtual timers the load
+  * leaves expired against the loaded clock (timer_replay_load_begin()).
+diff --git a/replay/replay-snapshot.c b/replay/replay-snapshot.c
+index bbd9faa9be506b6b25f96abfb4c5b23c304eb560..75f337098b586be1c244b73e7ffbc5ea15209172 100644
+--- a/replay/replay-snapshot.c
++++ b/replay/replay-snapshot.c
+@@ -24,12 +24,7 @@ static int replay_pre_save(void *opaque)
+ {
+     ReplayState *state = opaque;
+ 
+-    /*
+-     * The section stays registered after x-rr-end-record (a snapshot taken
+-     * during the recording, its start snapshot included, still loads), so a
+-     * savevm may run with no log open.
+-     */
+-    state->file_offset = replay_file ? ftell(replay_file) : 0;
++    state->file_offset = ftell(replay_file);
+ 
+     return 0;
+ }
+@@ -47,6 +42,9 @@ static int replay_post_load(void *opaque, int version_id)
+            Therefore reset all the counters. */
+         state->instruction_count = 0;
+         state->block_request_id = 0;
++    } else {
++        /* a live VM goes on from the snapshot: it has no log to be in */
++        replay_state_reset();
+     }
+ 
+     return 0;
+@@ -124,8 +122,15 @@ static const VMStateDescription vmstate_replay_begin = {
+     },
+ };
+ 
++/* Registered in live VMs too, to load it; their snapshots don't carry it. */
++static bool replay_section_needed(void *opaque)
++{
++    return replay_mode != REPLAY_MODE_NONE;
++}
++
+ static const VMStateDescription vmstate_replay = {
+     .name = "replay",
++    .needed = replay_section_needed,
+     .version_id = 3,
+     .minimum_version_id = 3,
+     .pre_save = replay_pre_save,
+@@ -156,9 +161,12 @@ static bool replay_loading;
+ void replay_vmstate_register(void)
+ {
+     /*
+-     * x-rr-begin-record/-replay call this for each recording.  Register
+-     * once and never unregister: snapshots taken while recording carry the
+-     * section, and must still load after the recording ends.
++     * x-rr-begin-record/-replay call this for each recording, and every
++     * snapshot load does: a snapshot taken while recording or replaying
++     * carries the section and must load in a VM that does neither.  Not at
++     * startup: registered after the devices, the section loads after them,
++     * and moves the log to the snapshot's position only when they have read
++     * the clocks they read.
+      */
+     if (!replay_vmstate_registered) {
+         vmstate_register(NULL, 0, &vmstate_replay, &replay_state);
+diff --git a/replay/replay.c b/replay/replay.c
+index 6f73239ec32f7668a248f31091fe98d2f74ae81f..8de9fedad7aa44d77d71f83d7875b0f0691d0614 100644
+--- a/replay/replay.c
++++ b/replay/replay.c
+@@ -438,6 +438,11 @@ G_NORETURN void replay_sync_error(const char *error)
+     abort();
+ }
+ 
++void replay_state_reset(void)
++{
++    replay_state = (ReplayState) { .data_kind = -1, .read_event_id = -1 };
++}
++
+ static void replay_enable(const char *fname, int mode)
+ {
+     static bool atexit_done;
+@@ -473,11 +478,12 @@ static void replay_enable(const char *fname, int mode)
+     replay_mutex_init();
+     replay_mode = mode;
+ 
+-    replay_state.data_kind = -1;
+-    replay_state.instruction_count = 0;
+-    replay_state.current_icount = 0;
+-    replay_state.current_event = 0;
+-    replay_state.has_unread_data = 0;
++    /*
++     * All of it: the start snapshot carries this state to the replay, and
++     * the block request ids of an earlier recording in this process would
++     * be counted on there but not here (replay_post_load()).
++     */
++    replay_state_reset();
+ 
+     /*
+      * write the file header for RECORD now, so that a log that is never
+diff --git a/replay/stubs-system.c b/replay/stubs-system.c
+index 21fc83c19b64d2c422880f0561280a74f01ad594..27e6ce79e28cddf7ba40b7f454906806d07b495c 100644
+--- a/replay/stubs-system.c
++++ b/replay/stubs-system.c
+@@ -73,6 +73,9 @@ void replay_start(void)
+ void replay_vmstate_init(void)
+ {
+ }
++void replay_vmstate_register(void)
++{
++}
+ 
+ #include "monitor/monitor.h"
+ #include "monitor/hmp.h"

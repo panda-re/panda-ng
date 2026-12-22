@@ -92,7 +92,9 @@ before it, checks `panda.libpanda.rr_on()`:
 --8<-- "tests/rr.py:openat"
 ```
 
-`panda.rr_get_guest_instr_count()` is the instruction count, the replay's clock.
+`panda.rr_get_guest_instr_count()` is the instruction count, the replay's clock: the guest
+instructions completed so far. In a callback that an instruction makes (block, instruction, memory,
+hypercall, address hook) that instruction doesn't count yet, wherever it is in its block.
 
 A replay that leaves the recording's path stops with an error rather than running on. One such
 error names the instruction count and pc where the log has an exception that the guest's
@@ -107,6 +109,51 @@ instruction N: the guest raised exception E at pc 0x..., but the recording has K
 instructions before its next event` (`tests/replay_refused_exception.py`). Both errors mean the
 guest's path already left the recording's earlier, for example through device input that was
 not in the log.
+
+## From a replay to a live guest
+
+A replay only repeats what was recorded: the guest can't be changed in it. To try something else
+from an interesting point, save the point in the replay and go on from it as an ordinary guest in
+another process. In the replay (from a blocking function, wherever it is, stopped at a breakpoint
+or running):
+
+```python
+bp = panda.dbg.breakpoint(parse, kernel=False, observe_only=True)
+panda.dbg.wait()
+panda.save_point("parse")           # the replay can go on as if nothing had been saved
+```
+
+Then, with the same `Panda` arguments as the recording's:
+
+```python
+panda = Panda(generic=image)        # capabilities=["record"] to record from the point
+
+@panda.queue_blocking
+def session():
+    panda.go_live("parse")          # cont=False: stay stopped at the point
+    print(panda.serial_console.expect(timeout=60))      # the command the recording was running
+    panda.end_analysis()
+
+panda.run()
+```
+
+The live guest starts with the registers, RAM and disk that the replay had at that instruction,
+and timers, clocks, disk, network and console go on from there. Its memory and registers can be
+written, [fast restore](snapshots.md#fast-restore) and coverage work, so the point can be the start
+of a fuzzing loop, and with the `record` capability a new recording can begin there: that is how a
+finding becomes a recording that shows its cause.
+
+- `save_point` raises `RuntimeError` when a disk request is on its way ("right now"): a snapshot
+  has no place for it, and completing it early would change the replay. Go on a little and save
+  there, for example at the breakpoint's next hit.
+- Both raise with QEMU's reason when they fail. `go_live` is refused while this process records or
+  replays.
+- Connections that the guest had to the outside are gone: their other end was in the recording.
+- The snapshot lives in the image the replay ran on; let the replay's process end first.
+- `go_live` also loads a recording's start snapshot (`rr-<name>`) and any other snapshot.
+
+`tests/go_live.py` checks all of this on x86_64, aarch64 and riscv64, and that a replay with a save
+in the middle ends at the same instruction count, with the same exceptions, as one without.
 
 ## Analysis access policy
 
@@ -271,10 +318,8 @@ recording, on x86_64 and aarch64.
   between the two runs, and the replay diverges from the first instructions of the guest
   kernel. A recording begun from a snapshot (`record_cmd`, `record`) is not affected: the
   device tree is already in the snapshot's RAM.
-- On aarch64 and riscv64, reading the instruction count from a callback during a recording isn't
-  reliable yet: the test suite skips that check there (`RRCB_NO_ICOUNT=1`).
 
 The tests are `tests/rr.py`, `rrcb.py`, `rrstop.py` (several recordings in one process),
 `rrload.py` (the refused loads), `rr_tsc.py` (the TSC rate a load picks, and the refused
-replay without `rr-ready`) and `rr_blocks.py`. The [features page](../features.md#record-replay)
+replay without `rr-ready`), `go_live.py`, `rr_icount.py` and `rr_blocks.py`. The [features page](../features.md#record-replay)
 lists the engine patches record and replay rest on.

@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 14:36:38 -0500
+Subject: [PATCH] hw/net/virtio-net: do not announce after a load inside a
+ replay
+
+Loading a snapshot makes virtio-net ask the guest to announce itself: it
+arms a timer that is due at once.  replay_seek loads a snapshot to go back to
+a point of the recorded run, where nothing was announced, and the replay
+stopped there ("expired virtual timer with no checkpoint").
+
+A snapshot saved while recording or replaying now has the announce timer's
+state, and a load while replaying restores it.  Every other load announces as
+before, also that of the start snapshot of x-rr-begin-record, which the
+recording itself loaded.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ hw/net/virtio-net.c            | 60 +++++++++++++++++++++++++++++++++-
+ include/hw/virtio/virtio-net.h |  4 +++
+ 2 files changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/hw/net/virtio-net.c b/hw/net/virtio-net.c
+index 310a7c2f007c1a37a41165d47fc870ca6ef0a63f..4df699ad1fc15a27658049a1f0d40853bc1695d6 100644
+--- a/hw/net/virtio-net.c
++++ b/hw/net/virtio-net.c
+@@ -3274,7 +3274,13 @@ static int virtio_net_post_load_device(void *opaque, int version_id)
+         qemu_announce_timer_reset(&n->announce_timer, migrate_announce_params(),
+                                   QEMU_CLOCK_VIRTUAL,
+                                   virtio_net_announce_timer, n);
+-        if (n->announce_timer.round) {
++        if (replay_mode == REPLAY_MODE_PLAY && n->announce_loaded) {
++            /* back to a point of the recorded run, which did not announce */
++            n->announce_timer.round = n->announce_round;
++            if (n->announce_expire >= 0) {
++                timer_mod_ns(n->announce_timer.tm, n->announce_expire);
++            }
++        } else if (n->announce_timer.round) {
+             timer_mod(n->announce_timer.tm,
+                       qemu_clock_get_ms(n->announce_timer.type));
+         } else {
+@@ -3617,8 +3623,59 @@ static const VMStateDescription vhost_user_net_backend_state = {
+     }
+ };
+ 
++static int virtio_net_pre_load_device(void *opaque)
++{
++    VirtIONet *n = opaque;
++
++    n->announce_loaded = false;
++    return 0;
++}
++
++static bool virtio_net_announce_needed(void *opaque)
++{
++    return replay_snapshot_mid_run();
++}
++
++static int virtio_net_announce_pre_save(void *opaque)
++{
++    VirtIONet *n = opaque;
++    QEMUTimer *tm = n->announce_timer.tm;
++
++    n->announce_round = n->announce_timer.round;
++    n->announce_expire = tm && timer_pending(tm) ? timer_expire_time_ns(tm)
++                                                 : -1;
++    return 0;
++}
++
++static int virtio_net_announce_post_load(void *opaque, int version_id)
++{
++    VirtIONet *n = opaque;
++
++    n->announce_loaded = true;
++    return 0;
++}
++
++/*
++ * A load makes the guest announce itself.  One that goes back to a point in
++ * the middle of a replay must not: the announce timer is as it was there.
++ */
++static const VMStateDescription vmstate_virtio_net_announce = {
++    .name = "virtio-net-device/announce",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = virtio_net_announce_needed,
++    .pre_save = virtio_net_announce_pre_save,
++    .post_load = virtio_net_announce_post_load,
++    .fields = (const VMStateField[]) {
++        VMSTATE_INT32(announce_round, VirtIONet),
++        VMSTATE_INT64(announce_expire, VirtIONet),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
+ static const VMStateDescription vmstate_virtio_net_device = {
+     .name = "virtio-net-device",
++    .pre_load = virtio_net_pre_load_device,
+     .version_id = VIRTIO_NET_VM_VERSION,
+     .minimum_version_id = VIRTIO_NET_VM_VERSION,
+     .post_load = virtio_net_post_load_device,
+@@ -3669,6 +3726,7 @@ static const VMStateDescription vmstate_virtio_net_device = {
+     },
+     .subsections = (const VMStateDescription * const []) {
+         &vmstate_virtio_net_rss,
++        &vmstate_virtio_net_announce,
+         &vhost_user_net_backend_state,
+         NULL
+     }
+diff --git a/include/hw/virtio/virtio-net.h b/include/hw/virtio/virtio-net.h
+index 371e37642829f1aa954128173d48fbbb785ac300..7ad268a560db2791b0189c444cfd4a92e2b82448 100644
+--- a/include/hw/virtio/virtio-net.h
++++ b/include/hw/virtio/virtio-net.h
+@@ -217,6 +217,10 @@ struct VirtIONet {
+     /* used on saved state restore phase to preserve the curr_guest_offloads */
+     uint64_t saved_guest_offloads;
+     AnnounceTimer announce_timer;
++    /* the announce timer in a snapshot saved while recording or replaying */
++    bool announce_loaded;
++    int32_t announce_round;
++    int64_t announce_expire;
+     bool needs_vnet_hdr_swap;
+     /* primary failover device is hidden*/
+     bool failover_primary_hidden;
