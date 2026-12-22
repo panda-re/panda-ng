@@ -74,6 +74,7 @@ struct Strategy {
     std::vector<Need> needs;
     std::string note;
     KernelHook hook;
+    int pointer_size = 0;       // the kernel's, in bytes, for a strategy of one word size; 0: any
     bool for_version(const KVer &v) const;
     bool for_arch(Arch a) const;
     std::string range() const;  // "3.17+", "2.6.0-3.17", "any"

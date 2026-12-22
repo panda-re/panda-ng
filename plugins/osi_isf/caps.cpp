@@ -226,12 +226,12 @@ std::vector<Strategy> make_strategies() {
     // (SPRN_SPRG_PACA) in the kernel and in user mode alike.
     s.push_back({"current", "paca __current", V(2, 6), ANY, {A::ppc}, {},
                  {Ptr("paca_struct", "__current")},
-                 "the PACA (SPRG1) of 64-bit kernels"});
+                 "the PACA (SPRG1) of 64-bit kernels", {}, 8});
     // 32-bit PowerPC: _switch stores &current->thread in SPRN_SPRG_THREAD (SPRG3), virtual on
     // BookE and 40x and physical on book3s/32; r2 is current only while in the kernel.
     s.push_back({"current", "SPRG3 thread", V(2, 6), ANY, {A::ppc}, {},
                  {Fld("task_struct", "thread", Shape::Struct, -1, "thread_struct")},
-                 "&current->thread in SPRG3 (SPRN_SPRG_THREAD), on 32-bit kernels"});
+                 "&current->thread in SPRG3 (SPRN_SPRG_THREAD), on 32-bit kernels", {}, 4});
     // LoongArch: $tp is the current thread_info only in the kernel; the per-CPU kernelsp holds the
     // current task's kernel stack top in both modes (set at every switch, read by every entry).
     s.push_back({"current", "kernelsp thread_info", V(5, 19), ANY, {A::loongarch}, {},
@@ -788,6 +788,8 @@ void Plan::resolve(const isf::Profile &prof, const Symbols &syms, const Options 
                 if (!in.present || !in.shape_ok) missing.push_back(in.problem);
                 else if (!in.trusted) untrusted.push_back(in.problem);
             }
+            if (st.pointer_size && st.pointer_size != prof.pointer_size)
+                missing.push_back("for " + std::to_string(8 * st.pointer_size) + "-bit kernels");
             for (const std::string &rc : st.requires_caps) {
                 const CapResult *dep = cap(rc);
                 if (!dep || dep->status == Status::Unavailable) missing.push_back("needs " + rc);
