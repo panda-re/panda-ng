@@ -526,9 +526,10 @@ def stepping(dbg, server):
     parent = f"${WHO.lower()} == 1"
 
     def go_to(name, condition=parent):
+        stopped = dbg.stop_info is not None     # before: a running VM can hit it at once
         c.ok("setInstructionBreakpoints", breakpoints=[
             {"instructionReference": f"{L[name]:#x}", "condition": condition}])
-        if dbg.stop_info is not None:
+        if stopped:
             c.ok("continue", threadId=1)
         e = c.event("stopped")
         c.ok("setInstructionBreakpoints", breakpoints=[])
@@ -651,20 +652,18 @@ def arriving(dbg, server):
     c.ok("stepIn", threadId=th)
     e = c.event("stopped")
     C.check("stepIn leaves it", e["reason"] == "step" and dbg.pc() != L["hop"], e)
-    breakpoints("mwork")
+    # from its second level, where hop() is pinned to a vCPU, two moves before it returns
+    level = {"x86_64": "$rdi", "aarch64": "$x0"}[arch]
+    c.ok("setInstructionBreakpoints", breakpoints=[
+        {"instructionReference": f"{L['hop']:#x}", "condition": f"{parent} and {level} == 1"}])
     c.ok("continue", threadId=th)
     th = c.event("stopped")["threadId"]
-    one, two = breakpoints("hop_in", "hop_ret")
-    moved = 0
-    while dbg.pc() != L["hop"]:
-        c.ok("stepIn", threadId=th)
-        c.event("stopped")
     c.ok("setInstructionBreakpoints", breakpoints=[])
     c.ok("stepOut", threadId=th)
     e = c.event("stopped", timeout=20) or {}
     moved = e.get("threadId") != th
     C.check("stepOut follows its thread to another vCPU", e.get("reason") == "step" and
-            dbg.pc() == L["hop_ret"] and (moved or opt.smp == 1) and
+            dbg.pc() == L["hop_in"] and (moved or opt.smp == 1) and
             e["threadId"] == dbg.stop_info.cpu.cpu_index + 1, (th, e, dbg.stop_info))
     # a hit condition counts an arrival once
     breakpoints("mwork")

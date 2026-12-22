@@ -214,6 +214,36 @@ def user(dbg):
     C.check("the guest runs on", rc == 0, o)
 
 
+def nothing_ran(dbg):
+    """Steps that the VM stops before their instruction are taken again."""
+    from pandare2.dbg import RUN_STATE_DEBUG, StopKind
+    agent.run("/tmp/stepover >/dev/null 2>&1 & sleep 0.3")
+    bp = dbg.breakpoint(L["work"], cond=lambda c: dbg.reg(WHO, c) == 1, kernel=False)
+    dbg.wait(30)
+    plain, cut = dbg._step_cpu, []
+
+    def step_cpu(cpu):          # main loop thread: the vCPU has not run when the stop comes
+        plain(cpu)
+        if len(cut) % 2 == 0:
+            panda.libpanda.panda_stop(RUN_STATE_DEBUG)
+        cut.append(1)
+    dbg._step_cpu = step_cpu
+    try:
+        first = [i.addr for i in dbg.insns(n=2)]
+        other = dbg.breakpoint(first[1], kernel=False)
+        s1, s2 = dbg.step(), dbg.step()
+    finally:
+        dbg._step_cpu = plain
+    C.check("a step that ran nothing is taken again", s1.pc == first[1] and
+            s2.kind is StopKind.STEP and s2.pc != first[1], (list(map(hex, first)), s1, s2))
+    C.check("so is one onto a breakpoint", s1.kind is StopKind.BREAKPOINT and other.hits == 1 and
+            bp.hits == 1, (s1.kind, other, bp))
+    bp.delete()
+    other.delete()
+    dbg.cont()
+    agent.run("killall stepover")
+
+
 def moving(dbg, ksym):
     """Threads that go from vCPU to vCPU (mwork)."""
     from pandare2.dbg import StopKind
@@ -462,8 +492,8 @@ def drive():
         m.revert(panda, agent)
         _, o = agent.run(f"grep ' {KSYM}$' /proc/kallsyms")
         _, mover = agent.run(f"grep ' {KSYM.replace('read', 'sched_setaffinity')}$' /proc/kallsyms")
-        for part, args in ((user, ()), (arriving, ()), (moving, (int(mover.split()[0], 16),)),
-                           (kernel, (int(o.split()[0], 16),))):
+        for part, args in ((user, ()), (arriving, ()), (nothing_ran, ()),
+                           (moving, (int(mover.split()[0], 16),)), (kernel, (int(o.split()[0], 16),))):
             t0 = time.monotonic()
             part(panda.dbg, *args)
             print(f"{part.__name__}: {time.monotonic() - t0:.1f} s", flush=True)
