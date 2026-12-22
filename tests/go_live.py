@@ -120,6 +120,7 @@ def save(panda, seen, work, syms):
                 break
             dbg.cont()
         seen["save"] = seen["save"] or refused(panda.save_point, "point")   # replaces the first
+        seen["number"] = refused(panda.save_point, "1")
         seen["go_live"] = refused(panda.go_live, "root")
         seen["at"] = panda.rr_get_guest_instr_count()
         seen.update(state(panda))
@@ -305,6 +306,8 @@ def main():
             any(b and "disk request" in b for b in sav.get("busy", [])),
         "go_live in a replay is refused": "replaying" in (sav.get("go_live") or ""),
         "a save at a sync in the replay works, twice under one name": bool(sav) and sav.get("save", "") is None,
+        "a name that is a number is refused: QEMU would take another snapshot's disk":
+            "number" in (sav.get("number") or ""),
         "the replay with the saves ends as the one without":
             bool(plain) and [sav.get(k) for k in ("icount", "n", "digest")] == [plain.get(k) for k in ("icount", "n", "digest")],
         "the point is before the replay's end": 0 < sav.get("at", 0) < sav.get("icount", 0),

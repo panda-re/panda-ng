@@ -150,6 +150,9 @@ finding becomes a recording that shows its cause.
   replays.
 - Connections that the guest had to the outside are gone: their other end was in the recording.
 - The snapshot lives in the image the replay ran on; let the replay's process end first.
+- A snapshot's name can't be only digits: QEMU takes a number for the snapshot's place in the image.
+- QEMU's own `replay_seek` loads the nearest snapshot in the image by instruction count, whichever
+  recording it was saved in. Seek only in an image that has the snapshots of one recording.
 - `go_live` also loads a recording's start snapshot (`rr-<name>`) and any other snapshot.
 
 `tests/go_live.py` checks all of this on x86_64, aarch64 and riscv64, and that a replay with a save

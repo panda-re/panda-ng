@@ -514,6 +514,11 @@ def _check_snapshot_name(name):
     # QEMU's monitor splits its command line at white space; '/' starts a format, '"' a string
     if not re.fullmatch(r"[\w.+:@-]+", name or "") or name[0] == "-":
         raise ValueError(f"snapshot name {name!r}: use letters, digits and _ . + : @ -")
+    # QEMU looks up a disk's snapshot by its number first: "2" would load RAM from the snapshot of
+    # that name and the disk from the image's second one
+    if name.isdigit():
+        raise ValueError(f"snapshot name {name!r}: QEMU takes a number for the snapshot's place in the image; "
+                         "add a letter")
 
 
 def _run_claim(panda):
@@ -3334,10 +3339,11 @@ class Panda(TaintMixin):
         if nothing had been saved. During run(), from a blocking function.
 
         Args:
-            name (str): the snapshot. One that has this name is replaced.
+            name (str): the snapshot, not only digits. One that has this name is replaced.
             timeout (float): seconds
 
         Raises:
+            ValueError: a name that the monitor or QEMU would misread
             RuntimeError: not saved; the message has QEMU's reason. In a recording or a replay
                 "right now" means that a disk request is on its way: go on a little (another
                 breakpoint, a few steps) and save there.
@@ -3365,7 +3371,7 @@ class Panda(TaintMixin):
             timeout (float): seconds for the load
 
         Raises:
-            ValueError: the image has no such snapshot
+            ValueError: the image has no such snapshot, or save_point() refuses the name
             RuntimeError: this process is recording or replaying, or the snapshot doesn't load in
                 this machine (the message has the reason). After a failed load the VM stays stopped.
         '''
