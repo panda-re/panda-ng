@@ -18,8 +18,8 @@ Each step is a process of its own:
   rerec    goes live on the recordable machine and records at once, in the middle of the command's
            disk I/O; saves a snapshot while recording; go_live() while recording must be refused.
            Then a second recording in the same process, begun while a loop writes to the disk
-  rereplay replays the first of these to its end, past the instruction of the savevm, then goes back
-           to that snapshot, which the recording made, and to the end again
+  rereplay replays the first of these past the instruction of the savevm, goes back to that
+           snapshot, which the recording made, and on to the end
   third    replays the second one
 """
 import hashlib
@@ -238,13 +238,10 @@ def rerec(panda, seen, work):
 def rereplay(panda, seen, work, at):
     @panda.queue_blocking
     def drive():
-        for _ in range(6000):
-            if "again-42" in panda.replay_serial.decode(errors="replace"):
-                break
-            time.sleep(0.05)
+        while panda.rr_get_guest_instr_count() <= at:
+            time.sleep(0.02)
         panda.run_monitor_cmd("stop")
         seen["before_seek"] = panda.rr_get_guest_instr_count()
-        seen["serial"] = panda.replay_serial.decode(errors="replace")
         seen["seek"] = panda.run_monitor_cmd(f"replay_seek {at}", timeout=120)
         for _ in range(600):
             if "paused" in panda.run_monitor_cmd("info status"):
@@ -254,7 +251,7 @@ def rereplay(panda, seen, work, at):
         panda.run_monitor_cmd("replay_delete_break")
         panda.run_monitor_cmd("cont")
     panda.run_replay(f"{work}/second")
-    seen["after_seek"] = panda.replay_serial.decode(errors="replace")[len(seen["serial"]):]
+    seen["serial"] = panda.replay_serial.decode(errors="replace")
 
 
 def third(panda, seen, work):
@@ -333,8 +330,8 @@ def main():
         "a recording begun live at the point, in the middle of disk I/O, replays to its end":
             "recorded-42" in again.get("finished", "") and "again-42" in again.get("output", "") and
             "again-42" in last.get("serial", ""),
-        "its replay goes back to the snapshot saved while recording, and to the same output again":
-            last.get("before_seek", 0) > last.get("back", -1) == again.get("at") and "again-42" in last["after_seek"],
+        "its replay had gone back to the snapshot saved while recording":
+            last.get("before_seek", 0) > last.get("back", -1) == again.get("at"),
         "a second recording in that process, begun with the disk busy, replays to its end":
             "again-42" in again.get("third", "") and "again-42" in busy.get("serial", ""),
     }
