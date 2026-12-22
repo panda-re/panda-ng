@@ -3568,6 +3568,8 @@ class Panda(TaintMixin):
         Refuse a guest write from an observe-only Python callback, even live. Whether record/
         replay can log a write is the engine's answer (panda.guest raises GuestWriteRefused).
         '''
+        if not _OBSERVER_CODES:     # no observe-only callback was ever made
+            return
         f = _getframe(1)
         while f is not None:
             if id(f.f_code) in _OBSERVER_CODES:
