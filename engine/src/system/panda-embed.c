@@ -12,7 +12,9 @@
 #include "system/hw_accel.h"
 #include "system/runstate.h"
 #include "migration/snapshot.h"
+#include "qemu/lockable.h"
 #include "qemu/main-loop.h"
+#include "qemu/queue.h"
 #include "qemu/aio.h"
 #include "exec/gdbstub.h"
 #include "monitor/monitor-internal.h"
@@ -428,15 +430,31 @@ panda_handle_qmp(const char *command, const char *args, char **result)
  * monitor_qapi_event_emit() does, and hands the event to each QMP monitor's
  * emit_event, which skips a monitor still negotiating capabilities. These
  * events are never rate-limited or coalesced.
+ *
+ * Bottom halves scheduled close together run newest first (aio_bh_enqueue()
+ * pushes at the list's head), so the events wait in a queue of their own, which
+ * one bottom half empties. The lock covers only the queue: it is a leaf, taken
+ * with or without the BQL.
  */
 typedef struct PandaQmpEventReq {
     char *name;
     char *data_json;
+    QSIMPLEQ_ENTRY(PandaQmpEventReq) next;
 } PandaQmpEventReq;
 
-static void panda_qmp_emit_event_bh(void *opaque)
+typedef QSIMPLEQ_HEAD(, PandaQmpEventReq) PandaQmpEventQueue;
+
+static QemuMutex panda_qmp_events_lock;
+static PandaQmpEventQueue panda_qmp_events =
+    QSIMPLEQ_HEAD_INITIALIZER(panda_qmp_events);
+
+static void __attribute__((constructor)) panda_qmp_events_init(void)
 {
-    PandaQmpEventReq *req = opaque;
+    qemu_mutex_init(&panda_qmp_events_lock);
+}
+
+static void panda_qmp_send_event(PandaQmpEventReq *req)
+{
     QObject *data = NULL;
     QDict *event = NULL;
     Error *err = NULL;
@@ -483,11 +501,27 @@ out:
     g_free(req);
 }
 
+static void panda_qmp_events_bh(void *opaque)
+{
+    PandaQmpEventQueue batch = QSIMPLEQ_HEAD_INITIALIZER(batch);
+    PandaQmpEventReq *req;
+
+    /* An event queued from here on finds the queue empty and schedules again */
+    WITH_QEMU_LOCK_GUARD(&panda_qmp_events_lock) {
+        QSIMPLEQ_CONCAT(&batch, &panda_qmp_events);
+    }
+    while ((req = QSIMPLEQ_FIRST(&batch))) {
+        QSIMPLEQ_REMOVE_HEAD(&batch, next);
+        panda_qmp_send_event(req);
+    }
+}
+
 /*
  * Emit a QMP event named @name to every QMP monitor, with @data_json (a JSON
  * object, or NULL/"" for none) as its "data". Safe from any thread, a vCPU in a
  * hypercall handler included: the work runs in a main-loop bottom half, so the
  * caller needs no BQL and doesn't wait on the parse or the monitor write.
+ * Events are sent in the order the calls queued them.
  * Fire-and-forget: an empty name or a payload that isn't a JSON object is
  * reported on stderr and dropped. A name can collide with a built-in event.
  */
@@ -495,6 +529,7 @@ void __attribute__((visibility("default")))
 panda_qmp_emit_event(const char *name, const char *data_json)
 {
     PandaQmpEventReq *req;
+    bool was_empty;
 
     if (!name || !name[0]) {
         error_report("panda: dropping a QMP event with no name");
@@ -503,5 +538,11 @@ panda_qmp_emit_event(const char *name, const char *data_json)
     req = g_new0(PandaQmpEventReq, 1);
     req->name = g_strdup(name);
     req->data_json = g_strdup(data_json);
-    aio_bh_schedule_oneshot(qemu_get_aio_context(), panda_qmp_emit_event_bh, req);
+    WITH_QEMU_LOCK_GUARD(&panda_qmp_events_lock) {
+        was_empty = QSIMPLEQ_EMPTY(&panda_qmp_events);
+        QSIMPLEQ_INSERT_TAIL(&panda_qmp_events, req, next);
+    }
+    if (was_empty) {
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), panda_qmp_events_bh, NULL);
+    }
 }
