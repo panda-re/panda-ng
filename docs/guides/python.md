@@ -549,6 +549,8 @@ def session():
 - `Stop.kind` is a `pandare2.dbg.StopKind` (`BREAKPOINT`, `CALLBACK`, `STEP`, `INTERRUPT`,
   `EXTERNAL`); `Stop.breakpoints` has every breakpoint that hit, `Stop.hit_ids` their ids. A
   breakpoint's `id` is the number the shorthand uses; `dbg.breakpoints` lists them.
+  `Stop.callbacks` has the reasons that callbacks gave `stop()`, `Stop.threads` the Python threads
+  whose step or `interrupt()` made the stop.
 - `interrupt()` stops the VM from another thread (`reason` is `"interrupt"`); `Stop.cpu` is a vCPU
   that was not idle, if there is one. It also ends a `step(n)`, `next()` or `finish()` that
   another thread is in.
@@ -654,7 +656,9 @@ panda.run()
   number.
 - The debug console is `dbg.repl()`'s prompt: Python, and the shorthand.
 - One client at a time. When it disconnects, or its connection is lost, its breakpoints are
-  deleted and the VM runs on, unless it was at a stop when the client attached. It can attach again.
+  deleted and the VM runs on. The VM stays stopped if it was at a stop when the client attached, or
+  is at one that is not the client's alone: a script's breakpoint, `dbg.stop()`, step or
+  `interrupt()`, or an attached gdb's. A client can attach again.
 - Under KVM there are no breakpoints, step over or step out.
 
 **Whoever can connect can run Python in the process, as you.** The server listens on loopback
