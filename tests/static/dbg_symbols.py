@@ -15,8 +15,10 @@ import random
 import struct
 import sys
 import tempfile
+import time
 import types
 import unittest
+import zlib
 
 PANDA_TEST = dict(area="debugger", tier="static")
 
@@ -314,6 +316,49 @@ class Pieces(unittest.TestCase):
                 self.assertIsNone(dbgelf.Elf(data=data).lines.at(0x1000))
             except dbgelf.Bad:
                 pass
+
+    def test_ends(self):
+        """What a guest can write to keep a reader busy: each ends soon, whatever it answers."""
+        def ask(question):
+            start = time.monotonic()
+            try:
+                question()
+            except dbgelf.Bad:
+                pass
+            self.assertLess(time.monotonic() - start, 5)
+        u64s = lambda *v: struct.pack(f"<{len(v)}Q", *v)       # noqa: E731
+        # a GNU hash chain through 256 MB of zeros
+        dynamic = u64s(5, 0x5000, 6, 0x4000, 10, 100, 0x6ffffef5, 0x3000, 0, 0)
+        data = make({}, [(1, 4, 0, bytes(4096)), (2, 4, 0x2000, dynamic)])
+        pages = {0: data[:4096], 0x2000: dynamic, 0x3000: struct.pack("<5I", 1, 1, 0, 0, 1)}
+        ask(lambda: dbgelf.Elf.image(lambda at, n: pages[at][:n] if at in pages else
+                                     bytes(n) if at + n <= 256 << 20 else b"", 0).symbols)
+        # 60000 note segments that lead to the same notes
+        notes = {0: make({}, [(1, 4, 0, b"")] + [(4, 4, 1 << 20, b"")] * 2000)[:64 + 56 * 2001]}
+        head = bytearray(notes[0])
+        for i in range(1, 2001):
+            struct.pack_into("<QQ", head, 64 + 56 * i + 32, 65536, 65536)
+        ask(lambda: dbgelf.Elf.image(lambda at, n: bytes(head[at:at + n]) if at < 1 << 20 else bytes(n), 0).build_id)
+        # names: all the same, and each the rest of a long string
+        ask(lambda: dbgelf.SymbolTable([(16 * i, 6, 16, "a") for i in range(200000)], False).named("a"))
+        rows = b"".join(sym(1 + i, 0x1000 + i) for i in range(50000))
+        for text in (b"a" * 60000, b"a" * (1 << 20)):
+            ask(lambda: dbgelf.Elf(data=make({".symtab": (2, rows, 2), ".strtab": (3, b"\0" + text + b"\0", 0)})).symbols)
+        # frame instructions: rules for many registers, remembered many times; a number without an end
+        cfi = dbgelf.Cfi(dbgelf.Elf(data=FILES["x86_64"]))
+        rules = b"".join(b"\x08" + bytes([128 | i & 127, 128 | i >> 7 & 127, i >> 14]) for i in range(20000))
+        for code in (rules + b"\x0a" * 20000, b"\x08" + b"\x80" * (1 << 20)):
+            ask(lambda: cfi._run(dbgelf.Cie(1, -8, 16, 0, False, (b"\x0c\x07\x08", False)), 0, 9, code, 5))
+        # line tables: file names of no bytes, units that share a long range list, a small section that
+        # says it is a large one
+        ask(lambda: dbgelf.Elf(data=with_lines(files=b"\0\0\0" + b"\xff" * 8 + b"\x7f")).lines.at(0x1000))
+        unit = block(struct.pack("<HIB", 4, 0, 8) + b"\1" + struct.pack("<IQI", 0, 0, 0))
+        ranges = b"".join(u64s(16 * i + 16, 16 * i + 24) for i in range(50000)) + bytes(16)
+        ask(lambda: dbgelf.Elf(data=with_lines(
+            info=unit * 2000, abbrev=b"\1\x11\0\x10\x17\x11\1\x55\x17\0\0\0", debug_ranges=ranges)).lines.at(0x1000))
+        bomb = struct.pack("<IIQQ", 1, 0, 1 << 28, 1) + zlib.compress(bytes(1 << 28), 1)[:1000]
+        with self.assertRaises(dbgelf.Bad):
+            dbgelf.Elf(data=compressed(with_lines(debug_str=bomb), ".debug_str")).section(".debug_str")
 
 
 if __name__ == "__main__":

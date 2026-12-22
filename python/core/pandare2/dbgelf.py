@@ -18,7 +18,9 @@ Segment = namedtuple("Segment", "type flags offset vaddr filesz memsz")
 Section = namedtuple("Section", "name type flags addr offset size link entsize")
 
 PT_LOAD, PT_DYNAMIC, PT_NOTE, PT_EH_FRAME = 1, 2, 4, 0x6474e550
-_MAX_ENTRY = 1 << 20        # one CIE or FDE
+_MAX_ENTRY = 1 << 20        # one FDE
+_MAX_CIE = 1 << 12
+_MAX_NAME = 1 << 16
 
 
 class Bad(ValueError):
@@ -141,13 +143,19 @@ class Elf:
             form = self.order + ("IIQQ" if self.is64 else "III")
             head = struct.unpack_from(form, data)
             body = data[struct.calcsize(form):]
+            size = head[2 if self.is64 else 1]
+            if size > 200 * len(body) + (1 << 20):
+                raise Bad(f"{name}: {len(body)} compressed bytes can't be {size}")
             if head[0] == 1:
-                return zlib.decompress(body)
+                return zlib.decompressobj().decompress(body, size) if size else b""
             try:
                 from compression import zstd            # Python 3.14
             except ImportError:
                 raise Bad(f"{self.path}: {name} is compressed with zstd, which this Python lacks") from None
-            return zstd.decompress(body)
+            try:
+                return zstd.ZstdDecompressor().decompress(body, size)
+            except zstd.ZstdError as e:
+                raise Bad(f"{name}: {e}") from None
         return data
 
     @property
@@ -159,7 +167,8 @@ class Elf:
     @_guarded
     def build_id(self):
         '''The build id in hex, or None.'''
-        notes = [self.read(s.vaddr, min(s.filesz, 65536)) for s in self.segments if s.type == PT_NOTE]
+        notes = [self.read(s.vaddr, min(s.filesz, 65536)) for s in
+                 [s for s in self.segments if s.type == PT_NOTE][:16]]
         if self._data is not None:
             notes += [self._data[s.offset:s.offset + s.size] for s in self.sections.values()
                       if s.name == ".note.gnu.build-id" and s.type == 7]
@@ -201,15 +210,15 @@ class Elf:
     def dynamic(self):
         '''{tag: value} of the dynamic section.'''
         out = {}
-        for s in self.segments:
-            if s.type == PT_DYNAMIC:
-                size = 2 * self.word
-                raw = self.read(s.vaddr, min(s.memsz, 4096))
-                for tag, value in struct.iter_unpack(self.order + ("qQ" if self.is64 else "iI"),
-                                                     raw[:len(raw) // size * size]):
-                    if tag == 0:
-                        break
-                    out.setdefault(tag, value)
+        s = next((s for s in self.segments if s.type == PT_DYNAMIC), None)
+        if s is not None:
+            size = 2 * self.word
+            raw = self.read(s.vaddr, min(s.memsz, 4096))
+            for tag, value in struct.iter_unpack(self.order + ("qQ" if self.is64 else "iI"),
+                                                 raw[:len(raw) // size * size]):
+                if tag == 0:
+                    break
+                out.setdefault(tag, value)
         return out
 
     def _memory_symbols(self):
@@ -252,14 +261,17 @@ class Elf:
         last = max(struct.unpack(f"{self.order}{buckets}I", raw), default=0)
         if last < first:
             return first
-        at += 4 * buckets
-        while True:                                             # to the end of the last chain
-            raw = self.read(at + 4 * (last - first), 4)
+        at += 4 * buckets + 4 * (last - first)
+        while last < 1 << 20:                                   # to the end of the last chain
+            raw = self.read(at, 4096 - at % 4096 & ~3 or 4096)
+            for value, in struct.iter_unpack(self.order + "I", raw[:len(raw) & ~3]):
+                last += 1
+                if value & 1:
+                    return last
             if len(raw) < 4:
                 return None
-            last += 1
-            if struct.unpack(self.order + "I", raw)[0] & 1:
-                return last
+            at += len(raw) & ~3
+        return None
 
     def _sparse(self, vaddr, n):
         out = bytearray(n)
@@ -276,6 +288,7 @@ class Elf:
     def _parse_symbols(self, data, strings):
         '''(rows, Thumb functions' addresses) for a SymbolTable.'''
         out, thumb = [], set()
+        room = 4 * len(strings) + _MAX_NAME         # long names have their own bytes, mostly
         size = 24 if self.is64 else 16
         for row in struct.iter_unpack(self.order + ("IBBHQQ" if self.is64 else "IIIBBH"),
                                       data[:len(data) // size * size]):
@@ -287,6 +300,10 @@ class Elf:
             if not shndx or shndx == 0xfff1 or kind not in (0, 1, 2, 10) or not name:
                 continue
             text = _string(strings, name)
+            if len(text) > 64 or not text and strings[name:name + 1] > b"\0":     # one without an end
+                room -= len(text) or _MAX_NAME
+            if room < 0:
+                raise Bad("its symbols' names overlap")
             if not text or text[0] == "$" and (len(text) == 2 or text[2:3] == "."):     # mapping symbols
                 continue
             if self.machine == 40 and kind == 2 and value & 1:
@@ -348,12 +365,11 @@ class SymbolTable:
             self._names = {}
             for i, r in enumerate(self.rows):
                 self._names.setdefault(r[3], []).append(i)
-        out = []
+        out = {}
         for i in self._names.get(name, ()):
             start, _, size, name = self.rows[i]
-            if start not in [s.addr for s in out]:
-                out.append(Sym(start, size, name, start in self._thumb))
-        return out
+            out.setdefault(start, Sym(start, size, name, start in self._thumb))
+        return list(out.values())
 
 
 def note_build_id(data, order="<"):
@@ -370,7 +386,7 @@ def note_build_id(data, order="<"):
 
 
 def _string(data, at):
-    end = data.find(b"\0", at)
+    end = data.find(b"\0", at, at + _MAX_NAME)
     return data[at:end].decode("utf-8", "replace") if end >= 0 else ""
 
 
@@ -399,6 +415,8 @@ class Reader:
             shift += 7
             if b < 128:
                 return out
+            if shift > 700:
+                raise Bad("a number does not end")
 
     def sleb(self):
         out = shift = 0
@@ -408,6 +426,8 @@ class Reader:
             shift += 7
             if b < 128:
                 return out - (1 << shift) if b & 64 else out
+            if shift > 700:
+                raise Bad("a number does not end")
 
     def take(self, n):
         raw = self.data[self.at:self.at + n]
@@ -446,9 +466,8 @@ class Cfi:
         self._cies = {}
         self._table = None          # .eh_frame_hdr: (address, count)
         self._scanned = None        # else sorted [(start, end, source, offset of the FDE)]
-        for s in elf.segments:
-            if s.type == PT_EH_FRAME:
-                self._table = self._header(s.vaddr)
+        for s in [s for s in elf.segments if s.type == PT_EH_FRAME][:1]:
+            self._table = self._header(s.vaddr)
 
     def _header(self, at):
         raw = self.elf.read(at, 32)
@@ -550,10 +569,13 @@ class Cfi:
     def _cie(self, read, at, eh):
         key = at, eh
         if key in self._cies:
+            if self._cies[key] is None:
+                raise Bad("bad frame entry")
             return self._cies[key]
+        self._cies[key] = None                  # until it is read: many entries can lead to a bad one
         r = Reader(read(at, 12), 0, self.elf.order, self.elf.word)
         size, offset = r.length()
-        if not 0 < size < _MAX_ENTRY:
+        if not 0 < size < _MAX_CIE:
             raise Bad("bad frame entry")
         where = at + r.at
         r = Reader(read(where, size), 0, self.elf.order, self.elf.word)
@@ -651,6 +673,8 @@ class Cfi:
                 reg = r.uleb()
                 rules[reg] = "register", r.uleb()
             elif op == 10:
+                if len(stack) > 64 or len(rules) > 512:
+                    raise Bad("frame instructions")
                 stack.append((state[0], dict(rules), state[2]))
             elif op == 11:
                 if not stack:
@@ -791,11 +815,21 @@ class Lines:
         self._ranges = None         # sorted [(start, end, unit's index)]
         self._programs = {}         # unit's index -> (file names, sequences)
         self._files = None          # base name -> {unit's index}
+        self._room = None           # how many bytes may still be read, see _spend()
 
     def _section(self, name):
         if name not in self._data:
             self._data[name] = self.elf.section(name)
         return self._data[name]
+
+    def _spend(self, n):
+        '''Each unit has data of its own. Where many lead to the same, reading it for each has no end.'''
+        if self._room is None:
+            self._room = (1 << 20) + 4 * sum(len(self._section(".debug_" + name)) for name in
+                                             ("info", "abbrev", "line", "ranges", "rnglists"))
+        self._room -= n
+        if self._room < 0:
+            raise Bad("line information that overlaps")
 
     @_guarded
     def at(self, addr):
@@ -851,9 +885,11 @@ class Lines:
         if self._units is not None:
             return
         units, ranges = [], []
+        self._units, self._ranges = units, []       # none, if this raises: it would each time
         info = self._section(".debug_info")
         at = 0
         while at + 11 <= len(info):
+            self._spend(0)
             r = Reader(info, at, self.elf.order, self.elf.word)
             size, offset = r.length()
             end = r.at + size
@@ -890,6 +926,7 @@ class Lines:
                 return None
             a.uleb(), a.u(1)
             while True:
+                self._spend(2)
                 name, form = a.uleb(), a.uleb()
                 if form == 0x21:
                     a.sleb()
@@ -904,6 +941,7 @@ class Lines:
             const = a.sleb() if form == 0x21 else None
             if not name and not form:
                 break
+            self._spend(2)
             attrs[name] = form, const if form == 0x21 else self._form(r, form, offset, word, version, start)
         if 0x10 not in attrs:                   # DW_AT_stmt_list
             return None
@@ -916,7 +954,7 @@ class Lines:
             if form in _STRX and v is not None:
                 at = bases.get("str", 8 if offset == 4 else 16) + v * offset
                 raw = self._section(".debug_str_offsets")[at:at + offset]
-                return _string(self._section(".debug_str"), self._int(raw))
+                return self._text(".debug_str", self._int(raw))
             return ""
 
         def address(k):
@@ -945,6 +983,12 @@ class Lines:
     def _int(self, raw):
         return int.from_bytes(raw, "little" if self.elf.order == "<" else "big")
 
+    def _text(self, section, at):
+        text = _string(self._section(section), at)
+        if len(text) > 256:
+            self._spend(len(text))
+        return text
+
     def _form(self, r, form, offset, word, version, start=0):
         '''An attribute's value: a number, a str, bytes, or None.'''
         if form in _FIXED:
@@ -954,7 +998,7 @@ class Lines:
         if form == 0x08:
             return r.string()
         if form in (0x0e, 0x1f):                # strp, line_strp
-            return _string(self._section(".debug_str" if form == 0x0e else ".debug_line_str"), r.u(offset))
+            return self._text(".debug_str" if form == 0x0e else ".debug_line_str", r.u(offset))
         if form == 0x17:                        # sec_offset
             return r.u(offset)
         if form in (0x0f, 0x15, 0x1a, 0x1b, 0x22, 0x23, 0x1f01, 0x1f02):
@@ -986,6 +1030,7 @@ class Lines:
         out, r = [], Reader(self._section(".debug_ranges"), at, self.elf.order, word)
         while True:
             lo, hi = r.u(word), r.u(word)
+            self._spend(2 * word)
             if lo == hi == 0:
                 return out
             if lo == (1 << 8 * word) - 1:
@@ -1000,6 +1045,7 @@ class Lines:
             i = addrs + r.uleb() * word
             return self._int(self._section(".debug_addr")[i:i + word])
         while (kind := r.u(1)) != 0:
+            self._spend(2)
             if kind == 1:
                 base = indexed()
             elif kind == 2:
@@ -1059,19 +1105,28 @@ class Lines:
             # version 5 names the compilation directory itself, which can be relative
             above = "" if version == 5 and where == dirs[0] else root
             names[i] = os.path.normpath(os.path.join(above, where, f))
+            if len(names[i]) > 1024:
+                self._spend(len(names[i]))
+        self._spend(r.at - unit.line_offset)
         return (Reader(self._section(".debug_line"), program, self.elf.order, word), names, end,
                 min_insn, stmt, line_base, line_range, lengths)
 
     def _entries(self, r, offset, word):
         forms = [(r.uleb(), r.uleb()) for _ in range(r.u(1))]
-        return [{kind: self._form(r, form, offset, word, 5) for kind, form in forms}
-                for _ in range(r.uleb())]
+        out = []
+        for _ in range(r.uleb()):
+            at = r.at
+            out.append({kind: self._form(r, form, offset, word, 5) for kind, form in forms})
+            if r.at == at:
+                raise Bad("file names without data")
+        return out
 
     def _program(self, i):
         '''(file names, [(start, end, addresses, rows)]): rows are (address, file, line, is_stmt).'''
         if i in self._programs:
             return self._programs[i]
         r, names, end, min_insn, default, line_base, line_range, lengths = self._header(self._units[i])
+        self._spend(end - r.at)
         sequences, rows = [], []
         addr, file, line, stmt = 0, 1, 1, default
         while r.at < end:
