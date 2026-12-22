@@ -151,8 +151,12 @@ finding becomes a recording that shows its cause.
 - Connections that the guest had to the outside are gone: their other end was in the recording.
 - The snapshot lives in the image the replay ran on; let the replay's process end first.
 - A snapshot's name can't be only digits: QEMU takes a number for the snapshot's place in the image.
-- QEMU's own `replay_seek` loads the nearest snapshot in the image by instruction count, whichever
-  recording it was saved in. Seek only in an image that has the snapshots of one recording.
+  `root` and `rr-...` are refused too: they are the booted guest and the start of a recording.
+- QEMU's own `replay_seek` goes back to the nearest snapshot that was saved in the same recording or a
+  replay of it. An image can have several recordings. Points that an engine from before this check
+  saved are not used.
+- On x86, a point recorded on a host with another TSC rate needs `capabilities=["record"]`, which
+  keeps the recording's rate; without it `go_live` raises.
 - `go_live` also loads a recording's start snapshot (`rr-<name>`) and any other snapshot.
 
 `tests/go_live.py` checks all of this on x86_64, aarch64 and riscv64, and that a replay with a save

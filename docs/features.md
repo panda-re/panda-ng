@@ -366,7 +366,7 @@ process (`go_live`), which goes on from that instruction.
 - `tests/static/replay_bh.py`: CI (flake check)
 - `tests/static/replay_conflicts.py`: CI (flake check)
 
-**Engine patches:** 0024-0027, 0029, 0036-0039, 0049-0051, 0065-0067, 0071-0072, 0083-0084, 0087-0089, 0094-0096, 0098-0100, 0112, 0116-0117, 0120, 0127-0130 ([series](reference/patches.md))
+**Engine patches:** 0024-0027, 0029, 0036-0039, 0049-0051, 0065-0067, 0071-0072, 0083-0084, 0087-0089, 0094-0096, 0098-0100, 0112, 0116-0117, 0120, 0127-0132 ([series](reference/patches.md))
 
 <a id="recorded-ram-effects"></a>
 ## Recorded analysis RAM and register effects

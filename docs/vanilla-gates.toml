@@ -2122,6 +2122,34 @@ required_action = "Explicit vanilla must select upstream's load, which announces
 vanilla_verified = false
 
 [[patch]]
+id = "0131"
+file = "engine/patches/11.1.2/0131-replay-go-back-only-to-snapshots-of-the-same-recordi.patch"
+sha256 = "c562153e0faf38b37569086e1bcc9693486b91039ffe2f67d09bda7713b9a1f0"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["block/qcow2-snapshot.c", "include/block/snapshot.h", "include/system/replay.h", "migration/savevm.c", "replay/replay-debugging.c", "replay/replay-snapshot.c", "replay/stubs-system.c"]
+functions = ["replay_recording_id", "replay_find_nearest_snapshot", "replay_seek", "set_rr_recording", "get_rr_recording"]
+hunk_contexts = ["static int find_snapshot_by_id_or_name(BlockDriverState *bs,", "int qcow2_snapshot_create(BlockDriverState *bs, QEMUSnapshotInfo *sn_info)", "int qcow2_snapshot_list(BlockDriverState *bs, QEMUSnapshotInfo **psn_tab)", "typedef struct QEMUSnapshotInfo {", "void replay_permit_load(bool permit);", "static bool do_save_snapshot(const char *name, bool overwrite,", "static char *replay_find_nearest_snapshot(int64_t icount,", "static void replay_seek(int64_t icount, QEMUTimerCB callback, Error **errp)", "bool replay_can_save_snapshot(const char *name, Error **errp)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only a snapshot saved while recording or replaying gets the extra data in the qcow2 snapshot table; it is used only by a seek in a replay (replay_seek, reverse debugging)."
+required_action = "Explicit vanilla must select upstream's choice, the nearest of all snapshots, and write no extra data."
+vanilla_verified = false
+
+[[patch]]
+id = "0132"
+file = "engine/patches/11.1.2/0132-system-cpu-timers-measure-the-host-s-TSC-rate-on-req.patch"
+sha256 = "d72f34595bc501e67067e7703ce28379c44592c5cc735157b447b5716879d606"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["include/system/cpu-timers.h", "system/cpu-timers.c"]
+functions = ["cpu_timers_host_tsc_khz", "cpu_timers_vclock_tsc_init"]
+hunk_contexts = ["int64_t cpu_timers_vclock_tsc_khz(void);", "int64_t cpu_timers_vclock_tsc_dropped(void)", "void cpu_timers_vclock_tsc_init(void)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "The measurement x-tsc-vclock makes at startup, in a function of its own; panda/src/rr_control.c also calls it, only after the load of a snapshot whose rate this machine dropped."
+required_action = "None beyond refusing the caller in vanilla: nothing upstream calls it."
+vanilla_verified = false
+
+[[patch]]
 id = "0116"
 file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
 sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"

@@ -658,6 +658,17 @@ int panda_callback_status(void *plugin, panda_cb_type type, panda_cb *cb, PandaW
 */
 uint64_t rr_get_guest_instr_count_external(void);
 
+/**
+ * panda_loaded_tsc_khz_lost() - The TSC rate a loaded snapshot had and this machine doesn't.
+ * @host_khz: set to this host's rate, at which the guest's TSC runs instead
+ *
+ * A snapshot of a recordable machine names the rate of the host it was recorded on. A machine
+ * without the record capability can't keep that rate. Takes 20 ms when there is one.
+ *
+ * Return: the snapshot's rate in kHz if this host's differs from it by more than 1%, else 0.
+ */
+int64_t panda_loaded_tsc_khz_lost(int64_t *host_khz);
+
 
 /**
  * panda_virtual_memory_read_external() - Copy data from guest (virtual) memory into host buffer.

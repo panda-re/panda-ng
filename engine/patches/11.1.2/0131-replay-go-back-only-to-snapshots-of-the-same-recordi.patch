@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 17:21:40 -0500
+Subject: [PATCH] replay: go back only to snapshots of the same recording
+
+replay_seek and reverse debugging load the nearest snapshot at or before an
+instruction count.  They took it from all of the image's snapshots, but a
+count means nothing in another recording: with two recordings in an image, a
+seek in one could load a state of the other, and move the log to that
+snapshot's offset, without an error.
+
+A snapshot saved while recording or replaying now names its recording: by the
+time its start snapshot was saved, which old images have too.  The name is
+extra data in the qcow2 snapshot table, only on such snapshots; a build that
+doesn't know it keeps it.  A seek takes the start snapshot and those that
+name this recording, and says so when there is none.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ block/qcow2-snapshot.c    | 33 +++++++++++++++++++++++++++++++++
+ include/block/snapshot.h  |  1 +
+ include/system/replay.h   |  7 +++++++
+ migration/savevm.c        |  1 +
+ replay/replay-debugging.c | 14 ++++++++++++++
+ replay/replay-snapshot.c  | 15 +++++++++++++++
+ replay/stubs-system.c     |  4 ++++
+ 7 files changed, 75 insertions(+)
+
+diff --git a/block/qcow2-snapshot.c b/block/qcow2-snapshot.c
+index 8453ad73d10fb4e84d39de240b3f3a18ed42ed8b..09af7e0dcefa33ac2c45c5d041d4f0039e52f5be 100644
+--- a/block/qcow2-snapshot.c
++++ b/block/qcow2-snapshot.c
+@@ -633,6 +633,34 @@ static int find_snapshot_by_id_or_name(BlockDriverState *bs,
+     return find_snapshot_by_id_and_name(bs, NULL, id_or_name);
+ }
+ 
++/*
++ * Which recording a snapshot was saved in (QEMUSnapshotInfo.rr_recording),
++ * after the known extra data.  A build that does not know it keeps it.
++ */
++#define QCOW2_RR_RECORDING_MAGIC 0x72722d7265636f72ULL /* "rr-recor" */
++
++static void set_rr_recording(QCowSnapshot *sn, uint64_t id)
++{
++    uint64_t *extra = g_new(uint64_t, 2);
++
++    extra[0] = cpu_to_be64(QCOW2_RR_RECORDING_MAGIC);
++    extra[1] = cpu_to_be64(id);
++    sn->unknown_extra_data = extra;
++    sn->extra_data_size += 2 * sizeof(uint64_t);
++}
++
++static uint64_t get_rr_recording(const QCowSnapshot *sn)
++{
++    const uint8_t *extra = sn->unknown_extra_data;
++
++    if (sn->extra_data_size
++        != sizeof(QCowSnapshotExtraData) + 2 * sizeof(uint64_t)
++        || !extra || ldq_be_p(extra) != QCOW2_RR_RECORDING_MAGIC) {
++        return 0;
++    }
++    return ldq_be_p(extra + sizeof(uint64_t));
++}
++
+ /* if no id is provided, a new one is constructed */
+ int qcow2_snapshot_create(BlockDriverState *bs, QEMUSnapshotInfo *sn_info)
+ {
+@@ -668,6 +696,9 @@ int qcow2_snapshot_create(BlockDriverState *bs, QEMUSnapshotInfo *sn_info)
+     sn->vm_clock_nsec = sn_info->vm_clock_nsec;
+     sn->icount = sn_info->icount;
+     sn->extra_data_size = sizeof(QCowSnapshotExtraData);
++    if (sn_info->rr_recording) {
++        set_rr_recording(sn, sn_info->rr_recording);
++    }
+ 
+     /* Allocate the L1 table of the snapshot and copy the current one there. */
+     l1_table_offset = qcow2_alloc_clusters(bs, s->l1_size * L1E_SIZE);
+@@ -745,6 +776,7 @@ int qcow2_snapshot_create(BlockDriverState *bs, QEMUSnapshotInfo *sn_info)
+ fail:
+     g_free(sn->id_str);
+     g_free(sn->name);
++    g_free(sn->unknown_extra_data);
+     g_free(l1_table);
+ 
+     return ret;
+@@ -994,6 +1026,7 @@ int qcow2_snapshot_list(BlockDriverState *bs, QEMUSnapshotInfo **psn_tab)
+         sn_info->date_nsec = sn->date_nsec;
+         sn_info->vm_clock_nsec = sn->vm_clock_nsec;
+         sn_info->icount = sn->icount;
++        sn_info->rr_recording = get_rr_recording(sn);
+     }
+     *psn_tab = sn_tab;
+     return s->nb_snapshots;
+diff --git a/include/block/snapshot.h b/include/block/snapshot.h
+index 2316a43e2651ef0cb7ae041a12d8825fb6a85231..3a51e565b6326288e43d62d125a54e898cb5f893 100644
+--- a/include/block/snapshot.h
++++ b/include/block/snapshot.h
+@@ -44,6 +44,7 @@ typedef struct QEMUSnapshotInfo {
+     uint32_t date_nsec;
+     uint64_t vm_clock_nsec; /* VM clock relative to boot */
+     uint64_t icount; /* record/replay step */
++    uint64_t rr_recording; /* the recording it was saved in; 0: none or unknown */
+ } QEMUSnapshotInfo;
+ 
+ /*
+diff --git a/include/system/replay.h b/include/system/replay.h
+index 0ea003c39d2c18c1fb93677419940427548c0ee1..b1919a6a1c69beb656ac1d273001009600dbd112 100644
+--- a/include/system/replay.h
++++ b/include/system/replay.h
+@@ -219,6 +219,13 @@ void replay_permit_load(bool permit);
+  * that would replace it while recording or replaying.
+  */
+ bool replay_can_save_snapshot(const char *name, Error **errp);
++/**
++ * replay_recording_id:
++ *
++ * Identifies the active recording among those that have snapshots in the disk
++ * image: when its start snapshot was saved.  0: it has none.
++ */
++uint64_t replay_recording_id(void);
+ 
+ /**
+  * replay_check_timer_stall:
+diff --git a/migration/savevm.c b/migration/savevm.c
+index e5b789f4269cffaeaea19ea3b07b06f91b2cb2fe..153b84748b29f78d3f128efc49d0ef905332ed0f 100644
+--- a/migration/savevm.c
++++ b/migration/savevm.c
+@@ -3370,6 +3370,7 @@ static bool do_save_snapshot(const char *name, bool overwrite,
+     sn->vm_clock_nsec = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+     if (replay_mode != REPLAY_MODE_NONE) {
+         sn->icount = replay_get_current_icount();
++        sn->rr_recording = replay_recording_id();
+     } else {
+         sn->icount = -1ULL;
+     }
+diff --git a/replay/replay-debugging.c b/replay/replay-debugging.c
+index bb7d6f1265be25e4339081a4f04547bc17517507..38d92ca0089d366922d7d6f8d944b57eec4a6be8 100644
+--- a/replay/replay-debugging.c
++++ b/replay/replay-debugging.c
+@@ -143,6 +143,7 @@ static char *replay_find_nearest_snapshot(int64_t icount,
+     QEMUSnapshotInfo *nearest = NULL;
+     int rv;
+     int nb_sns, i;
++    uint64_t recording = replay_recording_id();
+ 
+     *snapshot_icount = -1;
+ 
+@@ -157,6 +158,14 @@ static char *replay_find_nearest_snapshot(int64_t icount,
+     }
+ 
+     for (i = 0; i < nb_sns; i++) {
++        /*
++         * An instruction count means nothing in another recording, and the
++         * image may have snapshots of several.
++         */
++        if (sn_tab[i].rr_recording != recording
++            && g_strcmp0(sn_tab[i].name, replay_snapshot)) {
++            continue;
++        }
+         rv = bdrv_all_has_snapshot(sn_tab[i].name, false, NULL, NULL);
+         if (rv < 0) {
+             return NULL;
+@@ -195,6 +204,11 @@ static void replay_seek(int64_t icount, QEMUTimerCB callback, Error **errp)
+             replay_load_snapshot(snapshot, errp);
+         }
+         g_free(snapshot);
++    } else if (icount < replay_get_current_icount()) {
++        error_setg(errp, "cannot go back to instruction %" PRId64 ": the disk "
++                   "image has no snapshot of this recording at or before it",
++                   icount);
++        return;
+     }
+     if (replay_get_current_icount() <= icount) {
+         replay_break(icount, callback, NULL);
+diff --git a/replay/replay-snapshot.c b/replay/replay-snapshot.c
+index 12063f94106806f52d56d57a406d6a9c78100b9a..f06b523927bdab5d99b06f4e8599e4dccfed979d 100644
+--- a/replay/replay-snapshot.c
++++ b/replay/replay-snapshot.c
+@@ -20,6 +20,7 @@
+ #include "migration/snapshot.h"
+ #include "qemu/timer.h"
+ #include "block/block_int.h"
++#include "block/snapshot.h"
+ 
+ static int replay_pre_save(void *opaque)
+ {
+@@ -301,6 +302,20 @@ bool replay_can_save_snapshot(const char *name, Error **errp)
+     return false;
+ }
+ 
++uint64_t replay_recording_id(void)
++{
++    BlockDriverState *bs = NULL;
++    QEMUSnapshotInfo sn;
++
++    if (replay_snapshot) {
++        bs = bdrv_all_find_vmstate_bs(NULL, false, NULL, NULL);
++    }
++    if (!bs || bdrv_snapshot_find(bs, &sn, replay_snapshot) < 0) {
++        return 0;
++    }
++    return sn.date_sec * NANOSECONDS_PER_SECOND + sn.date_nsec;
++}
++
+ bool replay_can_snapshot(void)
+ {
+     return replay_mode == REPLAY_MODE_NONE
+diff --git a/replay/stubs-system.c b/replay/stubs-system.c
+index 0a8d434adb0bad55a39659a94a76759d99bd1654..157f6dd5844415ab826856eddc8177ac9197875b 100644
+--- a/replay/stubs-system.c
++++ b/replay/stubs-system.c
+@@ -51,6 +51,10 @@ bool replay_can_save_snapshot(const char *name, Error **errp)
+ {
+     return true;
+ }
++uint64_t replay_recording_id(void)
++{
++    return 0;
++}
+ void replay_configure(struct QemuOpts *opts)
+ {
+ }

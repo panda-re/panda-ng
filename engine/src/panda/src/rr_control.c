@@ -27,6 +27,7 @@
 #include "panda/events-internal.h"
 #include "system/panda-embed.h"
 #include "system/replay-conflicts.h"
+#include "system/cpu-timers.h"
 #include "accel/tcg/cpu-loop.h"
 #include "exec/icount.h"
 #include "hw/core/cpu.h"
@@ -169,6 +170,18 @@ uint64_t rr_get_guest_instr_count_external(void)
         }
     }
     return replay_get_current_icount();
+}
+
+int64_t panda_loaded_tsc_khz_lost(int64_t *host_khz)
+{
+    int64_t lost = cpu_timers_vclock_tsc_dropped();
+
+    *host_khz = 0;
+    if (!lost) {
+        return 0;
+    }
+    *host_khz = cpu_timers_host_tsc_khz();
+    return ABS(lost - *host_khz) * 100 > *host_khz ? lost : 0;
 }
 
 int panda_record_begin(const char *name, const char *snapshot)

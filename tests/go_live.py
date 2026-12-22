@@ -19,7 +19,8 @@ Each step is a process of its own:
            disk I/O; saves a snapshot while recording; go_live() while recording must be refused.
            Then a second recording in the same process, begun while a loop writes to the disk
   rereplay replays the first of these past the instruction of the savevm, goes back to that
-           snapshot, which the recording made, and on to the end
+           snapshot, which the recording made, and on to the end. On the way it goes back to two
+           instructions whose nearest snapshots in the image are the first recording's
   third    replays the second one
 """
 import hashlib
@@ -40,6 +41,7 @@ PANDA_TEST = dict(area="rr", tier="guest", fixture="cloud-debian-13",
 
 COMMAND = ("ls -R /usr/share/doc | wc -l; echo point > /root/f; sync; sync; sync; sync; sync; sync; "
            "sleep 1; cat /root/f; echo recorded-$((6*7))")
+LOW = 60_000_000        # an instruction count early in the second recording, before the first one's point
 AGAIN = "ls -R /usr/lib | wc -l; echo again > /root/g; sync; cat /root/g; echo again-$((6*7))"
 
 
@@ -121,6 +123,7 @@ def save(panda, seen, work, syms):
             dbg.cont()
         seen["save"] = seen["save"] or refused(panda.save_point, "point")   # replaces the first
         seen["number"] = refused(panda.save_point, "1")
+        seen["reserved"] = [refused(panda.save_point, n) for n in ("root", "rr-first")]
         seen["go_live"] = refused(panda.go_live, "root")
         seen["at"] = panda.rr_get_guest_instr_count()
         seen.update(state(panda))
@@ -181,6 +184,7 @@ def live(panda, seen, work):
     def drive():
         run = panda.run_serial_cmd
         seen["missing"] = refused(panda.go_live, "nosuch")
+        seen["still"] = panda.run_monitor_cmd("info status")
         panda.go_live("point", cont=False)
         seen.update(state(panda))
         panda.run_monitor_cmd("cont")
@@ -240,16 +244,30 @@ def rerec(panda, seen, work):
 def rereplay(panda, seen, work, at):
     @panda.queue_blocking
     def drive():
+        def paused():
+            for _ in range(600):
+                if "paused" in panda.run_monitor_cmd("info status"):
+                    break
+                time.sleep(0.1)
+            return {"at": panda.rr_get_guest_instr_count(), **state(panda)}
+
+        # nearest before these two in the image: a start snapshot and a point of the first recording
+        targets = [LOW, at - 1000]
+        seen["forward"], seen["backward"] = [], []
+        for t in targets:
+            seen["said"] = panda.run_monitor_cmd(f"replay_break {t}")
+            panda.run_monitor_cmd("cont")
+            seen["forward"].append(paused())
+        panda.run_monitor_cmd("cont")
         while panda.rr_get_guest_instr_count() <= at:
             time.sleep(0.02)
         panda.run_monitor_cmd("stop")
         seen["before_seek"] = panda.rr_get_guest_instr_count()
-        seen["seek"] = panda.run_monitor_cmd(f"replay_seek {at}", timeout=120)
-        for _ in range(600):
-            if "paused" in panda.run_monitor_cmd("info status"):
-                break
-            time.sleep(0.1)
-        seen["back"] = panda.rr_get_guest_instr_count()
+        for t in targets[::-1]:
+            seen["said"] += panda.run_monitor_cmd(f"replay_seek {t}", timeout=120)
+            seen["backward"].insert(0, paused())
+        seen["said"] += panda.run_monitor_cmd(f"replay_seek {at}", timeout=120)
+        seen["back"] = paused()["at"]
         panda.run_monitor_cmd("replay_delete_break")
         panda.run_monitor_cmd("cont")
     panda.run_replay(f"{work}/second")
@@ -317,7 +335,10 @@ def main():
             mny.get("before_seek", 0) > points[-1]["at"] > 0 and mny.get("back") == points[0],
         "the replay goes on from it to the same end, with the same exceptions":
             bool(mny.get("mark")) and mny["log"][mny["mark"]:] == [e for e in plain["log"] if e[0] > points[0]["at"]],
-        "an unknown snapshot is refused": "not present" in (lv.get("missing") or ""),
+        "saving over root or a recording's start is refused":
+            all(m and "choose another name" in m for m in sav.get("reserved", [None])),
+        "an unknown snapshot is refused, and the guest runs on":
+            "not present" in (lv.get("missing") or "") and "running" in lv.get("still", ""),
         "the live guest starts with the replay's registers": bool(lv.get("regs")) and lv["regs"] == sav.get("regs"),
         "the live guest starts with the replay's RAM": bool(lv.get("ram")) and lv["ram"] == sav.get("ram"),
         "the interrupted command finishes live": "recorded-42" in lv.get("finished", ""),
@@ -337,6 +358,9 @@ def main():
             "again-42" in last.get("serial", ""),
         "its replay had gone back to the snapshot saved while recording":
             last.get("before_seek", 0) > last.get("back", -1) == again.get("at"),
+        "going back in it does not take a snapshot of the first recording: same registers and RAM as on the way there":
+            sav.get("at", 0) > LOW and [p["at"] for p in last.get("forward", [])] == [LOW, again.get("at", 0) - 1000] and
+            last["forward"] == last["backward"],
         "a second recording in that process, begun with the disk busy, replays to its end":
             "again-42" in again.get("third", "") and "again-42" in busy.get("serial", ""),
     }

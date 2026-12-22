@@ -128,3 +128,5 @@
 11.1.2/0128-replay-save-and-load-snapshots-in-the-middle-of-a-re.patch
 11.1.2/0129-accel-tcg-the-instruction-count-at-an-instruction-in.patch
 11.1.2/0130-hw-net-virtio-net-do-not-announce-after-a-load-insid.patch
+11.1.2/0131-replay-go-back-only-to-snapshots-of-the-same-recordi.patch
+11.1.2/0132-system-cpu-timers-measure-the-host-s-TSC-rate-on-req.patch

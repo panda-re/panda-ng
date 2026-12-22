@@ -3343,12 +3343,16 @@ class Panda(TaintMixin):
             timeout (float): seconds
 
         Raises:
-            ValueError: a name that the monitor or QEMU would misread
+            ValueError: a name that the monitor or QEMU would misread, "root" (the booted guest) or
+                "rr-..." (where a recording starts)
             RuntimeError: not saved; the message has QEMU's reason. In a recording or a replay
                 "right now" means that a disk request is on its way: go on a little (another
                 breakpoint, a few steps) and save there.
         '''
         _check_snapshot_name(name)
+        if name == "root" or name.startswith("rr-"):
+            raise ValueError(f"save_point({name!r}): that name is for the image's booted guest or a recording's "
+                             "start, which saving would replace; choose another name")
         result = self.run_monitor_cmd(f"savevm {name}", timeout=timeout).strip()
         if result:
             raise RuntimeError(f"save_point({name!r}): {result}")
@@ -3371,17 +3375,32 @@ class Panda(TaintMixin):
             timeout (float): seconds for the load
 
         Raises:
-            ValueError: the image has no such snapshot, or save_point() refuses the name
-            RuntimeError: this process is recording or replaying, or the snapshot doesn't load in
-                this machine (the message has the reason). After a failed load the VM stays stopped.
+            ValueError: the image has no such snapshot (the guest goes on as it was), or QEMU would
+                misread the name
+            RuntimeError: this process is recording or replaying, the snapshot doesn't load in this
+                machine, or on x86 it needs the TSC rate of another host (the message has the reason).
+                After a failed load the VM stays stopped.
         '''
         _check_snapshot_name(name)
         if self.libpanda.rr_on():
             what = "recording" if self.libpanda.rr_in_record() else "replaying"
             raise RuntimeError(f"go_live({name!r}): this process is {what}. save_point() here, then "
                                "go_live() in a new process")
+        running = "running" in self.run_monitor_cmd("info status")
         self.run_monitor_cmd("stop")
-        self._load_snapshot(name, timeout, "go_live")
+        try:
+            self._load_snapshot(name, timeout, "go_live")
+        except ValueError:      # no such snapshot: nothing was loaded
+            if running:
+                self.run_monitor_cmd("cont")
+            raise
+        if self.arch_name in ("i386", "x86_64"):
+            host = self.ffi.new("int64_t *")
+            lost = self.libpanda.panda_loaded_tsc_khz_lost(host)
+            if lost:
+                raise RuntimeError(f"go_live({name!r}): the recording's TSC ran at {lost} kHz and this host's runs at "
+                                   f"{host[0]} kHz, so the guest's clock would run at the wrong speed; use "
+                                   'Panda(..., capabilities=["record"]), which keeps the rate')
         if cont:
             self.run_monitor_cmd("cont")
 

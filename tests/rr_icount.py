@@ -115,6 +115,7 @@ def main():
             any(k == "block" for k, _, _ in ev) and all(at.get(n) == pc for k, pc, n in ev if k == "block"),
         "address hooks in the middle of a block have their instruction's count":
             bool(r["replay"]["hooked"]) and all(at.get(n) == pc for pc, n in r["replay"]["hooked"]),
+        # but for blocks: the two don't divide the code into blocks at the same places
         "the recording and the replay read the same counts":
             [e for e in r["record"]["events"] if e[0] != "block"] == [e for e in ev if e[0] != "block"],
     }
