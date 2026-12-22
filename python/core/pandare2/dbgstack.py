@@ -622,13 +622,18 @@ def place(dbg, name, cpu=None):
 
 
 def named(text, scope=None):
-    '''The name in a command's argument, which dbg.symbols.find() takes; None for an expression, or a
-    number that the prompt's scope has under that name. It looks nothing up.'''
+    '''The name in a command's argument, which dbg.symbols.find() takes; None for an expression: a
+    number that the prompt's scope has under that name, or an attribute (stop.pc). It looks nothing up.'''
     text = text.strip()
     if re.search(r"!|\.\w+:\d+$", text):
         return text
     m = re.fullmatch(r"([A-Za-z_]\w*)[\w.@]*(\+(0x[0-9a-fA-F]+|\d+))?", text)
-    return text if m and not isinstance((scope or {}).get(m[1]), int) else None
+    if m is None:
+        return None
+    scope = {"cpu": None, **(scope or {})}
+    attribute = text[len(m[1]):len(m[1]) + 1] == "." and m[1] in scope
+    value = scope.get(m[1])
+    return None if attribute or hasattr(value, "__int__") and not isinstance(value, type) else text
 
 
 def resolve(dbg, text, scope=None, code=False):

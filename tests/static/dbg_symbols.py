@@ -396,6 +396,21 @@ class Pieces(unittest.TestCase):
             code = bytes.fromhex(text)
             self.assertEqual(dbgstack._after_call(bytes(7 - len(code)) + code), bool(is_call), text)
 
+    def test_arguments(self):
+        """b, x and disas: what the prompt's scope has is Python, as it was; else a name."""
+        class Number:
+            pc = 0x1234
+
+            def __int__(self):
+                return 0x77
+        scope = dict(stop=Number(), n=Number(), i=5, main=lambda: 0, os=os)
+        guest = Guest()
+        for text, want in (("stop.pc", 0x1234), ("n", 0x77), ("i", 5), ("i + 1", 6), ("0x10", 16)):
+            self.assertIsNone(dbgstack.named(text, scope), text)
+            self.assertEqual(dbgstack.resolve(guest, text, scope), want)
+        for text in ("main", "vfs_read", "read+0x10", "libc.so.6!read", "foo.isra.0", "frames.c:12"):
+            self.assertEqual(dbgstack.named(text, scope), text)
+
     def test_arm64_code_ends(self):
         # sub sp, sp, #1 in a loop: the stack's depth is another each time round
         code = struct.pack("<8002I", 0xd10007ff, *[0xd503201f] * 8000, 0x17ffffff - 8000)
