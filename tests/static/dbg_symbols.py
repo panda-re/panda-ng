@@ -263,6 +263,28 @@ class OnGuest(unittest.TestCase):
         guest.maps, guest.regs["pc"] = [], 0x1234               # loadvm: the same Stop, another process
         self.assertIsNone(guest.symbols.image(where))
 
+    def test_many_mappings(self):
+        """Ends soon for a program that maps a file 60000 times."""
+        guest = Guest()
+        guest.maps = [(0x10000000 + 8192 * i, 4096, 0, 5, "/bin/x") for i in range(60000)]
+        start = time.monotonic()
+        self.assertGreater(len(guest.symbols.images()), 1000)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_token_without_end(self):
+        """kallsyms that make no sense are refused as Kernel expects it."""
+        guest = Guest()
+        at = {name: 1 << 63 | i << 20 for i, name in enumerate(("num_syms", "token_index", "token_table", "names"))}
+        addrs = {f"kallsyms_{n}": a for n, a in at.items()}
+        guest.memory = dict(zip(at.values(), (struct.pack("<I", 5), bytes(512), b"a" * 64, bytes(4096))))
+        real, dbgsyms._read_isf = dbgsyms._read_isf, lambda path: b"{}"
+        self.addCleanup(setattr, dbgsyms, "_read_isf", real)
+
+        class Known(dbgsyms.Kernel):
+            address = lambda self, name: addrs.get(name)
+            struct = lambda self, name: None
+        self.assertIn("no kallsyms", Known(guest.symbols, "isf", 0, guest.cpu).why)
+
     def test_module_replaced(self):
         """rmmod a, insmod b: struct module and the code are where a's were. And one from the list's middle."""
         def field(offset):

@@ -31,6 +31,7 @@ _ADDRESSES = ("_stext", "_etext", "_sinittext", "_einittext", "_end", "modules",
 _STRUCTS = ("pt_regs", "user_pt_regs", "orc_entry", "frame_record_meta", "module", "module_memory",
             "module_layout", "mod_kallsyms", "mod_arch_specific")
 _X_OK = 4                       # VM_EXEC
+_MOST = 4096                    # images of a process
 
 
 class NoSymbols(LookupError):
@@ -208,7 +209,7 @@ class Kernel:
         rows = None
         try:
             rows = self._kallsyms(cpu)
-        except (Bad, struct.error, IndexError) as e:
+        except (ValueError, struct.error, IndexError) as e:
             self.why = f"no kallsyms ({e}): names from the ISF, which has one address for each name"
         if rows is None:
             rows = self._isf_symbols()
@@ -289,7 +290,7 @@ class Kernel:
             raise Bad(f"{count} symbols")
         index = struct.unpack(order + "256H", read(need("token_index"), 512))
         tokens = read(need("token_table"), index[255] + 64)
-        tokens = [tokens[i:tokens.index(b"\0", i)].decode("latin-1") for i in index]
+        tokens = [tokens[i:tokens.index(b"\0", i, i + 1024)].decode("latin-1") for i in index]
         start = need("names")
         markers = self.address("kallsyms_markers") or 0
         names = dbg.read_some(start, markers - start if 0 < markers - start < 1 << 26 else count * 40, cpu)
@@ -300,6 +301,8 @@ class Kernel:
             if n & 0x80:
                 n = n & 0x7f | names[at] << 7
                 at += 1
+            if n > 1024:                        # KSYM_NAME_LEN is 512
+                raise Bad("a name that is too long")
             words.append("".join([tokens[c] for c in names[at:at + n]]))
             at += n
         if self.address("kallsyms_offsets"):
@@ -337,7 +340,7 @@ class Kernel:
                 order = "<" if dbg._panda.endianness == "little" else ">"
                 for s, _, _, shndx, value, size in struct.iter_unpack(order + "IBBHQQ",
                                                                       data[:len(data) // 24 * 24]):
-                    text = strings[s:strings.find(b"\0", s)].decode("latin-1")
+                    text = strings[s:max(s, strings.find(b"\0", s, s + 1024))].decode("latin-1")
                     if text and text[0] not in "$." and any(a <= value < b for a, b in spans):
                         rows.append((value, (size > 0) * 2, size, text))
             orc, arch = None, self.struct("mod_arch_specific")
@@ -658,11 +661,11 @@ class Symbols:
                 continue
             maps.sort()
             # one library mapped twice is two images
-            starts = [m for m in maps if m[2] == 0 and not m[3] & 2] or maps[:1]
-            for i, first in enumerate(starts):
-                end = starts[i + 1][0] if i + 1 < len(starts) else 1 << 64
-                mine = [m for m in maps if first[0] <= m[0] < end]
-                if not any(f & _X_OK for *_, f in mine):
+            starts = [i for i, m in enumerate(maps) if m[2] == 0 and not m[3] & 2] or [0]
+            # (a program can map one thousands of times)
+            for i, end in itertools.islice(zip(starts, [*starts[1:], len(maps)]), _MOST):
+                first, mine = maps[i], maps[i:end]
+                if len(out) >= _MOST or not any(f & _X_OK for *_, f in mine):
                     continue
                 k = key, path, first[0]
                 if k not in self._images or self._images[k].maps != mine or self._images[k].changed():
@@ -672,7 +675,8 @@ class Symbols:
                         continue
                 out.append(self._images[k])
         if len(self._images) > 512:             # those of processes that are gone
-            self._images = {k: v for k, v in self._images.items() if v in out}
+            now = {id(i) for i in out}
+            self._images = {k: v for k, v in self._images.items() if id(v) in now}
         return sorted(out, key=lambda i: i.base)
 
     def image(self, addr, cpu=None):
