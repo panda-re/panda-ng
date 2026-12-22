@@ -531,6 +531,7 @@ bp = dbg.breakpoint(addr, cond=lambda cpu: panda.arch.get_reg(cpu, "RDI") == 3, 
 @panda.queue_blocking
 def session():
     stop = dbg.wait()                   # Stop(cpu, pc, reason, others)
+    dbg.context()                       # print the registers, the code and the stack
     print(dbg.regs(), dbg.read(stop.pc, 16), dbg.disas(n=4))
     dbg.step(3)                         # only stop.cpu runs
     bp.delete()
@@ -545,19 +546,78 @@ def session():
   (system call returns, memory callbacks) when it leaves the block it is executing. The other
   vCPUs stop where they are. `Stop.cpu` is the vCPU that asked; others that asked for the same
   stop are in `Stop.others`.
-- `interrupt()` stops the VM from another thread (`reason` is `"interrupt"`).
+- `Stop.kind` is a `pandare2.dbg.StopKind` (`BREAKPOINT`, `CALLBACK`, `STEP`, `INTERRUPT`,
+  `EXTERNAL`); `Stop.breakpoints` has every breakpoint that hit, `Stop.hit_ids` their ids. A
+  breakpoint's `id` is the number the shorthand uses; `dbg.breakpoints` lists them.
+- `interrupt()` stops the VM from another thread (`reason` is `"interrupt"`); `Stop.cpu` is a vCPU
+  that was not idle, if there is one.
 - `wait(timeout)`, `step(n, cpu=None)` and `cont()` block: call them from a thread of their own
   (`queue_blocking`, the REPL), never from a callback. `step` runs one vCPU with interrupts and
-  timers held; `cont` first steps each vCPU stopped at a hook site over it, as gdb does.
+  timers held; `cont` first steps each vCPU stopped at a hook site over it, as gdb does. An idle
+  vCPU is halted until an interrupt, so stepping it raises `TimeoutError`, with the VM stopped.
+- `listen(stopped=fn, continued=fn)` calls `fn(stop)` at each stop and `fn(cpu)` when the VM leaves
+  one (`cpu` is None when every vCPU runs). Any number of listeners can be added; they run in
+  order on a thread of their own, where they can also read, step and continue. `.remove()` ends
+  one.
 - `regs()`, `reg(name)`, `pc()`, `read(addr, n)`, `write(addr, data)`, `proc()` (osi's process
   name) and `disas(addr=None, n=5)` (capstone) read the reported vCPU, or the one given as `cpu=`.
+- `cpus()` lists the vCPUs. `reg_groups()` has the registers in groups, with their sizes and the
+  pc and flags. `insns(addr, n, before=0)` is `disas` as `Insn(addr, raw, text)`, also for the
+  instructions before an address. Both disassemble in the vCPU's mode: Arm or Thumb, AArch32 in
+  an aarch64 guest, 16-, 32- or 64-bit x86; `thumb=` or an odd address picks Thumb.
 - `repl()` opens a Python prompt (IPython when installed) at the stop with `dbg`, `panda`, `cpu`
   and `stop` in scope. It also takes gdb-style shorthand, the same commands as `dbg.cmd(line)`:
   `b ADDR`, `d N`, `delete`, `info b`, `c`, `si [N]`, `x/NFU ADDR` (formats `x d u o t a c s i`,
-  sizes `b h w g`), `info r [REG...]`, `p EXPR`, `disas [ADDR [N]]`; `bt` is not there yet.
+  sizes `b h w g`), `info r [REG...]`, `p EXPR`, `disas [ADDR [N]]`, `ctx [SECTION...]`;
+  `bt` is not there yet.
   Addresses and expressions are Python, with `$pc`, `$sp` and `$<register>` for register values.
   A line that is one of these runs as the command, any other line as Python (write `(c)` to see
-  a Python variable named `c`).
+  a Python variable named `c`). Each stop is shown with the context view; `ctx off` ends that.
+
+`context()` prints where the VM is stopped:
+
+```text
+vCPU 0 of 1 stopped at 0xffffffff84345da2: step
+process dd (pid 68)
+--- registers ------------------------------------------------------------------
+*RAX 0x0000000000000000  RCX 0x0000000000000000 *RDX 0x0000000000000001
+ RBX 0xffff980a8097ff58 *RSP 0xffff980a8097fee0  RBP 0xffff980a8097ff48
+*RSI 0x00007f76b7515040 *RDI 0x0000000000000000  R8  0x0000000000000000
+ R9  0x0000000000000000  R10 0x0000000000000000  R11 0x0000000000000000
+ R12 0x0000000000000000  R13 0x0000000000000000  R14 0x0000000000000000
+ R15 0x0000000000000000
+*RIP 0xffffffff84345da2  RFLAGS 0x00000246 [PF ZF IF]
+--- code -----------------------------------------------------------------------
+   0xffffffff84345d92: 65488b042528000000  mov rax, qword ptr gs:[0x28]
+   0xffffffff84345d9b: 4889442450          mov qword ptr [rsp + 0x50], rax
+   0xffffffff84345da0: 31c0                xor eax, eax
+=> 0xffffffff84345da2: 488d442410          lea rax, [rsp + 0x10]
+   0xffffffff84345da7: 4889642430          mov qword ptr [rsp + 0x30], rsp
+   0xffffffff84345dac: 4889442420          mov qword ptr [rsp + 0x20], rax
+   0xffffffff84345db1: 488d442408          lea rax, [rsp + 8]
+   0xffffffff84345db6: 4889442428          mov qword ptr [rsp + 0x28], rax
+   0xffffffff84345dbb: 488b05de9a6a02      mov rax, qword ptr [rip + 0x26a9ade]
+--- stack ----------------------------------------------------------------------
+0xffff980a8097fee0 +0x00: 0x0000000000000001
+0xffff980a8097fee8 +0x08: 0x00007f76b7515040 -> 0x0
+0xffff980a8097fef0 +0x10: 0x0000000000000000
+0xffff980a8097fef8 +0x18: 0x46be85ba05eb0a00
+0xffff980a8097ff00 +0x20: 0x0000000000400000 -> 0x10102464c457f
+0xffff980a8097ff08 +0x28: 0xffff980a8097ff58 -> 0x1
+0xffff980a8097ff10 +0x30: 0xffff949042a81a80 -> 0x400000 -> 0x10102464c457f
+0xffff980a8097ff18 +0x38: 0xffffffff8524399e -> 0xffff21840f40e780
+```
+
+- `*` marks the registers that changed since the last stop, from the first `context()` on.
+- `=>` marks the instruction at the pc. On x86 and other variable-length code the instructions
+  before it are a guess: a decoding of the preceding bytes that ends at the pc.
+- `->` follows a stack word that is a pointer, up to three times, or to a string.
+- The process line is there when osi_isf is loaded; the view never loads it.
+- `context("regs", "code")` prints only those sections (`regs`, `code`, `stack`);
+  `dbg.context_sections` is the default. `cpu=` shows another vCPU.
+- Colour is used on a terminal, unless `NO_COLOR` is set, and lines are cut to its width.
+  `context_text()` returns the view as plain text.
+- Memory that can't be read is shown as `unreadable`.
 
 Under KVM there are no address hooks or callbacks, so `breakpoint()` raises `NotImplementedError`;
 `interrupt()`, the reads and writes, `step()` and `cont()` work, with the registers synchronized

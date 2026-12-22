@@ -210,7 +210,8 @@ def drive():
         dbg.interrupt()
         dbg.wait(30)
         r = dbg.cmd(f"b {ksym:#x}")
-        chk(r == f"breakpoint 1 at {ksym:#x}", f"b: {r}")
+        num = r.split()[1]
+        chk(r == f"breakpoint {num} at {ksym:#x}" and num == str(dbg.breakpoints[-1].id), f"b: {r}")
         r = dbg.cmd("c", timeout=30)
         chk(r.startswith("vCPU") and f"{ksym:#x}" in r and "Breakpoint" in r, f"c: {r!r}")
         r = dbg.cmd("p $pc")
@@ -229,8 +230,8 @@ def drive():
         r = dbg.cmd("si 2")
         chk(r.startswith("vCPU") and r.splitlines()[0].endswith(": step"), f"si 2: {r!r}")
         chk("not yet" in dbg.cmd("bt"), "bt: not yet")
-        chk(dbg.cmd("info b").split()[:2] == ["1", f"{ksym:#x}"], "info b")
-        chk(dbg.cmd("d 1") is None and dbg.cmd("info b") == "no breakpoints", "d 1")
+        chk(dbg.cmd("info b").split()[:2] == [num, f"{ksym:#x}"], "info b")
+        chk(dbg.cmd(f"d {num}") is None and dbg.cmd("info b") == "no breakpoints", "d N")
         r = dbg.cmd("c", timeout=0.5)
         chk(r.startswith("running"), f"c without a stop: {r}")
         t.join(60)
@@ -371,6 +372,9 @@ gdb.execute("detach")
             g = subprocess.Popen(["gdb-multiarch", "-nx", "-batch", "-x", gs.name],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             gdb_pc = None
+            events = []
+            who = dbg.listen(stopped=lambda s: events.append(s.kind.value),
+                             continued=lambda c: events.append(c))
             for line in g.stdout:
                 if line.startswith("GDB-CONT"):
                     time.sleep(0.5)
@@ -384,6 +388,9 @@ gdb.execute("detach")
             chk(gdb_pc == ksym, f"gdb saw the dbg stop at {gdb_pc and hex(gdb_pc)}")
             t.join(60)
             chk(not t.is_alive(), "gdb's detach continues the guest")
+            who.remove()
+            chk(events[-2:] == ["breakpoint", None] and dbg.stop_info is None,
+                f"listeners see gdb resume the guest: {events}")
         rc, o = agent.run("echo alive")
         chk(rc == 0 and b"alive" in o, "guest alive at the end")
     except Exception:
