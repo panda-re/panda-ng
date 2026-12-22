@@ -1,8 +1,8 @@
 /*
  * Host-thread litmus test of the pending-call store's lock-free protocol: the engine's own
- * sc_claim, sc_find, sc_take, sc_child, sc_watch_add/del and sc_pinned (copied out of
- * syscall-pair.c by extract.py, unchanged), driven by vCPU threads that keep, return and evict
- * calls, and by child threads that copy watched calls. Built with -fsanitize=thread by
+ * sc_claim, sc_prune, sc_renumber, sc_find, sc_take, sc_child, sc_watch_add/del and sc_pinned
+ * (copied out of syscall-pair.c by extract.py, unchanged), driven by vCPU threads that keep,
+ * return and evict calls, and by child threads that copy watched calls. Built with -fsanitize=thread by
  * tests/static/sc_litmus.py.
  *
  * The entry and return sequences around those functions follow sc_keep_k / sc_keep (claim,
@@ -15,11 +15,16 @@
  *   - an evicted record was not being written by another vCPU's entry delivery (the dlv pin):
  *     its data is complete when the evicting vCPU takes it over;
  *   - a child's copy (sc_child) is untorn;
+ *   - an eviction decided on a call that its owner replaces before the evictor's compare and swap
+ *     (the same key and depth, so the same tag) does not take the new call's record while its
+ *     entry delivery writes it (evict_reused: one interleaving, made on one thread);
  *   - at the end every set's count equals its non-empty ways.
  *
  * usage: sc_litmus THREADS KEYS ITERS SETS_LOG CHILD_THREADS
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+static void unit_cas_hook(const void *p);
+#define UNIT_CMPXCHG_HOOK(p) unit_cas_hook(p)
 #include "compat.h"
 #include "panda/syscall-pair.h"
 
@@ -49,6 +54,7 @@ static void unit_deliver(CPUState *cpu, PandaSyscallCall *c, int64_t ret, uint32
 #define DATA_WORDS 8
 #define PC_BASE 0x400000ull
 #define ROOT 0x1000ull
+#define USP 0x7ff0ull                   /* the user stack pointer at every entry */
 #define MAXT 64
 
 static unsigned nthreads, nkeys, iters, nchild;
@@ -85,9 +91,8 @@ static bool call_ok(const PandaSyscallCall *c)
 }
 
 /* An evicted call's record, as the evicting vCPU finds it: its entry delivery must be over. The
- * only order between that delivery's writes and this read is the dlv pin (a separate function:
- * sc_litmus.supp names it, sc_litmus_pin.py does not). */
-static bool __attribute__((noinline)) evicted_ok(const PandaSyscallCall *c)
+ * only order between that delivery's writes and this read is the dlv pin. */
+static bool evicted_ok(const PandaSyscallCall *c)
 {
     return call_ok(c);
 }
@@ -128,7 +133,7 @@ static uint64_t enter(ScState *P, CPUState *cpu, CPUArchState *env, uint64_t ka,
         low = 2;
     } else {
         uint64_t ev = v->st.evicted;
-        int cl = sc_claim(P, cpu, s, tb, ka, 0);
+        int cl = sc_claim(P, cpu, s, tb, ka, 0, USP);
 
         if (cl < 0) {
             return 0;
@@ -148,7 +153,7 @@ static uint64_t enter(ScState *P, CPUState *cpu, CPUArchState *env, uint64_t ka,
     r->ka = ka;
     r->kb = 0;
     r->rflags = child ? SC_W_CHILD : 0;
-    r->usp = 0;
+    r->usp = USP;
     r->c.id = (++v->ids << 8) | (cpu->cpu_index & 0xff);
     r->c.nr = 1;
     r->c.args[0] = r->c.id;
@@ -161,7 +166,7 @@ static uint64_t enter(ScState *P, CPUState *cpu, CPUArchState *env, uint64_t ka,
         env->root = ROOT + ((uint64_t)r->c.id << 12);   /* each call's child in its own space */
         sc_watch_add(P, r, env);
     }
-    qatomic_set(&v->dlv, r);
+    qatomic_store_release(&v->dlv, r);
     qatomic_store_release(&S->tag[way], tb | low);
     /* the entry delivery: the consumer writes the call's data in the published record */
     for (unsigned k = 0; k < DATA_WORDS; k++) {
@@ -226,6 +231,55 @@ miss:
 
 static ScState *P;
 
+/* evict_reused: what vCPU 1 does just before vCPU 0's compare and swap on way 0 */
+static __thread const void *cas_at;
+static uint64_t reused_id;
+
+#define REUSED_KEY(k) ((1ull << 32) | ((k) + 1) << 6)
+
+static void unit_cas_hook(const void *p)
+{
+    CPUState cpu = { .cpu_index = 1 };
+    CPUArchState env = { .root = ROOT };
+
+    if (!cas_at || p != cas_at) {
+        return;
+    }
+    cas_at = NULL;                          /* once */
+    leave(P, &cpu, REUSED_KEY(0), reused_id);
+    reused_id = enter(P, &cpu, &env, REUSED_KEY(0), false);
+}
+
+/*
+ * vCPU 1's calls fill set 0; vCPU 0 enters with another key and chooses the oldest, in way 0.
+ * Before vCPU 0 takes it, vCPU 1 returns from it and enters again with the same key: way 0 is
+ * free, so the new call has the old one's way and tag. vCPU 1 has pinned the new call, whose
+ * entry delivery would be running: vCPU 0 must evict another.
+ */
+static void evict_reused(void)
+{
+    CPUState cpu0 = { .cpu_index = 0 }, cpu1 = { .cpu_index = 1 };
+    CPUArchState env = { .root = ROOT };
+    uint64_t id[SC_WAYS], hm = sc_mix(1 << 6, 0);
+    int cl;
+
+    for (unsigned k = 0; k < SC_WAYS; k++) {
+        id[k] = enter(P, &cpu1, &env, REUSED_KEY(k), false);
+    }
+    reused_id = id[0];
+    cas_at = &P->sets[0].tag[0];
+    cl = sc_claim(P, &cpu0, 0, sc_tag(hm), 1 << 6, 0, USP);
+    if (cas_at || reused_id == id[0]) {
+        FAIL("evict_reused: vCPU 0 did not try the oldest call's way\n");
+        cas_at = NULL;
+    }
+    if (cl < 0) {
+        FAIL("evict_reused: no way taken\n");
+    } else if (sc_rec(P, 0, cl & 0xff) == P->v[1].dlv) {
+        FAIL("evict_reused: took call %" PRIx64 " during its entry delivery\n", reused_id);
+    }
+}
+
 static void *vcpu(void *arg)
 {
     CPUState cpu = { .cpu_index = (int)(uintptr_t)arg };
@@ -262,11 +316,13 @@ static void *child(void *arg)
     CPUArchState env = { .root = ROOT, .ret = 0 };
     uint64_t ka = (uint64_t)cpu.cpu_index << 40;
     unsigned i = cpu.cpu_index;
+    uint64_t seen = 0;
 
     while (!__atomic_load_n(&stop_children, __ATOMIC_ACQUIRE)) {
         /* take one fork, from any vCPU, and return in its child (twice: the second is the
          * same child coming back, not delivered again) */
-        uint64_t root;
+        uint64_t root, n;
+        bool first;
 
         i = (i + 1) % nthreads;
         root = __atomic_exchange_n(&forked[i], 0, __ATOMIC_ACQUIRE);
@@ -277,11 +333,28 @@ static void *child(void *arg)
         env.root = root;
         ++ka;
         sc_child(P, &cpu, &env, PC_BASE + 2, ka, 0);
-        if (sc_child(P, &cpu, &env, PC_BASE + 2, ka, 0)) {
+        /* sc_child returns true for a child delivered before too: count the deliveries */
+        n = sc_vcpu(P, &cpu)->st.children;
+        first = n != seen;
+        sc_child(P, &cpu, &env, PC_BASE + 2, ka, 0);
+        seen = sc_vcpu(P, &cpu)->st.children;
+        if (first && seen != n) {
             FAIL("a child's second return at the call's address was delivered again\n");
         }
     }
     return NULL;
+}
+
+static void clear_store(size_t nsets)
+{
+    memset(P->sets, 0, nsets * sizeof(ScSet));
+    memset(P->recs, 0, nsets * SC_WAYS * P->stride);
+    memset(P->v, 0, sizeof(P->v));
+    memset(kept_n, 0, sizeof(kept_n));
+    for (unsigned i = 0; i < nthreads; i++) {
+        memset(evicted[i], 0, iters * nkeys + 1);
+        memset(returned[i], 0, iters * nkeys + 1);
+    }
 }
 
 int main(int argc, char **argv)
@@ -325,6 +398,11 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < nthreads; i++) {
         evicted[i] = calloc(iters * nkeys + 1, 1);
         returned[i] = calloc(iters * nkeys + 1, 1);
+    }
+
+    if (nsets == 1) {
+        evict_reused();
+        clear_store(nsets);
     }
 
     for (unsigned i = 0; i < nchild; i++) {

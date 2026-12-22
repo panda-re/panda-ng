@@ -2,14 +2,18 @@
 
 Run: python3 tests/static/sc_litmus.py [ENGINE_OVERLAY_SRC]   (default: <repo>/engine/src)
 
-Copies sc_claim, sc_find, sc_take, sc_child, sc_watch_add/del, sc_pinned and the store's types
-out of panda/src/syscall-pair.c and syscall-pair-int.h (unchanged; tests/static/unit/extract.py),
-builds tests/static/unit/sc_litmus.c with -fsanitize=thread, and runs it in configurations that
-stress eviction (one set of four ways), child copies against owners, and the common case. Fails
-on a broken invariant (sc_litmus.c lists them) or a ThreadSanitizer report that is not listed in
-tests/static/unit/sc_litmus.supp. Each suppression there is a read that the protocol validates
-afterwards (by the CAS that claims the way, or by the key check under BUSY); a new report, or a
-report whose suppression is removed, fails.
+Copies sc_claim, sc_prune, sc_renumber, sc_find, sc_take, sc_child, sc_watch_add/del, sc_pinned
+and the store's types out of panda/src/syscall-pair.c and syscall-pair-int.h (unchanged;
+tests/static/unit/extract.py), builds tests/static/unit/sc_litmus.c with -fsanitize=thread, and
+runs it in configurations that stress eviction (one set of four ways), child copies against
+owners, and the common case. Fails on a broken invariant (sc_litmus.c lists them) or a
+ThreadSanitizer report that is not listed in tests/static/unit/sc_litmus.supp. Each suppression
+there is a read that the protocol validates afterwards (by the CAS that claims the way, or by the
+key check under BUSY); a new report, or a report whose suppression is removed, fails.
+
+The one-set configurations run in several short processes: ThreadSanitizer keeps a bounded
+history of each thread, and a report whose older access has left it has no stack there
+("failed to restore the stack"), so no suppression can match it.
 
 Runs without address-space randomization (setarch -R). Run it on an aarch64 host as well as x86_64: the protocol's acquire/release pairs only matter
 where the hardware reorders. Uses CC (default cc), which must support -fsanitize=thread.
@@ -34,17 +38,16 @@ SRC = Path(sys.argv[1] if len(sys.argv) > 1 and __name__ == "__main__" else HERE
 PAIR = SRC / "panda" / "src" / "syscall-pair.c"
 INT = SRC / "panda" / "src" / "syscall-pair-int.h"
 
-# THREADS KEYS ITERS SETS_LOG CHILD_THREADS
+# THREADS KEYS ITERS SETS_LOG CHILD_THREADS, and the processes to run
 CONFIGS = [
-    ("eviction: 4 vCPUs, 3 keys each, 1 set", "4 3 20000 0 0"),
-    ("eviction and children: 4 vCPUs, 2 keys, 1 set, 2 child threads", "4 2 20000 0 2"),
-    ("children: 4 vCPUs, 4 keys, 16 sets, 2 child threads", "4 4 20000 4 2"),
-    ("common case: 8 vCPUs, 8 keys, 2048 sets", "8 8 10000 11 0"),
+    ("eviction: 4 vCPUs, 3 keys each, 1 set", "4 3 3000 0 0", 10),
+    ("eviction and children: 4 vCPUs, 2 keys, 1 set, 2 child threads", "4 2 3000 0 2", 7),
+    ("children: 4 vCPUs, 4 keys, 16 sets, 2 child threads", "4 4 20000 4 2", 1),
+    ("common case: 8 vCPUs, 8 keys, 2048 sets", "8 8 10000 11 0", 1),
 ]
 
 
-def main(supp=HERE / "sc_litmus.supp", configs=None):
-    configs = configs or CONFIGS
+def main(supp=HERE / "sc_litmus.supp"):
     cc = shlex.split(os.environ.get("CC", "cc"))
     failed = []
     with tempfile.TemporaryDirectory(prefix="sc-litmus.") as d:
@@ -53,8 +56,8 @@ def main(supp=HERE / "sc_litmus.supp", configs=None):
                                                    r"^/\* A delivery: to the number's route")]))
         (d / "sc_pair.h").write_text(extract(PAIR, [
             ("range", r"^#define SC_CLAIM", r"^$"),
-            "fn:sc_watch_add", "fn:sc_watch_del", "fn:sc_pinned", "fn:sc_claim", "fn:sc_where",
-            "fn:sc_find", "fn:sc_take", "fn:sc_child_slot", "fn:sc_child"]))
+            "fn:sc_watch_add", "fn:sc_watch_del", "fn:sc_pinned", "fn:sc_prune", "fn:sc_renumber",
+            "fn:sc_claim", "fn:sc_where", "fn:sc_find", "fn:sc_take", "fn:sc_child_slot", "fn:sc_child"]))
         exe = d / "sc_litmus"
         build = cc + ["-std=gnu11", "-O1", "-g", "-fsanitize=thread", "-Wall", "-Wno-unused-function",
                       "-I", str(d), "-I", str(HERE), "-I", str(SRC / "include"),
@@ -69,17 +72,20 @@ def main(supp=HERE / "sc_litmus.supp", configs=None):
         # Without ASLR: ThreadSanitizer refuses some aarch64 kernels' randomized layouts
         # ("unexpected memory mapping").
         pre = ["setarch", platform.machine(), "-R"] if shutil.which("setarch") else []
-        for name, argv in configs:
-            r = subprocess.run(pre + [str(exe)] + argv.split(), capture_output=True, text=True, env=env,
-                               timeout=600)
-            reports = r.stderr.count("WARNING: ThreadSanitizer")
-            ok = r.returncode == 0 and reports == 0
+        for name, argv, rounds in CONFIGS:
+            for n in range(rounds):
+                r = subprocess.run(pre + [str(exe)] + argv.split(), capture_output=True, text=True,
+                                   env=env, timeout=600)
+                reports = r.stderr.count("WARNING: ThreadSanitizer")
+                ok = r.returncode == 0 and reports == 0
+                if not ok:
+                    break
             print(f"{'ok  ' if ok else 'FAIL'} {name}: {r.stdout.strip()}"
-                  f" (exit {r.returncode}, {reports} unsuppressed ThreadSanitizer reports)")
+                  f" (round {n + 1} of {rounds}, exit {r.returncode}, {reports} unsuppressed ThreadSanitizer reports)")
             if not ok:
                 print(r.stderr[-6000:])
                 failed.append(name)
-    print(f"{len(configs) - len(failed)}/{len(configs)} configurations passed")
+    print(f"{len(CONFIGS) - len(failed)}/{len(CONFIGS)} configurations passed")
     return 1 if failed else 0
 
 
