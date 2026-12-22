@@ -2063,6 +2063,10 @@ class Panda(TaintMixin):
 
         Returns:
             None.
+
+        Raises:
+            ValueError: args is not a list or dict, or the guest OS is Windows or FreeBSD and the
+                plugin is syscalls2 or one that loads it (Linux guests only).
         '''
         image_arg = {"osi_linux": ("kconf_file", self.kconf_file), "osi_isf": ("isf", self.isf)}.get(name)
         if image_arg and image_arg[1]:
@@ -2105,6 +2109,12 @@ class Panda(TaintMixin):
             plugin_args = self.ffi.NULL
 
         self._prepare_engine()
+        # these load syscalls2, whose refusal would abort the process
+        if name in ("syscalls2", "syscalls_logger", "proc_start_linux", "osi_linux") and \
+                self.get_os_family() in ("OS_WINDOWS", "OS_FREEBSD"):
+            os_name = self.ffi.string(self.libpanda.panda_os_name).decode(errors="replace")
+            raise ValueError(f"plugin {name} supports Linux guests only (syscalls2 has no system-call "
+                             f"profile for {os_name!r})")
         self._bind_plugin(name)
         charptr = self.ffi.new("char[]", bytes(name,"utf-8"))
         self.libpanda.panda_require_from_library(charptr, plugin_args, len(argstrs_ffi))

@@ -13,8 +13,8 @@ never (x86_64, aarch64: no scan). Then linux_task is unloaded: no locator, panda
 and syscalls2 still reports every getpid return (pairing on the call key).
 
 --os windows (x86_64) or unset: linux_task refuses to load (panda_load_plugin is false) and
-registers nothing; with windows, syscalls2 loads without it (its non-Linux path) and the guest
-runs. With no locator Panda.get_id is the ASID.
+registers nothing, and the guest runs; with windows, syscalls2 refuses to load too, and
+Panda.load_plugin raises ValueError for it. With no locator Panda.get_id is the ASID.
 """
 import argparse
 import json
@@ -54,10 +54,16 @@ def plugin_loaded(panda, name):
 if opt.os != "linux":
     panda = m.panda(os_version="windows-64-7sp1" if opt.os == "windows" else "")
     agent = Agent(panda)
+    refused = None
     if opt.os == "windows":
-        panda.load_plugin("syscalls2", {"load-info": False})
-    else:
-        panda.load_plugin("cskeleton")      # the engine is set up, with no OS
+        try:
+            panda.load_plugin("syscalls2", {"load-info": False})
+        except ValueError as e:
+            refused = str(e)
+    panda.load_plugin("cskeleton")          # the engine is set up, with no Linux
+    if opt.os == "windows":
+        path = panda.libpanda.panda_plugin_path(b"syscalls2")
+        sc2_loaded = path != panda.ffi.NULL and panda.libpanda.panda_load_plugin(path, b"syscalls2")
     path = panda.libpanda.panda_plugin_path(b"linux_task")
     loaded = path != panda.ffi.NULL and panda.libpanda.panda_load_plugin(path, b"linux_task")
     out = {}
@@ -81,7 +87,9 @@ if opt.os != "linux":
     C.check("linux_task is not loaded", out.get("lt") is False)
     C.check("get_id is the ASID", "id" in out and out["id"][0] == out["id"][1], out.get("id"))
     if opt.os == "windows":
-        C.check("syscalls2 loaded without it", out.get("sc2") is True)
+        C.check("load_plugin raises for syscalls2, naming the OS",
+                refused is not None and "windows-64-7sp1" in refused, refused)
+        C.check("syscalls2 itself refuses to load", not sc2_loaded and out.get("sc2") is False)
     C.check("the guest ran", out.get("run", (None,))[0] == 0, out.get("run"))
     sys.exit(C.report(f"TASK_LOCATOR arch={m.arch} os={opt.os}"))
 

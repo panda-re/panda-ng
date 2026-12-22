@@ -22,7 +22,6 @@
 import jinja2
 import json
 import os
-import contextlib
 import re
 import logging
 import argparse
@@ -37,7 +36,7 @@ LOGLEVEL = logging.INFO
 logging.basicConfig(format='%(levelname)s: %(message)s', level=LOGLEVEL)
 
 # Details about operating systems and architectures to be processed.
-KNOWN_OS = ['linux', 'windows_7', 'windows_xpsp2', 'windows_xpsp3', 'windows_2000', 'freebsd']
+KNOWN_OS = ['linux']
 KNOWN_ARCH = {
     'x64': {
         'bits': 64,
@@ -111,6 +110,10 @@ KNOWN_ARCH = {
 MAX_GENERIC_SYSCALL = 1023
 MAX_GENERIC_SYSCALL_ALT = 6000 # Compensate for MIPS ABI offsets
 
+# syscall_ctx_t.args's length, part of the layout C plugins and pandare2 use. More than any Linux
+# call needs: it is from the Windows tables syscalls2 had.
+CTX_ARGS = 17
+
 # Templates for per-arch typedefs and callback registration code files.
 # Generated files will contain definitions for multiple architectures in guarded #ifdef blocks.
 GENERATED_FILES = [
@@ -163,53 +166,24 @@ class Argument(object):
             'unsigned int', 'unsigned long', 'size_t', 'u32', 'off_t',
             'timer_t', 'key_t', 'key_serial_t', 'mqd_t', 'clockid_t',
             'aio_context_t', 'qid_t', 'old_sigset_t', 'union semun',
-            'ULONG', 'SIZE_T', 'HANDLE', 'PBOOLEAN', 'PHANDLE',
-            'PLARGE_INTEGER', 'PLONG', 'PSIZE_T', 'PUCHAR',
-            'PULARGE_INTEGER', 'PULONG', 'PULONG_PTR',
-            'PUNICODE_STRING', 'PVOID', 'PWSTR'
         ],
-        's32': ['int', 'long', '__s32', 'pid_t', 'LONG'],
-        'u16': ['old_uid_t', 'uid_t', 'mode_t', 'gid_t', 'USHORT'],
+        's32': ['int', 'long', '__s32', 'pid_t'],
+        'u16': ['old_uid_t', 'uid_t', 'mode_t', 'gid_t'],
         'ptr': ['cap_user_data_t', 'cap_user_header_t', '__sighandler_t', '...'],
     }
     # list for arch_bits=64
     types64 = {
         'reserved': ['new', 'data', 'int', 'cpu'],
         'twoword': ['unsigned int', 'unsigned long'],
-        'u64': [
-            'loff_t', 'u64', 'unsigned long', 'off_t', 'aio_context_t',
-            'ALPC_HANDLE', 'HANDLE', 'KAFFINITY', 'LPGUID', 'PACCESS_MASK',
-            'PALPC_CONTEXT_ATTR', 'PALPC_DATA_VIEW_ATTR', 'PALPC_HANDLE',
-            'PALPC_MESSAGE_ATTRIBUTES', 'PALPC_PORT_ATTRIBUTES',
-            'PALPC_SECURITY_ATTR', 'PBOOLEAN', 'PBOOT_ENTRY', 'PBOOT_OPTIONS',
-            'PCHAR', 'PCLIENT_ID', 'PCONTEXT', 'PCRM_PROTOCOL_ID',
-            'PDBGUI_WAIT_STATE_CHANGE', 'PEFI_DRIVER_ENTRY', 'PEXECUTION_STATE',
-            'PEXCEPTION_RECORD', 'PFILE_BASIC_INFORMATION',
-            'PFILE_IO_COMPLETION_INFORMATION', 'PFILE_NETWORK_OPEN_INFORMATION',
-            'PFILE_PATH', 'PFILE_SEGMENT_ELEMENT', 'PGENERIC_MAPPING',
-            'PGROUP_AFFINITY', 'PHANDLE', 'PINITIAL_TEB', 'PIO_APC_ROUTINE',
-            'PIO_STATUS_BLOCK', 'PJOB_SET_ARRAY', 'PKEY_VALUE_ENTRY',
-            'PKTMOBJECT_CURSOR', 'PLARGE_INTEGER', 'PLCID', 'PLONG', 'PLUID',
-            'PULONG', 'PNTSTATUS', 'POBJECT_ATTRIBUTES', 'POBJECT_TYPE_LIST',
-            'PPLUGPLAY_EVENT_BLOCK', 'PPORT_MESSAGE', 'PPORT_VIEW',
-            'PPRIVILEGE_SET', 'PPROCESS_ATTRIBUTE_LIST', 'PPROCESS_CREATE_INFO',
-            'PPS_APC_ROUTINE', 'PPS_ATTRIBUTE_LIST', 'PREMOTE_PORT_VIEW',
-            'PRTL_ATOM', 'PRTL_USER_PROCESS_PARAMETERS', 'PSECURITY_DESCRIPTOR',
-            'PSECURITY_QUALITY_OF_SERVICE', 'PSID', 'PSIZE_T',
-            'PTIMER_APC_ROUTINE', 'PTOKEN_DEFAULT_DACL', 'PTOKEN_GROUPS',
-            'PTOKEN_OWNER', 'PTOKEN_PRIMARY_GROUP', 'PTOKEN_PRIVILEGES',
-            'PTOKEN_SOURCE', 'PTOKEN_USER', 'PTRANSACTION_NOTIFICATION',
-            'PULARGE_INTEGER', 'PULONG', 'PULONG_PTR', 'PUNICODE_STRING',
-            'PUSHORT', 'PVOID', 'PWSTR', 'SIZE_T', 'ULONG_PTR'
-            ],
+        'u64': ['loff_t', 'u64', 'unsigned long', 'off_t', 'aio_context_t'],
         's64': ['long'],
         'u32': [
             'unsigned int', 'size_t', 'u32', 'rwf_t',
             'timer_t', 'key_t', 'key_serial_t', 'mqd_t', 'clockid_t',
-            'qid_t', 'old_sigset_t', 'union semun', 'ULONG'
+            'qid_t', 'old_sigset_t', 'union semun'
         ],
-        's32': ['int', '__s32', 'pid_t', 'LONG'],
-        'u16': ['old_uid_t', 'uid_t', 'mode_t', 'gid_t', 'USHORT'],
+        's32': ['int', '__s32', 'pid_t'],
+        'u16': ['old_uid_t', 'uid_t', 'mode_t', 'gid_t'],
         'ptr': ['cap_user_data_t', 'cap_user_header_t', '__sighandler_t', '...'],
     }
 
@@ -439,6 +413,7 @@ if __name__ == '__main__':
         'architectures': KNOWN_ARCH,
         'syscalls': {target: [] for target in args.target}, # per target system call list
         'syscalls_arch': {arch: {} for arch in KNOWN_ARCH}, # per arch system call list
+        'ctx_args': CTX_ARGS,
         'global_max_syscall_args': 0,
         'global_max_slots': 0,
     }
@@ -451,16 +426,6 @@ if __name__ == '__main__':
         context_target_extra = {}
     
     arch_scs = {arch: {} for arch in KNOWN_ARCH}
-
-    # delete old typedefs when we run this
-    for _target in args.target:
-        _os, _arch = _target.split(':')
-        assert (_os in KNOWN_OS and _arch in KNOWN_ARCH), 'Unknown os or arch. Please read help message.'
-
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(f'{args.prefix}syscalls_ext_typedefs_*.h')
-
-    
 
     # parse system call definitions for all targets
     for _target in args.target:
@@ -585,6 +550,8 @@ if __name__ == '__main__':
         with open(os.path.join(args.outdir, of_name), 'w') as of:
             logging.info("Writing %s", of.name)
             of.write(j2tpl.render(syscalls=outvals))
+
+    assert global_context['global_max_syscall_args'] <= CTX_ARGS
 
     # Every callback name of every target (syscall_names.h: the dispatch's name ids)
     global_context['names'] = sorted({sc.name for scs in global_context['syscalls'].values() for sc in scs})

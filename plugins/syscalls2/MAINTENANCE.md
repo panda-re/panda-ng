@@ -2,11 +2,11 @@
 
 **Note:** This document is work in progress. `README.md` describes the plugin's callbacks and API.
 
-In this document we highlight how support for new operating systems can be added to `syscalls2`. Overall, this is a three step process:
+In this document we highlight how support for a new Linux ABI (or another operating system) can be added to `syscalls2`. Overall, this is a three step process:
 
-A. Extract the system call prototypes for the new OS. The prototypes in general consist of the system call *number* and function *signature*. (For Linux this and step B are one command: see below.)
+A. Extract the system call prototypes for the new target. The prototypes in general consist of the system call *number* and function *signature*. (This and step B are one command: see below.)
 
-B. Generate headers and source files from the prototypes, so that `syscalls2` will be able to intercept the system calls for the target OS.
+B. Generate headers and source files from the prototypes, so that `syscalls2` will be able to intercept the system calls for the target.
 
 C. Modify the hand-written syscalls2 code to include the profile for the new target.
 
@@ -71,19 +71,6 @@ test it on guests.
 each of the 13 targets. Run it before and after a change to the generator or its inputs and diff the
 two files: that is the change's effect on the data.
 
-## Extracting system call prototypes (Windows)
-
-The files used to generate the Windows prototype files are in the `scripts` folder:
-
-- `make_all_prototypes.sh` - calls `prototype_parser.py` for each target
-- `prototype_parser.py` - uses the `prototype_parser_config.py` to create the desired prototype file
-- `prototype_parser_config.py` - configuration information needed to generate each prototype
-
-### Windows
-The `make_all_prototypes.sh` script already creates prototypes for a great many Windows versions.  It is the next step, generating the support files, that drops many Windows versions from the processing.
-
-TBD:  How to extract system call prototypes for another Windows version
-
 ## Generating `syscalls2` support files
 
 `scripts/README.md` says how to set up the scripts' Python environment.
@@ -93,13 +80,11 @@ The files used to generate the C/C++ headers and sources are in the `scripts`, `
 - `scripts/make_all_generated.sh` - calls `syscall_parser.py` for the desired targets
 - `generated-in/context_target.json` - per target, the system calls that do not return (`panda_noreturn`) and those that return twice (`panda_doublereturn`: fork, and clone3, whose CLONE_VM callers, pthread_create and posix_spawn, return in the child and the parent with the same address space); specified by `make_all_generated.sh` as input to `syscall_parser.py`.
 - `generated-tpl/` - contains template files used by `syscall_parser.py`
-- `generated-in/` - contains the prototypes.txt files (Linux: `linux_prototypes.py`; Windows: `make_all_prototypes.sh`) used as input to `make_all_generated.sh`
+- `generated-in/` - contains the prototypes.txt files (written by `linux_prototypes.py`) used as input to `make_all_generated.sh`
 
 Some of the files created by `make_all_generated.sh` contain information on more than one target.  Thus it is necessary to have all input prepared, and to run the script with all targets specified.  The output will be written to the `generated` folder.
 
-The high-level steps are the same for both Linux and Windows:
-
-Modify `make_all_generated.sh` to add your new target to the `syscall_parser.py` arguments (and, for a new Linux ABI, `ABIS` in `linux_prototypes.py`).
+To add a target, modify `make_all_generated.sh` to add your new target to the `syscall_parser.py` arguments (and `ABIS` in `linux_prototypes.py`).
 
 If your new target has any system calls that do not return, add a section for your target naming them in the `context_target.json` file.
 

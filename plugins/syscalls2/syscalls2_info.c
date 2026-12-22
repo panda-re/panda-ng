@@ -19,26 +19,8 @@
 void load_syscall_info(const gchar *arch, syscall_info_t **syscall_info, syscall_meta_t **syscall_meta) {
     gchar *syscall_info_dlname = NULL;
 
-    if (panda_os_familyno == OS_WINDOWS) {
-    	// don't support 64-bit Windows (yet) except for Windows 7 SP 0 and 1
-    	assert((panda_os_bits == 32) ||
-    	        (0 == strcmp(panda_os_variant, "7sp0")) ||
-    	        (0 == strcmp(panda_os_variant, "7sp1")));
-
-    	// Windows 7 is special - SP 0 and 1 are in same file
-    	if (0 == strncmp(panda_os_variant, "7", 1)) {
-    	    syscall_info_dlname = g_strdup_printf("%s/lib%s_dso_info_%s_7_%s" HOST_DLL_EXTENSION, PLUGIN_NAME, PLUGIN_NAME, panda_os_family, arch);
-    	} else {
-            // for windows, take into account the panda_os_variant
-            syscall_info_dlname = g_strdup_printf("%s/lib%s_dso_info_%s_%s_%s" HOST_DLL_EXTENSION, PLUGIN_NAME, PLUGIN_NAME, panda_os_family, panda_os_variant, arch);
-    	}
-    }
-    else {
-    	assert((panda_os_bits == 32) || (panda_os_bits == 64));
-
-        // for everything else (i.e. linux), only use panda_os_family
-        syscall_info_dlname = g_strdup_printf("%s/lib%s_dso_info_%s_%s" HOST_DLL_EXTENSION, PLUGIN_NAME, PLUGIN_NAME, panda_os_family, arch);
-    }
+    assert((panda_os_bits == 32) || (panda_os_bits == 64));
+    syscall_info_dlname = g_strdup_printf("%s/lib%s_dso_info_%s_%s" HOST_DLL_EXTENSION, PLUGIN_NAME, PLUGIN_NAME, panda_os_family, arch);
 
     dlerror();  // clear errors
 

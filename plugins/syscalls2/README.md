@@ -13,8 +13,8 @@ For adding support for a new OS or updating the existing ones, see `MAINTENANCE.
 The profile is selected from the guest OS name and the target. The OS name is `Panda(os_version=...)`, or the `os` of an image description passed as `Panda(generic=...)` (images written by `pandare2.mkimage` have one); its format is in `plugins/osi/README.md`. Profiles:
 
 * Linux: x86, x86_64, arm, aarch64, mips, mipsel, mips64, mips64el, ppc, ppc64, riscv32, riscv64, loongarch64.
-* Windows (x86 and x86_64 only): `windows-32-xpsp2`, `windows-32-xpsp3`, `windows-32-2000`, `windows-32-7sp[01]`, `windows-64-7sp[01]`. No panda-ng test covers them.
-* FreeBSD: x86_64 only. No panda-ng test covers it.
+
+Linux is the only supported guest OS: with a Windows or FreeBSD OS name the plugin prints an error and does not load (and `Panda.load_plugin` raises `ValueError`).
 
 Arguments
 ---------
@@ -39,7 +39,7 @@ The subscriber lists are kept up to date at each `ppp_add_cb_*` / `ppp_remove_cb
 How returns are paired
 ----------------------
 
-**Linux guests (every target).** syscalls2 declares the guest's system-call ABIs to the engine ([docs/design/syscall-pairing.md](../../docs/design/syscall-pairing.md)), whose task key comes from the task locator `linux_task` (loaded first), and the engine recognizes these calls, keeps each one whose return a callback wants (with its `syscall_ctx_t`), and pairs it with its return by task. So concurrent calls of threads of one process each get their own return, a call returning on another vCPU is paired, and no hook is added per call. The enter callbacks run before the trap; the return callbacks once the task is back in user mode at the return address (`pc`), as before.
+syscalls2 declares the guest's system-call ABIs to the engine ([docs/design/syscall-pairing.md](../../docs/design/syscall-pairing.md)), whose task key comes from the task locator `linux_task` (loaded first), and the engine recognizes these calls, keeps each one whose return a callback wants (with its `syscall_ctx_t`), and pairs it with its return by task. So concurrent calls of threads of one process each get their own return, a call returning on another vCPU is paired, and no hook is added per call. The enter callbacks run before the trap; the return callbacks once the task is back in user mode at the return address (`pc`), as before.
 
 | Target | ABIs declared | Task key |
 |---|---|---|
@@ -59,18 +59,16 @@ How returns are paired
 - A 32-bit ARM kernel restarts a call that has no handler to run inside the kernel: the call's return is the restarted call's value (on other kernels the task traps again: a new entry).
 - MIPS o32 arguments 5 and 6 are on the user stack; the host reads user memory on MIPS only through the TLB, so they read as 0 while their page is not in it (as before).
 
-**Windows and FreeBSD guests (x86 and x86_64).** A hook (the `hooks` plugin) at each call's return address, keyed by the return address and the process's ASID: threads of one process making the same call at the same address share the key.
-
 Dependencies
 ------------
 
-`hooks` where returns are tracked with hooks (Windows and FreeBSD guests); it loads it itself. `linux_task` on Linux guests (it loads it itself): the task key and, on MIPS, the running task. `syscall_ctx_t.asid` is the engine's `panda_current_task_id`: the task locator's current task where it has one (on MIPS the running task's `thread_info`: linux_task reads the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than caching it from every kernel block), else the address space (`panda_current_asid`). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
+`linux_task` (it loads it itself): the task key and, on MIPS, the running task. `syscall_ctx_t.asid` is the engine's `panda_current_task_id`: the task locator's current task where it has one (on MIPS the running task's `thread_info`: linux_task reads the kernel's `kernelsp[cpu]` and `_THREAD_MASK` when a context is built, rather than caching it from every kernel block), else the address space (`panda_current_asid`). syscalls2 does not load `hw_proc_id`: a plugin that uses it loads it itself.
 
 APIs and Callbacks
 ------------------
 
 ### Callbacks
-The `syscalls2` plugin defines one callback for each system call in each operating system (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv32`, `riscv64`, `loongarch64`).
+The `syscalls2` plugin defines one callback for each system call (far too many to list here). The prototypes for each one are in `generated/syscalls_ext_typedefs_<arch>.h` (`x86`, `x64`, `arm`, `arm64`, `mips`, `mips64`, `mips64n32`, `ppc`, `ppc64`, `riscv32`, `riscv64`, `loongarch64`).
 
 Each callback is named `on_${SYSCALLNAME}_enter` for calls and `on_${SYSCALLNAME}_return` for returns. The parameters are the CPU state pointer, program counter, and then the arguments to the system call.
 

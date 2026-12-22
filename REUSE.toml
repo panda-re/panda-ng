@@ -290,13 +290,6 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2025-2026 The PANDA authors"
 SPDX-License-Identifier = "MIT"
 
-# Volatility's syscall tables (GPL-2.0-or-later, per their headers).
-[[annotations]]
-path = "plugins/syscalls2/scripts/volatility_local/**"
-precedence = "closest"
-SPDX-FileCopyrightText = ["2008-2013 Volatility Foundation", "2011 Michael Hale Ligh <michael.hale@gmail.com>"]
-SPDX-License-Identifier = "GPL-2.0-or-later"
-
 # Excerpts of Linux kernel sources (its COPYING is next to them).
 [[annotations]]
 path = "plugins/osi_linux/utils/kernelinfo/ksrc/**"

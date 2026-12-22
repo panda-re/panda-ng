@@ -5,9 +5,6 @@ kernel source, which writes ../generated-in/linux_*_prototypes.txt (`linux_proto
 ../generated/ (`make_all_generated.sh`). Without nix: `PYTHON=<python3 with jinja2> ./regen.sh
 <linux source tree or .tar.xz>`. See ../MAINTENANCE.md.
 
-Windows: `./make_all_prototypes.sh` writes the Windows prototype files (`prototype_parser.py`,
-volatility data), then `./make_all_generated.sh` regenerates ../generated/.
-
 `requirements2.txt` is the Python environment for running these outside nix:
 
 ```sh
