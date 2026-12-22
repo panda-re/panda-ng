@@ -235,6 +235,10 @@ class _Walk:
         image = self.syms.image(pc if exact else pc - 1, self.cpu)
         if image is None or not image.executable(pc if exact else pc - 1):
             raise _End(f"the return address, {pc:#x}, is in no program file's code")
+        if not exact and (s := image.symbol(pc)) is not None and s.addr == pc:
+            # a signal handler returns to the first instruction of the code that ends it: no call is before it
+            row = image.row(pc)
+            exact = row is not None and row.signal
         return _State(pc, regs, False, exact), how, sure
 
     def outermost(self, state, image):

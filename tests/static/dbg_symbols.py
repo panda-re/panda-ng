@@ -320,12 +320,26 @@ class OnGuest(unittest.TestCase):
         guest.next_stop()
         self.assertEqual(guest.symbols.name(code + 8), "d+0x8")
 
+    def test_signal_trampoline(self):
+        """A handler returns to __restore_rt's first instruction: that is its frame, not what is before it."""
+        guest = Guest()
+        walk = dbgstack._Walk(guest, guest.cpu)
+        table = dbgelf.SymbolTable([(0x1000, 6, 0x100, "before"), (0x1100, 0, 9, "__restore_rt"),
+                                    (0x1200, 6, 0x100, "after")], True)
+        row = dbgelf.Row(("reg", 7, 0), {}, 16, True, False, 0x10ff, 0x1109)
+        guest.symbols.image = lambda addr, cpu=None: types.SimpleNamespace(
+            executable=lambda a: True, symbol=table.at, row=lambda a: row._replace(signal=a >> 8 == 0x11))
+        for pc, name in ((0x1100, "__restore_rt"), (0x1240, "after")):
+            state, *_ = walk.returned(pc, {}, "cfi", True)
+            self.assertEqual(table.at(state.at).name, name)
+        self.assertFalse(walk.returned(0x1200, {}, "cfi", True)[0].exact)       # after a call that ends it
+
     def test_return_address_register(self):
         """AArch64: x30 without a rule has the return address at the innermost frame only."""
         guest = Guest()
         guest._panda.arch_name = "aarch64"
         walk = dbgstack._Walk(guest, guest.cpu)
-        image = types.SimpleNamespace(name="x", executable=lambda a: True)
+        image = types.SimpleNamespace(name="x", executable=lambda a: True, symbol=lambda a: None)
         guest.symbols.image = lambda addr, cpu=None: image
         row = dbgelf.Row(("reg", 31, 0), {}, 30, False, False, 0, 100)
         regs = {31: 0x5000, 29: 0, 30: 0x1010}
