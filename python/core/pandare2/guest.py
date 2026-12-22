@@ -54,6 +54,7 @@ class Guest:
     def __init__(self, panda):
         self._panda = panda
         self._members = {}      # struct or union ctype: {member: cffi field}
+        self._reg_numbers = {}  # (vCPU, gdb XML name): (number, size), fixed once the vCPU exists
 
     def _members_of(self, ctype):
         # cffi builds a ctype's whole field list each time .fields is read, and CPUArchState has
@@ -109,10 +110,15 @@ class Guest:
 
     def reg_lookup(self, cpu, name):
         '''(gdbstub number, size in bytes) of the register named as in the target's gdb XML.'''
+        known = self._reg_numbers.get((cpu, name))
+        if known is not None:
+            return known
         size = self._panda.ffi.new("size_t *")
         num = self._panda.libpanda.panda_guest_reg_lookup(cpu, name.encode(), size)
         if num < 0:
             raise GuestWriteInvalid(f"guest.reg_lookup({name!r})", 2, "no such register")
+        if size[0]:
+            self._reg_numbers[cpu, name] = num, size[0]
         return num, size[0]
 
     def set_reg(self, cpu, reg, value):
