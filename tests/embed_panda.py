@@ -250,10 +250,10 @@ def run_case(case, image, work):
         progress(f"{case}: round trip {us:.2f} us ({NLOOP} hypercalls)")
     C.check("snapshot save, and a load that restores memory", st.get("saved") is True and st["after"] == [1, 1]
             and st["phase"] == "restored", f"{st.get('saved')}, counters {st['after']}, {st['phase']}")
-    # In any order: events sent together don't keep theirs
-    evs = sorted((e["event"], json.dumps(e.get("data"))) for e in qmp.events if e["event"].startswith("PANDA_EMBED"))
-    C.check("QMP events", evs == [("PANDA_EMBED_TEST", '{"n": 7, "s": "ok"}'), ("PANDA_EMBED_TEST", '{"n": 8}'),
-                                  ("PANDA_EMBED_TEST_EMPTY", "null")], evs)
+    evs = [(e["event"], json.dumps(e.get("data"))) for e in qmp.events if e["event"].startswith("PANDA_EMBED")]
+    C.check("QMP events, in the order sent",
+            evs == [("PANDA_EMBED_TEST", '{"n": 7, "s": "ok"}'), ("PANDA_EMBED_TEST", '{"n": 8}'),
+                    ("PANDA_EMBED_TEST_EMPTY", "null")], evs)
     C.check("QMP command answered", st.get("reply", {}).get("return") == {"twice": 6}
             and st["commands"][:1] == [("panda-embed-test", {"n": 3})], f"{st.get('reply')}, {st['commands']}")
     C.check("QMP command declined", st.get("unknown", {}).get("error", {}).get("class") == "CommandNotFound",
