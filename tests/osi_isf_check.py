@@ -33,7 +33,8 @@ CAPS = ["tasks", "pid", "name", "ppid", "thread_group", "asid", "start_time", "c
         "cap_sets", "open_files", "sockets", "vma_details"]
 # The capabilities of the first round (the OSI interface), and those of process facts and lifecycle.
 OSI_CAPS = CAPS[:16]
-BITS = {"x86_64": 64, "i386": 32, "aarch64": 64, "arm": 32, "mips": 32, "mips64": 64, "riscv64": 64}
+BITS = {"x86_64": 64, "i386": 32, "aarch64": 64, "arm": 32, "mips": 32, "mips64": 64, "riscv64": 64, "ppc": 32,
+        "ppc64": 64, "loongarch64": 64}
 
 
 def find_tool(plugin_dir):
@@ -106,6 +107,11 @@ def era_isf(ver, arch, banner=True):
     else:
         task += [(i, base("unsigned int")) for i in ids]
         task += [(c, struct("kernel_cap_struct") if v >= (2, 6, 25) else base("unsigned int")) for c in capsets[:3]]
+    if arch in ("ppc", "ppc64"):
+        t("thread_struct", [("ksp", ul)])
+        task.append(("thread", struct("thread_struct")))
+    if arch == "ppc64":
+        t("paca_struct", [("__current", ptr("task_struct"))])
     t("task_struct", task)
     # cwd and root: struct path since 2.6.25 (a seqcount since 2.6.36, seqcount_spinlock_t 5.10),
     # dentries and vfsmounts before.
@@ -217,7 +223,7 @@ def era_isf(ver, arch, banner=True):
         syms["__entry_task"] = 0xc0830000
     elif arch == "arm" and v >= (5, 18):
         syms["__entry_task"] = 0xc0830000
-    elif arch.startswith("mips"):
+    elif arch.startswith("mips") or arch == "loongarch64":
         syms["kernelsp"] = 0xc0840000
     symbols = {k: {"address": a} for k, a in syms.items()}
     if banner:
@@ -248,10 +254,14 @@ def expect(ver, arch):
         e["current"] = "__entry_task" if v >= (4, 10) else "sp_el1 thread_info"
     elif arch == "arm":
         e["current"] = "__entry_task" if v >= (5, 18) else "svc sp thread_info"
-    elif arch.startswith("mips"):
+    elif arch.startswith("mips") or arch == "loongarch64":
         e["current"] = "kernelsp thread_info"
     elif arch == "riscv64":
         e["current"] = "tp/sscratch"
+    elif arch == "ppc64":
+        e["current"] = "paca __current"
+    elif arch == "ppc":
+        e["current"] = "SPRG3 thread"
     e["threads"] = "signal->thread_head" if v >= (3, 14) else "thread_group ring"
     e["file_paths"] = "f_path.dentry" if v >= (2, 6, 20) else "f_dentry"
     e["exit_codes"] = "do_exit hook"
@@ -269,7 +279,9 @@ def expect(ver, arch):
 ERAS = [((2, 6, 24), "arm"), ((2, 6, 31), "x86_64"), ((2, 6, 36), "arm"), ((3, 4, 0), "mips"), ((3, 10, 0), "x86_64"),
         ((3, 14, 77), "arm"), ((3, 18, 140), "aarch64"), ((4, 10, 0), "mips64"), ((4, 14, 0), "arm"),
         ((5, 10, 229), "x86_64"), ((5, 10, 0), "aarch64"), ((6, 1, 0), "i386"), ((6, 6, 0), "x86_64"),
-        ((6, 6, 0), "arm"), ((6, 13, 0), "arm"), ((6, 13, 0), "mips"), ((6, 12, 0), "riscv64")]
+        ((6, 6, 0), "arm"), ((6, 13, 0), "arm"), ((6, 13, 0), "mips"), ((6, 12, 0), "riscv64"),
+        ((2, 6, 36), "ppc"), ((6, 6, 0), "ppc"), ((4, 14, 0), "ppc64"), ((6, 6, 0), "ppc64"),
+        ((6, 6, 0), "loongarch64")]
 
 
 # ---------------------------------------------------------------- running the tool
@@ -531,14 +543,24 @@ def check_damage(tool, C):
     C.check("lift without provenance.json: members unknown, so untrusted",
             rep["capabilities"]["name"]["status"] == "unavailable" and "unknown" in cap_reason(rep, "name")[1],
             cap_reason(rep, "name"))
-    # No strategy for an arch: a clear reason.
-    rep = tool.report(tool.write(good), "ppc")
+    # Each PowerPC word size has its own current task: without its member, current and what needs
+    # it go, and the other word size's strategy does not stand in.
     needs_current = ["current", "task_change", "renames", "lifecycle", "exit_codes", "reparent", "pid_reuse", "cmdline"]
-    C.check("ppc: current unavailable (no strategy for ppc), so what needs it; the rest available",
-            cap_reason(rep, "current") == ("unavailable", "no strategy for ppc")
-            and all(rep["capabilities"][c]["status"] == "unavailable" for c in needs_current)
-            and others_ok(rep, needs_current),
-            {c: cap_reason(rep, c) for c in CAPS if rep["capabilities"][c]["status"] != "available"})
+
+    def current_lost(rep, member):
+        st, why = cap_reason(rep, "current")
+        return (st == "unavailable" and member in why
+                and all(rep["capabilities"][c]["status"] == "unavailable" for c in needs_current)
+                and others_ok(rep, needs_current))
+
+    rep = tool.report(tool.write(damaged(lambda i: i["user_types"]["task_struct"]["fields"].pop("thread"),
+                                         arch="ppc")), "ppc")
+    C.check("ppc without task_struct.thread: current unavailable, so what needs it; the rest available",
+            current_lost(rep, "no member thread"), {c: cap_reason(rep, c) for c in needs_current})
+    rep = tool.report(tool.write(damaged(lambda i: i["user_types"].pop("paca_struct"), arch="ppc64")), "ppc")
+    C.check("ppc64 without paca_struct: current unavailable (SPRG3 is for 32-bit kernels), so what needs it; "
+            "the rest available", current_lost(rep, "no type paca_struct"),
+            {c: (*cap_reason(rep, c), rep["capabilities"][c].get("strategy")) for c in needs_current})
 
 
 # ---------------------------------------------------------------- the corpus
