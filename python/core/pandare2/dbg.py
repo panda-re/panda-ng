@@ -69,10 +69,14 @@ class Stop(namedtuple("Stop", "cpu pc reason others", defaults=((),))):
     - `others`: (cpu, reason) of the other vCPUs that asked for the same stop;
     - `kind`: the StopKind of `reason`;
     - `breakpoints`: every Breakpoint that hit, on any vCPU, the reported vCPU's first; `hit_ids`
-      are their ids.
+      are their ids;
+    - `callbacks`: the reasons given to stop() by every callback that asked for the stop;
+    - `threads`: the threading.Threads whose step or interrupt() made the stop.
     '''
     kind = StopKind.EXTERNAL
     breakpoints = ()
+    callbacks = ()
+    threads = frozenset()
 
     @property
     def hit_ids(self):
@@ -96,7 +100,7 @@ class Breakpoint:
     def __init__(self, dbg, addr, cond, hook_kwargs):
         self.addr, self.cond, self.hits, self.enabled = addr, cond, 0, True
         self.id = next(dbg._bp_ids)
-        self.thread = threading.get_ident()
+        self.thread = threading.current_thread()
         self._dbg = dbg
 
         def fire(cpu, tb, h):
@@ -150,6 +154,7 @@ class Debugger:
         self._bp_ids = itertools.count(1)
         self._listeners = []
         self._events = None         # the listeners' queue, while there are any
+        self._by = None             # the thread that is, or was last, in step() or cont()
         self._inside = False        # in step() or cont(): their own stops are not events
         self._resuming = False      # cont() has queued the VM's start
         self._last_regs = None      # cpu_index -> registers at the last stop, for context()
@@ -177,7 +182,7 @@ class Debugger:
         with self._lock:
             if self.stop_info is not None and not self._inside:
                 return False
-            self._why[-1] = ["interrupt"]
+            self._why.setdefault(-1, []).append(threading.current_thread())
         self._panda.queue_main_loop_wait_fn(self._stop_now)
         return True
 
@@ -247,6 +252,10 @@ class Debugger:
                      tuple((c, _shown(r)) for c, r in hits if c.cpu_index != cpu.cpu_index))
             s.kind = kind
             s.breakpoints = tuple(r for _, rs in hits for r in rs if isinstance(r, Breakpoint))
+            s.callbacks = tuple(r for _, rs in hits for r in rs
+                                if r is not _ARRIVED and not isinstance(r, Breakpoint))
+            s.threads = frozenset(outside or ()) if kind is StopKind.INTERRUPT else \
+                frozenset([self._by]) if kind is StopKind.STEP else frozenset()
             self.stop_info = s
             self._stopped.set()
             if not self._inside:
@@ -349,6 +358,7 @@ class Debugger:
         self._save_regs()
         with self._lock:
             self._inside = True
+            self._by = threading.current_thread()
             self._emit("continued", cpu)
 
     def _arrive(self):

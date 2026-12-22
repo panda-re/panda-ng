@@ -15,7 +15,8 @@ tests/dapclient.py. Under KVM: tests/pydbg_kvm.py)
   asked for, around, before and past what can be read), setVariable, writeMemory, evaluate, hover;
 - stepIn, next and stepOut, and pause during one;
 - leaving: disconnect, a dropped connection in the middle of a step, suspendDebuggee; the
-  client's breakpoints are gone, the script's stay, and the VM runs unless it was stopped at first;
+  client's breakpoints are gone, the script's stay, and the VM runs, unless it was stopped at first or
+  is at a stop that the client did not make: a script's breakpoint, stop(), step() or interrupt(), gdb's;
 - a client that stops reading: it is disconnected, and the guest was never held up;
 - `terminated` when the machine ends.
 Round trips are printed as PYDBG-TIMING.
@@ -59,7 +60,8 @@ def elf():
     return base64.b64decode(PROGRAMS[arch])
 
 
-NAMES = ("work work_end fact fact_ret tail tail_ret thunked thunked_ret spin spin_ret flag leaf").split()
+NAMES = ("work work_end fact fact_ret tail tail_ret thunked thunked_ret spin spin_ret flag leaf "
+         "mwork hop hop_in hop_ret vf_ret mwork_end").split()
 at = elf().index(b"STEPOVER") + 8
 L = {n: int.from_bytes(elf()[at + 8 * i:at + 8 * i + 8], "little") for i, n in enumerate(NAMES)}
 
@@ -625,6 +627,107 @@ def stepping(dbg, server):
     agent.run("killall stepover")
 
 
+def not_alone(dbg, server, ksym):
+    """The client goes while the VM is at a stop that is not its own, or is."""
+    def gone(c, how):
+        if how == "drop":
+            c.close()
+        else:
+            leave(c)
+        return until(lambda: not server._sessions)
+    for how in ("disconnect", "drop"):
+        left = {}
+
+        def case(name, make, stays):
+            """make(client) brings the VM to a stop; what is left of it when the client has gone."""
+            c = Client(server.address)
+            c.attach()
+            t = guest()
+            tidy = make(c)
+            e = c.event("stopped", timeout=20)
+            s = dbg.stop_info
+            ok = gone(c, how)
+            time.sleep(0.05)
+            left[name] = (e is not None and ok and (dbg.stop_info is s and s is not None if stays
+                                                     else dbg.stop_info is None)) or (e, s, dbg.stop_info)
+            if tidy is not None:
+                tidy()
+            if dbg.stop_info is not None:
+                dbg.cont()
+            t.join(30)
+
+        def script_breakpoint(c):
+            return dbg.breakpoint(ksym, kernel=True).delete
+
+        def both(c):
+            bp = dbg.breakpoint(ksym, kernel=True)
+            c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
+            return bp.delete
+
+        def callback(c):
+            @panda.hook(ksym, kernel=True)
+            def stopper(cpu, tb, h):
+                stopper.disable()
+                dbg.stop(cpu, "from a hook")
+
+        def callback_too(c):
+            callback(c)
+            c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
+
+        def script_step(c):
+            c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
+            c.event("stopped")
+            dbg.step()
+
+        def own_breakpoint(c):
+            c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
+
+        def own_deleted(c):
+            """Hit, and then taken away before the client goes."""
+            own_breakpoint(c)
+            until(lambda: dbg.stop_info is not None)
+            c.ok("setInstructionBreakpoints", breakpoints=[])
+
+        def console_breakpoint(c):
+            c.ok("evaluate", expression=f"b {ksym:#x}", context="repl")
+
+        def own_step(c):
+            own_breakpoint(c)
+            c.ok("stepIn", threadId=c.event("stopped")["threadId"])
+
+        def console_step(c):
+            own_breakpoint(c)
+            c.event("stopped")
+            c.ok("evaluate", expression="si", context="repl")
+        case("a script's breakpoint", script_breakpoint, True)
+        case("a script's and the client's breakpoint", both, True)
+        case("stop() in a callback", callback, True)
+        case("stop() and the client's breakpoint", callback_too, True)
+        case("a script's step()", script_step, True)
+        case("a script's interrupt()", lambda c: dbg.interrupt() and None, True)
+        case("its own breakpoint", own_breakpoint, False)
+        case("its own breakpoint, deleted", own_deleted, False)
+        case("its console's breakpoint", console_breakpoint, False)
+        case("its own pause", lambda c: c.ok("pause", threadId=1) or None, False)
+        case("its own step", own_step, False)
+        case("its console's step", console_step, False)
+        bad = {k: v for k, v in left.items() if v is not True}
+        C.check(f"{how}: a stop that is not the client's alone stays, its own ends", not bad and
+                len(left) == 12, bad)
+    # gdb's own breakpoint: a stop that panda.dbg did not ask for
+    c = Client(server.address)
+    c.attach()
+    panda.queue_main_loop_wait_fn(lambda: panda.libpanda.panda_stop(0))      # RUN_STATE_DEBUG
+    e = c.event("stopped", timeout=10)
+    leave(c)
+    s = dbg.stop_info
+    C.check("a stop from outside panda.dbg, as gdb's, stays", e and s is not None and
+            s.kind.value == "external", (e, s))
+    if s is not None:
+        dbg.cont()
+    C.check("the guest answers after all that", alive())
+
+
 def stuck(dbg, server, ksym):
     from pandare2 import dap
     # it asks for much, at a stop of its own, and reads nothing
@@ -688,7 +791,8 @@ def drive():
         C.check("a loopback address", server.address[0] == "127.0.0.1" and server.address[1] > 0, server)
         for part, args in ((framing, (server,)), (addresses, ()), (inspect, (server, ksym)),
                            (conditions, (server, ksym)), (script_stops, (server, ksym)),
-                           (stepping, (server,)), (stuck, (server, ksym))):
+                           (stepping, (server,)),
+                           (not_alone, (server, ksym)), (stuck, (server, ksym))):
             t0 = time.monotonic()
             part(dbg, *args)
             print(f"{part.__name__}: {time.monotonic() - t0:.1f} s", flush=True)

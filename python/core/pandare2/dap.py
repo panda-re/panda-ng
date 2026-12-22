@@ -11,7 +11,9 @@ works in its disassembly view. docs/guides/python.md has the editors' settings.
 
 A stop is a stop for the client whoever made it: its own breakpoints, a script's, dbg.stop() in a
 callback, or an attached gdb. When the client goes, by a disconnect or because the connection drops,
-its breakpoints go too and the VM runs on, unless it was at a stop when the client attached.
+its breakpoints go too and the VM runs on. It stays stopped if it was at a stop when the client
+attached, or is at one that is not the client's alone: a script's breakpoint, stop(), step or
+interrupt(), or gdb's.
 
 Security: whoever can connect runs Python in this process (`evaluate`). So the server listens on a
 loopback address or a Unix socket of mode 0600 unless told otherwise, and a connection is dropped at
@@ -819,7 +821,8 @@ class Session:
 
     # ---- leaving
     def _leave(self, suspend=False):
-        '''The client goes: end what it runs, delete its breakpoints, and resume the VM.'''
+        '''The client goes: end what it runs, delete its breakpoints, and resume the VM from a stop
+        of its own.'''
         if self.leaving:
             return
         dbg = self.dbg
@@ -838,7 +841,7 @@ class Session:
         if dbg.ended:
             return
         mine = list(self._breakpoints.values())
-        mine += [b for b in dbg.breakpoints if b.thread == self._worker.ident and b not in mine]
+        mine += [b for b in dbg.breakpoints if b.thread is self._worker and b not in mine]
         self._breakpoints = {}
         for b in mine:
             b.delete()
@@ -847,15 +850,19 @@ class Session:
         if suspend or self._was_stopped:
             return
         self._go()
-        # a breakpoint that a vCPU was hitting as it was deleted
-        if mine:
-            s = dbg.wait(0.2)
-            if s is not None and s.breakpoints and set(s.breakpoints) <= set(mine):
-                self._go()
+        if mine:            # a breakpoint that a vCPU was hitting as it was deleted
+            dbg.wait(0.2)
+            self._go()
+
+    def _made(self, s):
+        '''Whether the stop is this client's alone: its breakpoints', or its step's or pause's.'''
+        by = {b.thread for b in s.breakpoints} | s.threads
+        return bool(by) and not s.callbacks and by <= {self._reader, self._worker}
 
     def _go(self):
+        s = self.dbg.stop_info
         try:
-            if self.dbg.stop_info is not None:
+            if s is not None and self._made(s):
                 self.dbg.cont()
         except (RuntimeError, TimeoutError):    # someone else resumed it, or the machine ended
             pass
