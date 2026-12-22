@@ -93,7 +93,7 @@ if opt.allow_untrusted:
 panda.load_plugin("osi_isf", pargs)
 osi = panda.plugins["osi"]
 ffi = panda.ffi
-seen = {"changes": [], "user": [], "sample": None, "arm_user": False}
+seen = {"changes": [], "user": [], "sample": None, "arm_user": False, "lookup": None}
 
 
 def s(p):
@@ -116,6 +116,23 @@ def task_change(cpu):
     panda.enable_callback("user_block")
 
 
+def lookup(cpu, name):
+    """pandare2's helpers for the current process: get_process_name, and get_mapping_by_addr at the
+    ends of each mapping get_mappings lists and just outside them. [wrong answers], or None without
+    mappings."""
+    maps = [(x.base, x.size, s(x.name), s(x.file)) for x in panda.get_mappings(cpu)]
+    if not maps:
+        return None
+    bad = [] if panda.get_process_name(cpu) == name else [("name", panda.get_process_name(cpu), name)]
+    for base, size, *_ in maps:
+        for addr in (base - 1, base, base + size - 1, base + size):
+            want = next((w for w in maps if w[0] <= addr < w[0] + w[1]), None)
+            got = panda.get_mapping_by_addr(cpu, addr)
+            if (got and (got.base, got.size, got.name, got.file)) != want:
+                bad.append((hex(addr), got, want))
+    return bad
+
+
 @panda.cb_before_block_exec(enabled=False)
 def user_block(cpu, tb):
     # The first user-mode block after a task change: current read outside the kernel.
@@ -123,6 +140,8 @@ def user_block(cpu, tb):
         return
     p = osi.get_current_process(cpu)
     seen["user"].append((p.pid, p.ppid, p.asid, panda.current_asid(cpu)) if p != ffi.NULL else None)
+    if seen["lookup"] is None and p != ffi.NULL:
+        seen["lookup"] = lookup(cpu, s(p.name))
     if len(seen["user"]) > 20000:
         del seen["user"][:10000]
     panda.disable_callback("user_block")
@@ -291,6 +310,8 @@ if ok["tasks"] and ok["pid"]:
         # (show_map_vma's stack_guard_page_start): the VMA starts one page below /proc's [stack].
         def guard(w, g):
             return w[2] == "[stack]" and g[1] == w[1] and w[0] - g[0] == GUARD_PAGE
+        C.check("get_mapping_by_addr and get_process_name: as get_mappings and OSI's process",
+                seen["lookup"] == [], seen["lookup"])
         C.check(f"mappings: /proc's ranges ({len(want)})",
                 len(want) == len(got) and all(w[:2] == g[:2] or guard(w, g) for w, g in zip(want, got)),
                 (want, got))

@@ -444,6 +444,16 @@ class Hook:
             self._plugin().set_hook_proc_mask(self._id, mask)
 
 
+@dataclass
+class OsiModule:
+    '''An OSI module or mapping (the osi plugin's struct OsiModule), its strings as Python's or None.'''
+    base: int
+    file: str
+    modd: int
+    name: str
+    size: int
+
+
 class EngineInUseError(RuntimeError):
     '''
     Raised when a `Panda` would need an engine this process can't give it: a second `Panda` of an
@@ -2991,6 +3001,7 @@ class Panda(TaintMixin):
         '''
         current = self.plugins['osi'].get_current_process(cpu)
         maps = self.plugins['osi'].get_mappings(cpu, current)
+        self._free_osiproc(current)
         map_len = self.garray_len(maps)
         return GArrayIterator(self.plugins['osi'].get_one_module, maps, map_len, self.plugins['osi'].cleanup_garray)
 
@@ -3009,29 +3020,24 @@ class Panda(TaintMixin):
                 Note that the strings will be None if their pointer was null
             None: on failure
         '''
-        @dataclass
-        class OsiModule:
-            '''dataclass representation of OsiModule structu'''
-            base: int
-            file: str
-            modd: int
-            name: str
-            size: int
-        mappings = self.get_mappings(cpu)
-        for m in mappings:
-            if m == self.ffi.NULL:
-                continue
-            if addr >= m.base and addr < m.base+m.size:
-                if m.name != self.ffi.NULL:
-                    name = self.ffi.string(m.name).decode("utf-8")
-                else:
-                    name = None
-                if m.file != self.ffi.NULL:
-                    file = self.ffi.string(m.file).decode("utf-8")
-                else:
-                    file = None
-                return OsiModule(m.base, file, m.modd, name, m.size)
-        return None
+        osi, ffi = self.plugins['osi'], self.ffi
+        if not 0 <= addr <= self._addr_mask:
+            return None
+        proc = osi.get_current_process(cpu)
+        if proc == ffi.NULL:
+            return None
+        m = osi.get_mapping_by_addr(cpu, proc, addr)
+        self._free_osiproc(proc)
+        if m == ffi.NULL:
+            return None
+        name = None if m.name == ffi.NULL else ffi.string(m.name).decode("utf-8")
+        file = None if m.file == ffi.NULL else ffi.string(m.file).decode("utf-8")
+        found = OsiModule(m.base, file, m.modd, name, m.size)
+        g_free = self.libpanda.g_free       # free_osimodule (osi_types.h, an inline function)
+        g_free(m.name)
+        g_free(m.file)
+        g_free(m)
+        return found
 
     def get_processes(self, cpu):
         '''
@@ -3082,10 +3088,19 @@ class Panda(TaintMixin):
         Get the name of the current process. May return None if OSI cannot identify the current process
         '''
         proc = self.plugins['osi'].get_current_process(cpu)
-        if proc == self.ffi.NULL or proc.name == self.ffi.NULL:
+        if proc == self.ffi.NULL:
             return None
+        name = None if proc.name == self.ffi.NULL else self.ffi.string(proc.name).decode('utf8', 'ignore')
+        self._free_osiproc(proc)
+        return name
 
-        return self.ffi.string(proc.name).decode('utf8', 'ignore')
+    def _free_osiproc(self, proc):
+        '''free_osiproc (osi_types.h, an inline function): the osi plugin's OsiProc is its caller's.'''
+        if proc != self.ffi.NULL:
+            g_free = self.libpanda.g_free
+            g_free(proc.name)
+            g_free(proc.pages)
+            g_free(proc)
 
 
     ########## BLOCKING MIXINS ############
