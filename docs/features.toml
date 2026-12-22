@@ -577,7 +577,7 @@ answers hypercalls under TCG and KVM, and `panda.libpanda` has the API's functio
 """
 limits = "tests/embed_api.py covers what a host uses most (hypercalls, memory and registers from the callback, snapshots, QMP events, the end of a run) on x86_64 and aarch64, and tests/embed_panda.py the same from pandare2, with QMP commands and MMIO regions; its KVM case needs /dev/kvm, which no CI runner has. The reset-request callback is tested by the hosts' own suites."
 api = ["py:Panda.hypercall", "c:panda_read_guest_reg", "c:panda_schedule_snapshot", "c:panda_handle_qmp",
-       "c:panda_qmp_emit_event", "flake:engine-embed"]
+       "c:panda_qmp_emit_event", "flake:engine-embed", "flake:pandare2-embed"]
 docs = ["docs/guides/python.md#a-host-with-its-own-command-line", "README.md"]
 tests = ["tests/embed_api.py", "tests/embed_panda.py"]
 patches = ["0002", "0010", "0011", "0028"]

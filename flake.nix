@@ -468,11 +468,18 @@
           };
 
           # pandare2 for a nixpkgs Python package set, with this engine and these plugins.
-          mkPandare2 =
+          mkPandare2 = mkPandare2With { };
+          mkPandare2With =
+            {
+              engineLib ? engine, # whose lib/ and share/qemu/ it loads (the headers are `engine`'s)
+              plugins ? pluginDir,
+              mkimage ? true, # pandare2.mkimage's gdb and dwarf2json (without: those in PATH)
+              disallowedReferences ? [ ],
+            }:
             ps:
             ps.buildPythonPackage {
               pname = "pandare2";
-              inherit version;
+              inherit version disallowedReferences;
               src = pandare2Src;
               format = "setuptools";
               sourceRoot = "source/python/core";
@@ -486,14 +493,18 @@
                 echo ${version} > pandare2/version.txt
                 # pandare2.mkimage generates osi_linux kernelinfo with it.
                 cp ../../plugins/osi_linux/utils/kernelinfo_gdb/extract_kernelinfo.py pandare2/
+              ''
+              + lib.optionalString mkimage ''
                 substituteInPlace pandare2/mkimage.py \
                   --replace-fail '[shutil.which("gdb-multiarch")' '["${pkgs.gdb}/bin/gdb", shutil.which("gdb-multiarch")' \
                   --replace-fail 'shutil.which("dwarf2json")' '"${pkgs.dwarf2json}/bin/dwarf2json"'
+              ''
+              + ''
                 # This engine and these plugins; the plugin interface and firmware are found next
                 # to libpanda (lib/, share/qemu/).
                 substituteInPlace pandare2/panda.py \
-                  --replace-fail '_ENGINE_LIB_DIR = None' '_ENGINE_LIB_DIR = "${engine}/lib"' \
-                  --replace-fail '_PLUGIN_DIR = None' '_PLUGIN_DIR = "${pluginDir}"'
+                  --replace-fail '_ENGINE_LIB_DIR = None' '_ENGINE_LIB_DIR = "${engineLib}/lib"' \
+                  --replace-fail '_PLUGIN_DIR = None' '_PLUGIN_DIR = "${plugins}"'
               '';
               build-system = [
                 ps.setuptools
@@ -507,6 +518,47 @@
               pythonImportsCheck = [ "pandare2" ];
             };
           pandare2 = mkPandare2 python.pkgs;
+
+          # pandare2 for a host that embeds it (README.md, "The flake"): on an engine-embed, with the
+          # plugins of its targets, and without gdb and dwarf2json. The full engine is not in its
+          # closure: the plugins are copies that find their engine in the engine-embed.
+          mkPandare2Embed =
+            {
+              engineEmbed ? mkEngineEmbed { },
+            }:
+            mkPandare2With {
+              engineLib = engineEmbed;
+              plugins = "${mkPluginsEmbed engineEmbed}/lib/panda/plugins";
+              mkimage = false;
+              disallowedReferences = [
+                engine
+                pkgs.gdb
+                pkgs.dwarf2json
+              ];
+            };
+          mkPluginsEmbed =
+            engineEmbed:
+            pkgs.runCommand "panda-plugins-embed-${version}"
+              {
+                nativeBuildInputs = [
+                  pkgs.removeReferencesTo
+                  pkgs.patchelf
+                ];
+                disallowedReferences = [ engine ];
+              }
+              ''
+                mkdir -p $out/lib/panda
+                cp -r ${pluginDir} $out/lib/panda/plugins
+                chmod -R u+w $out
+                for t in ${lib.concatStringsSep " " (lib.subtractLists engineEmbed.targets arches)}; do
+                  find $out -name "*_$t-softmmu.so" -delete
+                done
+                find $out -name '*.so' | while read -r so; do
+                  patchelf --set-rpath "$(patchelf --print-rpath "$so" | sed 's|${engine}|${engineEmbed}|g')" "$so"
+                done
+                # Header paths in assertion messages
+                find $out -type f -exec remove-references-to -t ${engine} {} +
+              '';
 
           # The Python users run PANDA from, with pandare2.
           pandaPython = python.withPackages (ps: [ pandare2 ]);
@@ -873,6 +925,7 @@
             pluginDir
             pandare2
             mkPandare2
+            mkPandare2Embed
             pandaPython
             qemu
             qemuSystem
@@ -958,6 +1011,7 @@
           # A fast engine for iterating on the build: one target.
           engine-x86_64 = mkEngine { targets = [ "x86_64-softmmu" ]; };
           engineEmbed = mkEngineEmbed { };
+          pandare2Embed = mkPandare2Embed { } python.pkgs;
         };
 
       perSystem = system: mkPandaNext nixpkgs.legacyPackages.${system};
@@ -1085,6 +1139,8 @@
           plugin-sdk = p.pluginSdk;
           # The engine for a host that dlopens it: some targets' libraries, qemu-img, the firmware.
           engine-embed = p.engineEmbed;
+          # pandare2 on engine-embed, for a host that embeds it.
+          pandare2-embed = p.pandare2Embed;
           engine-src = p.engineSrc;
           # Stock QEMU from the engine's tarball and configure line.
           qemu-stock = p.qemuStock;
@@ -1213,6 +1269,7 @@
             qemu
             pandare2
             mkPandare2
+            mkPandare2Embed
             engineSrc
             engineVersion
             ;
@@ -1291,6 +1348,48 @@
                   python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' $l
                 done
                 $e/bin/qemu-img --version
+                touch $out
+              '';
+          # pandare2-embed: under its size budget, without the engine, gdb or dwarf2json in its
+          # closure, and as a host uses it (host_args=) it runs the firmware with a plugin.
+          pandare2-embed =
+            pkgs.runCommand "pandare2-embed-check"
+              {
+                closure = pkgs.closureInfo { rootPaths = [ p.pandare2Embed ]; };
+                embed = pkgs.closureInfo {
+                  rootPaths = [
+                    p.engineEmbed
+                    pkgs.python3
+                  ];
+                };
+                host = ''
+                  from pandare2 import Panda
+                  panda = Panda(arch="x86_64", os_version="linux-64-generic", host_args=["-M", "pc", "-m", "256M", "-display", "none", "-nodefaults"])
+                  panda.panda_args += ["-L", panda.biospath]
+                  panda.hypercall(0x1338)(lambda cpu: None)
+                  panda.libpanda.panda_register_guest_hypercall(0x1339)
+                  panda.load_plugin("syscalls2")
+                  blocks = 0
+                  @panda.cb_before_block_exec
+                  def block(cpu, tb):
+                      global blocks
+                      blocks += 1
+                      if blocks == 20000:
+                          panda.end_analysis()
+                  panda.run()
+                  assert blocks >= 20000, blocks
+                '';
+                passAsFile = [ "host" ];
+              }
+              ''
+                total=$(xargs du -scm --apparent-size < $closure/store-paths | tail -1 | cut -f1)
+                added=$(grep -vxFf $embed/store-paths $closure/store-paths | xargs du -scm --apparent-size | tail -1 | cut -f1)
+                echo "pandare2-embed: closure $total MiB, $added MiB more than engine-embed and python"
+                [ "$added" -le 125 ] || { echo "pandare2-embed adds $added MiB, over 125" >&2; exit 1; }
+                if grep -E '^(${p.engine}|${pkgs.gdb}|${pkgs.dwarf2json})$' $closure/store-paths; then
+                  echo "in pandare2-embed's closure" >&2; exit 1
+                fi
+                ${pkgs.python3.withPackages (_: [ p.pandare2Embed ])}/bin/python3 "$hostPath"
                 touch $out
               '';
           # Each qemu-system-<arch> starts and lists its machines.
