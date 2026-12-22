@@ -18,6 +18,7 @@ Each frame says how it was found (Frame.how), and whether that is certain (Frame
 Where none of these gives a caller the backtrace ends, and Backtrace.end says why. No frame is made up from
 what else is on the stack.
 '''
+import os
 import re
 import struct
 from collections import namedtuple
@@ -643,6 +644,8 @@ def resolve(dbg, text, scope=None, code=False):
 def source_text(dbg, file, line, count=2 * _CONTEXT + 1, here=None):
     '''Lines of a source file around one, numbered; "=>" at line `here`. str, or why there is none.'''
     path = dbg.symbols.source(file)
+    if os.path.exists(path) and not os.path.isfile(path):       # e.g. a device, which has no end
+        return f"{file}:{line}: {path}: not a file"
     try:
         with open(path, errors="replace") as f:
             lines = f.read().split("\n")

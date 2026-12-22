@@ -9,6 +9,7 @@ current process. Nothing is loaded until something is asked for, and what is loa
   .symtab, and a debug file the lines: add(), sysroot and debug_dirs say where to look. A host file is
   used only when it is the one the guest has mapped: its build id, or its code, is compared.
 '''
+import itertools
 import json
 import os
 import re
@@ -107,18 +108,18 @@ class Image:
         if self.build_id and elf.build_id:
             return None if self.build_id == elf.build_id else "another build (its build id differs)"
         bias, same = self.memory.bias if self.memory else self._bias_of(elf), 0
-        for start, end, offset, flags in self.maps:
-            if not flags & _X_OK or flags & 2:
-                continue
-            for at in range(start, end, 4096):
-                there = self._read(at, 4096)
-                here = elf.read(at - bias, 4096)
-                if len(there) == 4096 and len(here) >= 64:
-                    if there[:len(here)] != here:
-                        return "another build (its code differs)"
-                    same += 1
-                    if same == 4:
-                        return None
+        # all of it: another build can be the same up to what was changed. A mapping can be
+        # longer than any file, which costs nothing to a guest
+        top = bias + max((s.vaddr + s.filesz for s in elf.loads), default=0)
+        pages = (at for start, end, _, flags in self.maps if flags & _X_OK and not flags & 2
+                 for at in range(start, min(end, top), 4096))
+        for at in itertools.islice(pages, 1 << 16):
+            here = elf.read(at - bias, 4096)
+            there = self._read(at, 4096) if len(here) >= 64 else b""
+            if len(there) == 4096:
+                if there[:len(here)] != here:
+                    return "another build (its code differs)"
+                same += 1
         return None if same else "none of its code is in guest memory to compare"
 
     def symbol(self, addr):
@@ -661,11 +662,13 @@ class Symbols:
     def _candidates(self, image):
         # a copy can have any name: the comparison decides
         yield from sorted(self._files, key=lambda f: os.path.basename(f) != image.name)
-        roots = [self.sysroot] if isinstance(self.sysroot, (str, os.PathLike)) else self.sysroot
-        for root in roots:
+        for root in self._roots():
             path = os.path.join(root, image.path.lstrip("/"))
-            if os.path.isfile(path):
+            if _inside(root, path):
                 yield path
+
+    def _roots(self):
+        return [self.sysroot] if isinstance(self.sysroot, (str, os.PathLike)) else self.sysroot
 
     def _debug_candidates(self, image):
         build_id = image.build_id or image.file and image.file.build_id
@@ -676,18 +679,18 @@ class Symbols:
                     yield f
             except (OSError, Bad):              # removed or damaged since add()
                 continue
-        roots = [self.sysroot] if isinstance(self.sysroot, (str, os.PathLike)) else self.sysroot
-        dirs = [*self.debug_dirs, *(os.path.join(r, "usr/lib/debug") for r in roots)]
-        for d in dirs:
-            if build_id:
-                yield os.path.join(d, ".build-id", build_id[:2], build_id[2:] + ".debug")
+        if build_id:
+            path = os.path.join(".build-id", build_id[:2], build_id[2:] + ".debug")
+            yield from (os.path.join(d, path) for d in self.debug_dirs)
+            yield from (p for r in self._roots() if _inside(r, p := os.path.join(r, "usr/lib/debug", path)))
         try:
             link = image.file and image.file.debug_link
         except Bad:
             link = None
-        if link:
+        if link and os.path.basename(link[0]) == link[0]:       # the file's to choose, so a name only
             here = os.path.dirname(image.file.path)
-            yield from (os.path.join(here, link[0]), os.path.join(here, ".debug", link[0]))
+            yield from (p for p in (os.path.join(here, link[0]), os.path.join(here, ".debug", link[0]))
+                        if _inside(here, p))
 
     def _open(self, path):
         stat = os.stat(path)
@@ -713,6 +716,12 @@ class _On:
 
     def __exit__(self, *exc):
         self.syms._cpu = self.before
+
+
+def _inside(root, path):
+    '''Whether a path, which a guest can have chosen, is a file in a directory: not through `..` or a link.'''
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return os.path.commonpath([root, path]) == root and os.path.isfile(path)
 
 
 def _read_isf(path):

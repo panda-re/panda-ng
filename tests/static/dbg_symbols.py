@@ -193,6 +193,47 @@ class OnGuest(unittest.TestCase):
         os.remove(self.file(data))
         self.assertTrue(guest.symbols.name(where).startswith("x+0x"))
 
+    def test_sysroot_only(self):
+        """A path that the guest chose leads to no file outside of the sysroot."""
+        data = FILES["x86_64"]
+        secret, root = self.file(data, "secret"), os.path.join(self.dir.name, "root")
+        self.file(data, "root/bin/x")
+        os.symlink(secret, os.path.join(root, "link"))
+        os.symlink("bin/x", os.path.join(root, "good"))
+        for path, found in (("/bin/x", True), ("/good", True), ("/../secret", False), ("/link", False)):
+            guest = Guest.running(data, path=path)
+            guest.symbols.sysroot = root
+            self.assertEqual(guest.symbols.images()[0].file is not None, found, path)
+        # .gnu_debuglink: a name beside the file, and a file: opening a FIFO would wait for ever
+        os.mkfifo(os.path.join(root, "bin/fifo"))
+        opened, real = [], guest.symbols._open
+        guest.symbols._open = lambda path: opened.append(path) or real(path)
+        for name, there in (("../../secret", False), (secret, False), ("fifo", False), ("x", True)):
+            image = types.SimpleNamespace(build_id=None, file=types.SimpleNamespace(
+                build_id=None, path=os.path.join(root, "bin/x"), debug_link=(name, 0)))
+            self.assertEqual(bool(list(guest.symbols._debug_candidates(image))), there, name)
+        self.assertIn("not a file", dbgstack.source_text(guest, "/dev/zero", 1))
+
+    def test_other_build(self):
+        """Without build ids, code that is the same for 24 KiB and differs after that is another build."""
+        def build(shift):
+            code = b"\x90" * 0x6000 + b"\xcc" * shift + b"\xc3" * (4096 - shift)
+            data = make({".symtab": (2, bytes(24) + sym(1, 0x7000 + shift), 2), ".strtab": (3, b"\0g\0", 0)},
+                        [(1, 4, 0, b""), (1, 5, 0x1000, code)])
+            return data[:64 + 8] + struct.pack("<QQQQQ", 0, 0, 0, 4096, 4096) + data[64 + 48:]
+        guest = Guest.running(build(0))
+        guest.symbols.add(self.file(build(64), "other/x"))
+        self.assertIsNone(guest.symbols.images()[0].file)
+        self.assertIn("another build", guest.symbols.images()[0].why)
+        guest.symbols.add(self.file(build(0)))
+        self.assertEqual(guest.symbols.name(0x407000), "g")
+        # a mapping of 1 TB of it is not compared to its end
+        guest.symbols.forget()
+        guest.maps = [(b, 1 << 40 if f & 4 else n, o, f, p) for b, n, o, f, p in guest.maps]
+        start = time.monotonic()
+        self.assertEqual(guest.symbols.name(0x407000), "g")
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_return_address_register(self):
         """AArch64: x30 without a rule has the return address at the innermost frame only."""
         guest = Guest()

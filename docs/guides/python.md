@@ -676,7 +676,8 @@ loads osi_isf, which needs the kernel's ISF, if it is not loaded.
   shared libraries and the vdso too. The dynamic symbols and the unwind information are in guest
   memory, so exported functions have names and backtraces work without any file on the host. For the rest,
   say where copies are: `dbg.symbols.add("build/server")` for a file with symbols or a debug file,
-  `dbg.symbols.sysroot = ["rootfs"]` for a directory with the guest's files at their paths.
+  `dbg.symbols.sysroot = ["rootfs"]` for a directory with the guest's files at their paths (links that
+  lead out of it are not followed).
   `dbg.symbols.debug_dirs` (`/usr/lib/debug`) is searched by build id. A host file is used only when it is
   the build that the guest runs: the build ids, or the code in memory, are compared. `info files`
   shows what is used, and why a file is not. Pages that the guest has not loaded can't be read, and
