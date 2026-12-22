@@ -19,6 +19,9 @@ Run: panda-python tests/construct.py [case...]      (default: every case)
   KVM calls register;
 - monitor: QMP by default, HMP or none, as -chardev socket,fd=N on a socket QEMU gets connected
   (no path); raw_monitor=True is monitor=None, with a DeprecationWarning;
+- host_args: a host's own command line, used as given, with only the plugin interface and
+  -capabilities added; its accelerator read from it; the arguments it can't be combined with, a
+  string, and an accelerator other than accel='s raise;
 - paths: libpanda_path=, plugin_path=, biospath= and $PANDA_LIB that don't exist raise, $PANDA_LIB
   may name the engine's directory, and constructing a Panda doesn't change os.environ;
 - quiet: constructing a Panda prints nothing (Python or C, stdout or stderr) and starts no
@@ -227,6 +230,34 @@ def kvm_or_error(*checks):
 QMP = ["-chardev", "socket,id=pandare2-monitor,fd={fd}", "-object", "monitor-qmp,id=pandare2-qmp,chardev=pandare2-monitor"]
 HMP = QMP[:3] + ["monitor-hmp,id=pandare2-hmp,chardev=pandare2-monitor"]
 GENERIC_KVM = PRE + X86_IMG + ["-accel", "kvm", "-m", "1G"] + SERIAL
+HOST_PRE = ["{lib}", "-plugin", "{iface}"]
+CASES.update({
+    "host_args": ({"arch": "x86_64", "host_args": ["-M", "pc", "-kernel", "{img}/x86.qcow2"]},
+                  [("argv is the host's", lambda r: r.get("argv") == HOST_PRE + ["-M", "pc", "-kernel", "{img}/x86.qcow2"]),
+                   ("no monitor", lambda r: r.get("monitor") == []), attr("accel", "tcg"), attr("monitor", None)]),
+    "host_args empty": ({"arch": "aarch64", "host_args": []},
+                        [("argv is pandare2's part", lambda r: r.get("argv") == HOST_PRE)]),
+    "host_args record": ({"arch": "x86_64", "capabilities": ["record"], "host_args": ["-accel", "tcg,thread=single,rr-ready=on"]},
+                         [argv_has("-capabilities", "record"), argv_has("-accel", "tcg,thread=single,rr-ready=on")]),
+    "host_args string": ({"arch": "x86_64", "host_args": "-M pc"}, [error("TypeError", "host_args", "list")]),
+    "host_args None": ({"arch": "x86_64", "host_args": ["-kernel", None]}, [error("TypeError", "host_args", "None")]),
+    "host_args and the machine": ({"generic": "{img}/x86.json", "mem": "1G", "extra_args": ["-icount", "1"], "host_args": []},
+                                  [error("ValueError", "generic=", "mem=", "extra_args=")]),
+    "host_args and a console": ({"arch": "x86_64", "monitor": "hmp", "expect_prompt": "# ", "host_args": []},
+                                [error("ValueError", "monitor=", "expect_prompt=")]),
+    "host_args capabilities": ({"arch": "x86_64", "host_args": ["-capabilities", "record"]},
+                               [error("ValueError", "capabilities=")]),
+    "host_args kvm": ({"arch": "x86_64", "host_args": ["-accel", "kvm"]},
+                      kvm_or_error(attr("accel", "kvm"), no_warning(), argv_has("-accel", "kvm"))),
+    "host_args machine kvm": ({"arch": "x86_64", "host_args": ["-machine", "pc,accel=kvm:tcg"]},
+                              kvm_or_error(attr("accel", "kvm"))),
+    "host_args other accel": ({"arch": "x86_64", "accel": "kvm", "host_args": ["-accel", "tcg"]},
+                              [error("ValueError", "'kvm'", "'tcg'")]),
+    "host_args unknown accel": ({"arch": "x86_64", "host_args": ["-accel", "qtest"]}, [error("ValueError", "'qtest'")]),
+    "host_args accel later": ({"arch": "x86_64", "host_args": [],
+                               "after": ["p.panda_args.extend(['-accel', 'kvm']) or p.run()"]},
+                              [after(0, "ValueError", "'tcg'", "'kvm'")]),
+})
 CASES.update({
     "capabilities none sealed": ({"arch": "x86_64",
                                   "after": ["assert_sealed_capabilities(p, 0)",
