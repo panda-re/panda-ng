@@ -15,6 +15,10 @@ tests/programs/stepover_<arch>.S runs as two processes with the same code and st
 - with arguments it runs two processes of two threads each, which move from vCPU to vCPU: next()
   and finish() follow the thread, in user mode and in the kernel, and not the child of a vfork,
   another thread, another process or another level of a recursion;
+- step(), next() and finish() that arrive at a breakpoint hit it: the stop is the breakpoint's, it
+  counts once, its condition is tested once, step(n) ends there, and what comes next leaves without
+  a second report, also from an instruction that faults and from an x86 rep; other hooks at the
+  address run as often as without a debugger;
 - in the kernel's read entry: finish() goes to the return address the vCPU had at the entry,
   next() stays in the function until it returns;
 - the prompt's ni and finish.
@@ -277,6 +281,127 @@ def moving(dbg, ksym):
     C.check("the guest runs on after the moving threads", rc == 0, o)
 
 
+def arriving(dbg):
+    """Steps that arrive at a breakpoint."""
+    from pandare2.dbg import StopKind
+
+    def parent(cpu):
+        return dbg.reg(WHO, cpu) == 1
+
+    def at(name):
+        bp = dbg.breakpoint(L[name], cond=parent, kernel=False)
+        if dbg.stop_info:
+            dbg.cont()
+        s = dbg.wait(30)
+        bp.delete()
+        return s
+    agent.run("/tmp/stepover >/dev/null 2>&1 & sleep 0.3")
+    at("work")
+    line = [i.addr for i in dbg.insns(L["work"], 60) if i.addr <= L["work_end"]]
+    runs = dict.fromkeys(line, 0)
+
+    def count(a):
+        def fn(cpu, tb, h):
+            runs[a] += parent(cpu)
+        return fn
+    others = [panda.hook(a, kernel=False)(count(a)) for a in line]
+    # how often each runs in a round without a debugger: more than once where it faults
+    at("work_end")
+    runs.update(dict.fromkeys(line, 0))
+    at("work_end")
+    plain = dict(runs)
+
+    # a breakpoint on every instruction of work(): next() hits each once
+    at("work")
+    runs.update(dict.fromkeys(line, 0))
+    tested = dict.fromkeys(line, 0)
+
+    def cond(a):
+        def fn(cpu):
+            tested[a] += parent(cpu)
+            return parent(cpu)
+        return fn
+    bps = {a: dbg.breakpoint(a, cond=cond(a), kernel=False) for a in line[1:]}
+    wrong = []
+    for a in line[1:]:
+        s = dbg.next(timeout=30)
+        if s.pc != a or s.kind is not StopKind.BREAKPOINT or s.reason is not bps.get(s.pc) or \
+                s.hit_ids != (bps[a].id,) or bps[a].hits != 1 or s is not dbg.stop_info:
+            wrong.append((hex(a), s, s.kind, bps[a]))
+            break
+    C.check("next() onto a breakpoint is its hit, once", not wrong, wrong)
+    C.check("the condition is tested once", wrong or [tested[a] for a in line[1:]] == [1] * len(bps), tested)
+    for b in bps.values():
+        b.delete()
+    dbg.next(timeout=30)
+    # single steps go through a rep a round at a time; every other instruction runs as in plain
+    odd = {hex(a): (runs[a], plain[a]) for a in line[1:] if runs[a] != plain[a]}
+    reps = {hex(i.addr) for i in dbg.insns(L["work"], 60) if i.text.startswith("rep")}
+    C.check("other hooks run once each time an instruction does", wrong or set(odd) <= reps, odd)
+    for h in others:
+        h.delete()
+
+    # cont() from each of them: the next stop is another one
+    at("work")
+    bps = {a: dbg.breakpoint(a, cond=parent, kernel=False) for a in line}
+    got = []
+    dbg.next(timeout=30)
+    for i in range(len(line) - 1):
+        got.append(dbg.pc())
+        dbg.cont()
+        dbg.wait(30)
+    C.check("cont() leaves a breakpoint that a step arrived at", got == line[1:],
+            ([hex(p) for p in got], [hex(p) for p in line[1:]]))
+    for b in bps.values():
+        b.delete()
+
+    # step(): into a function, in a step(n), and a condition that does not hold
+    at("work")
+    bp = dbg.breakpoint(L["fact"], cond=parent, kernel=False)
+    s = dbg.step(20)
+    C.check("step(n) ends at a breakpoint", s.pc == L["fact"] and s.kind is StopKind.BREAKPOINT and
+            s.reason is bp and bp.hits == 1, (s, bp))
+    s = dbg.step()
+    C.check("step() leaves it", s.pc != L["fact"] and s.kind is StopKind.STEP and bp.hits == 1, (s, bp))
+    bp.delete()
+    asked = []
+    at("work")
+    bp = dbg.breakpoint(L["fact"], cond=lambda cpu: asked.append(parent(cpu)), kernel=False)
+    own = [dbg.breakpoint(L["fact"], kernel=True), dbg.breakpoint(L["fact"], asid=1)]
+    for _ in range(20):
+        s = dbg.step()
+        if s.pc == L["fact"]:
+            break
+    t = dbg.step()
+    C.check("a condition that does not hold, and filters, leave it a step", s.kind is StopKind.STEP and
+            t.kind is StopKind.STEP and t.pc != s.pc and asked.count(True) == 1 and
+            not any(b.hits for b in (bp, *own)), (s, t, asked, bp, own))
+    for b in (bp, *own):
+        b.delete()
+    # finish() to a breakpoint, and through one in the function
+    at("tail")
+    bp = [dbg.breakpoint(L[n], cond=parent, kernel=False) for n in ("leaf", "tail_ret")]
+    got = [dbg.finish(timeout=30) for _ in range(2)]
+    C.check("finish() onto breakpoints", [(s.pc, s.reason, s.kind) for s in got] ==
+            [(b.addr, b, StopKind.BREAKPOINT) for b in bp] and [b.hits for b in bp] == [1, 1], (got, bp))
+    r = dbg.cmd("si")
+    C.check("si leaves it", ": step" in r and bp[1].hits == 1, r)
+    for b in bp:
+        b.delete()
+    # two breakpoints, and a script's stop, at one address
+    at("tail")
+    first = dbg.insns(n=2)[1].addr
+    bp = [dbg.breakpoint(first, cond=parent, kernel=False) for _ in range(2)]
+    s = dbg.step()
+    C.check("two breakpoints at one address", set(s.hit_ids) == {b.id for b in bp} and
+            [b.hits for b in bp] == [1, 1], (s, s.hit_ids))
+    for b in bp:
+        b.delete()
+    dbg.cont()
+    rc, o = agent.run("killall stepover")
+    C.check("the guest runs on after the breakpoints", rc == 0 and dbg.breakpoints == [], o)
+
+
 def kernel(dbg, ksym):
     from pandare2.dbg import StopKind
     for steps in (0, 1, 12):
@@ -324,7 +449,7 @@ def drive():
         m.revert(panda, agent)
         _, o = agent.run(f"grep ' {KSYM}$' /proc/kallsyms")
         _, mover = agent.run(f"grep ' {KSYM.replace('read', 'sched_setaffinity')}$' /proc/kallsyms")
-        for part, args in ((user, ()), (moving, (int(mover.split()[0], 16),)),
+        for part, args in ((user, ()), (arriving, ()), (moving, (int(mover.split()[0], 16),)),
                            (kernel, (int(o.split()[0], 16),))):
             t0 = time.monotonic()
             part(panda.dbg, *args)

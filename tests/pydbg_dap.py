@@ -13,7 +13,8 @@ tests/dapclient.py. Under KVM: tests/pydbg_kvm.py)
   callback, a script's breakpoint, step() and cont(), and what the console does;
 - what a stop shows: threads, the frame, registers, the stack, memory, disassembly (as many rows as
   asked for, around, before and past what can be read), setVariable, writeMemory, evaluate, hover;
-- stepIn, next and stepOut, and pause during one;
+- stepIn, next and stepOut, and pause during one; a step onto a breakpoint is its hit; next follows
+  its thread to another vCPU;
 - leaving: disconnect, a dropped connection in the middle of a step, suspendDebuggee; the
   client's breakpoints are gone, the script's stay, and the VM runs, unless it was stopped at first or
   is at a stop that the client did not make: a script's breakpoint, stop(), step() or interrupt(), gdb's;
@@ -627,6 +628,70 @@ def stepping(dbg, server):
     agent.run("killall stepover")
 
 
+def arriving(dbg, server):
+    """Steps onto the client's breakpoint, and one that changes its thread's vCPU."""
+    agent.run(f"/tmp/stepover {' '.join(['x'] * opt.smp)} >/dev/null 2>&1 & sleep 0.3")
+    c = Client(server.address)
+    c.attach()
+    parent = f"${WHO.lower()} == 1"
+
+    def breakpoints(*names, **how):
+        return [b["id"] for b in c.ok("setInstructionBreakpoints", breakpoints=[
+            {"instructionReference": f"{L[n]:#x}", "condition": parent, **how} for n in names])["breakpoints"]]
+    breakpoints("mwork")
+    th = c.event("stopped")["threadId"]
+    one, two = breakpoints("hop", "hop_ret")
+    got = []
+    while dbg.pc() != L["hop"] and len(got) < 10:
+        c.ok("stepIn", threadId=th)
+        got.append(c.event("stopped"))
+    C.check("stepIn onto a breakpoint", got[-1]["reason"] == "instruction breakpoint" and
+            got[-1]["hitBreakpointIds"] == [one] and
+            all(g["reason"] == "step" for g in got[:-1]), got)
+    c.ok("stepIn", threadId=th)
+    e = c.event("stopped")
+    C.check("stepIn leaves it", e["reason"] == "step" and dbg.pc() != L["hop"], e)
+    breakpoints("mwork")
+    c.ok("continue", threadId=th)
+    th = c.event("stopped")["threadId"]
+    one, two = breakpoints("hop_in", "hop_ret")
+    moved = 0
+    while dbg.pc() != L["hop"]:
+        c.ok("stepIn", threadId=th)
+        c.event("stopped")
+    c.ok("setInstructionBreakpoints", breakpoints=[])
+    c.ok("stepOut", threadId=th)
+    e = c.event("stopped", timeout=20) or {}
+    moved = e.get("threadId") != th
+    C.check("stepOut follows its thread to another vCPU", e.get("reason") == "step" and
+            dbg.pc() == L["hop_ret"] and (moved or opt.smp == 1) and
+            e["threadId"] == dbg.stop_info.cpu.cpu_index + 1, (th, e, dbg.stop_info))
+    # a hit condition counts an arrival once
+    breakpoints("mwork")
+    if dbg.stop_info is not None:
+        c.ok("continue", threadId=th)
+    th = c.event("stopped")["threadId"]
+    three, = breakpoints("hop_ret", hitCondition="2")
+    seen = []
+    for _ in range(8):
+        c.ok("next", threadId=th)
+        e = c.event("stopped", timeout=20) or {}
+        seen.append(e.get("reason"))
+        if e.get("reason") != "step":
+            break
+        th = e["threadId"]
+        if dbg.pc() == L["mwork_end"]:
+            c.ok("continue", threadId=th)
+            e = c.event("stopped", timeout=20) or {}
+            seen.append(e.get("reason"))
+            break
+    C.check("a hit condition counts an arrival by a step once", seen[-1] == "instruction breakpoint" and
+            len(seen) > 2 and e["hitBreakpointIds"] == [three] and dbg.pc() == L["hop_ret"], (seen, e))
+    leave(c)
+    C.check("the VM runs after that", dbg.stop_info is None, dbg.stop_info)
+    agent.run("killall stepover")
+
+
 def not_alone(dbg, server, ksym):
     """The client goes while the VM is at a stop that is not its own, or is."""
     def gone(c, how):
@@ -674,6 +739,18 @@ def not_alone(dbg, server, ksym):
             callback(c)
             c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
 
+        def onto_script_breakpoint(c):
+            """The client's own step arrives at it."""
+            c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
+            th = c.event("stopped")["threadId"]
+            at = dbg.pc()
+            nxt = dbg.step().pc
+            c.event("stopped")
+            assert nxt != at
+            bp = dbg.breakpoint(dbg.insns(n=2)[1].addr, kernel=True)
+            c.ok("next", threadId=th)
+            return bp.delete
+
         def script_step(c):
             c.ok("setInstructionBreakpoints", breakpoints=[{"instructionReference": f"{ksym:#x}"}])
             c.event("stopped")
@@ -703,6 +780,7 @@ def not_alone(dbg, server, ksym):
         case("a script's and the client's breakpoint", both, True)
         case("stop() in a callback", callback, True)
         case("stop() and the client's breakpoint", callback_too, True)
+        case("a step onto a script's breakpoint", onto_script_breakpoint, True)
         case("a script's step()", script_step, True)
         case("a script's interrupt()", lambda c: dbg.interrupt() and None, True)
         case("its own breakpoint", own_breakpoint, False)
@@ -713,7 +791,7 @@ def not_alone(dbg, server, ksym):
         case("its console's step", console_step, False)
         bad = {k: v for k, v in left.items() if v is not True}
         C.check(f"{how}: a stop that is not the client's alone stays, its own ends", not bad and
-                len(left) == 12, bad)
+                len(left) == 13, bad)
     # gdb's own breakpoint: a stop that panda.dbg did not ask for
     c = Client(server.address)
     c.attach()
@@ -791,7 +869,7 @@ def drive():
         C.check("a loopback address", server.address[0] == "127.0.0.1" and server.address[1] > 0, server)
         for part, args in ((framing, (server,)), (addresses, ()), (inspect, (server, ksym)),
                            (conditions, (server, ksym)), (script_stops, (server, ksym)),
-                           (stepping, (server,)),
+                           (stepping, (server,)), (arriving, (server,)),
                            (not_alone, (server, ksym)), (stuck, (server, ksym))):
             t0 = time.monotonic()
             part(dbg, *args)
