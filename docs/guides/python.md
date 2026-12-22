@@ -343,8 +343,9 @@ Every PANDA callback has a decorator, `@panda.cb_<name>`; the
 each fires in this engine. The decorator of one that doesn't fire raises `NotImplementedError`
 (`pandare2.callbacks` has the lists). A decorator registers the function and returns a
 `Callback` handle, which calls the function when called. `panda.cb_<name>(fn, name=..., ...)`
-registers `fn` the same way. Callbacks need TCG: under `accel="kvm"` only `main_loop_wait`, `after_machine_init`
-and `after_loadvm` fire, and the other decorators raise `NotImplementedError`.
+registers `fn` the same way. Most callbacks need TCG: under `accel="kvm"` only `main_loop_wait`,
+`after_machine_init`, `after_loadvm`, `guest_hypercall` and `after_guest_hypercall` fire, and the other
+decorators raise `NotImplementedError`.
 
 Use `start_block_exec(cpu, tb)` for block entry and `end_block_exec(cpu, tb)` for
 normal completion. The end callback runs after guest operations and the outgoing PC update,
@@ -427,7 +428,8 @@ The other kinds of callback:
   `on_sys_openat_enter` or osi's `on_task_change`. See [Plugins](plugins.md).
 - `@panda.hypercall(magic)` runs when the guest executes the hypercall instruction with that
   magic number as its first system-call argument (through the hypercaller plugin); read the rest
-  with `panda.arch.get_arg(cpu, n, convention="syscall")`.
+  with `panda.arch.get_arg(cpu, n, convention="syscall")`. It works under TCG and
+  [KVM](kvm.md#hypercalls).
 - `@panda.hook(addr, kernel=False)` runs when the guest starts a block at `addr` (through the
   hooks plugin). It returns a `Hook` handle shaped like a callback's: `enable()`, `disable()`,
   `delete()`, and `proc_filter`, which `proc_filter=`, `procname=` and `pid=` set when it is added.

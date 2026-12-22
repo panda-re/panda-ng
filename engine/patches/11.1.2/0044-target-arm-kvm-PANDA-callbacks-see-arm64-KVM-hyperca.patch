@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 09:30:00 -0500
+Subject: [PATCH] target/arm/kvm: PANDA callbacks see arm64 KVM hypercalls as
+ TCG's
+
+panda_handle_guest_hypercall() offers a hypercall to PANDA's guest_hypercall
+callbacks as well as to the embedding API's consumer, and callbacks read the
+arguments from the vCPU's registers. The guest kernel's SMCCC call has the
+function ID in x0 and argument 0 in x6: put argument 0 in x0 before the call.
+The changed-GPR push compares with the state KVM holds, so x0 is written back.
+
+The mailbox doorbell has no registers to show a callback and must not pull the
+vCPU in, so it goes to the embedding API's consumer only
+(panda_handle_guest_doorbell).
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/arm/kvm.c | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/target/arm/kvm.c b/target/arm/kvm.c
+index 731aac2d3f403fc92eaf8910e99826ed5e3912aa..9e1c971521da8830e1927c3b849cac95b1326c97 100644
+--- a/target/arm/kvm.c
++++ b/target/arm/kvm.c
+@@ -1671,7 +1671,7 @@ static bool panda_put_changed_gprs(CPUState *cs, CPUARMState *env)
+ static void kvm_arm_handle_smccc_hypercall(CPUState *cs, struct kvm_run *run)
+ {
+     CPUARMState *env = &ARM_CPU(cs)->env;
+-    uint64_t ret = 0;
++    uint64_t a0, ret = 0;
+     bool was_dirty;
+ 
+     if (run->hypercall.nr == PANDA_SMCCC_MAILBOX) {
+@@ -1681,8 +1681,7 @@ static void kvm_arm_handle_smccc_hypercall(CPUState *cs, struct kvm_run *run)
+          * which also marks the vCPU dirty so its changes are pushed before
+          * the next KVM_RUN.
+          */
+-        panda_handle_guest_hypercall(cs, IGLOO_HYPER_MAILBOX,
+-                                     0, 0, 0, 0, 0, 0, &ret);
++        panda_handle_guest_doorbell(cs, IGLOO_HYPER_MAILBOX);
+         return;
+     }
+ 
+@@ -1693,7 +1692,7 @@ static void kvm_arm_handle_smccc_hypercall(CPUState *cs, struct kvm_run *run)
+      * dirty.
+      */
+     if (run->hypercall.nr == PANDA_SMCCC_HYPERCALL && !cs->vcpu_dirty) {
+-        uint64_t pstate, nr, a0;
++        uint64_t pstate, nr;
+ 
+         if (!kvm_get_one_reg(cs, PANDA_CORE_REG(regs.pstate), &pstate) &&
+             !(pstate & PSTATE_nRW) &&
+@@ -1725,13 +1724,19 @@ static void kvm_arm_handle_smccc_hypercall(CPUState *cs, struct kvm_run *run)
+         memcpy(panda_env_snap, env, sizeof(*env));
+     }
+ 
+-    if (panda_handle_guest_hypercall(cs, env->xregs[8],
+-                                     env->xregs[6], env->xregs[1],
++    /*
++     * x0 holds the SMCCC function ID: put argument 0 there, where whoever
++     * answers finds it under TCG. The snapshot above keeps the function ID, so
++     * x0 counts as changed.
++     */
++    a0 = env->xregs[6];
++    env->xregs[0] = a0;
++    if (panda_handle_guest_hypercall(cs, env->xregs[8], a0, env->xregs[1],
+                                      env->xregs[2], env->xregs[3],
+                                      env->xregs[4], 0, &ret)) {
+         env->xregs[0] = ret;
+     } else {
+-        env->xregs[0] = env->xregs[6];
++        env->xregs[0] = a0;
+     }
+ 
+     if (!was_dirty && panda_kvm_put_changed_gprs && cs->vcpu_dirty &&

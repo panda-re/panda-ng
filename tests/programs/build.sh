@@ -7,7 +7,7 @@
 # sctruth_<arch>.S, scpaths.c and scwork.c for tests/syscall_truth.py, scrace.c for tests/syscall_races.py,
 # scstress.c for tests/syscall_pressure.py, tests/syscall_unload.py and tests/syscall_skip.py,
 # osifacts.c for tests/osi_isf_facts.py, rename.c for tests/proc_rename.py,
-# embed.c for tests/embed_api.py, hooks_<arch>.S for tests/hooks.py, hookeng.c for tests/hookeng.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
+# embed.c for tests/embed_api.py, hcall.c for tests/hypercall_accel.py, hooks_<arch>.S for tests/hooks.py, hookeng.c for tests/hookeng.py, zeroing_aarch64.S for tests/zeroing.py, abigaps_<form>.S for
 # tests/syscall_gaps.py (thumb, oabi: arm; micromips: mipsel; x86_64), smc_<arch>.S for
 # tests/fastrestore_code.py.
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
@@ -17,7 +17,7 @@
 # BUILD_ARCHS="a b": build only those arches; the others keep their entries in the existing files.
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename embed hooks hookeng zeroing abigaps smc}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename embed hooks hookeng zeroing abigaps smc hcall}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -37,6 +37,7 @@ for name in $names; do
     sctruth) archs="x86_64 i386 ppc64 ppc64le" src="${name}_<arch>.S" ;;
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
     embed) archs="x86_64 aarch64" src=${name}.c ;;
+    hcall) archs="x86_64 aarch64 arm riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64" src=${name}.c ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
     hookeng) archs="x86_64 i386 aarch64 arm riscv64 loongarch64 mipsel mips mips64el mips64 ppc ppc64" src=${name}.c ;;
     hooks | smc) archs="x86_64 aarch64" src="${name}_<arch>.S" ;;

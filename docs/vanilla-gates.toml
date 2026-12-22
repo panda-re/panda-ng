@@ -616,16 +616,16 @@ vanilla_verified = false
 
 [[patch]]
 id = "0044"
-file = "engine/patches/11.1.2/0044-panda-guest_hypercall-on-the-guest-hypercall-instruc.patch"
-sha256 = "34354ef493bc003c3f73f0c2f0fe7a8721f2341d829e2e6bf16ed37ae9abcafa"
-class = "runtime-gate"
-capability = "guest-hypercall"
-paths = ["hw/i386/pc.c", "target/arm/tcg/op_helper.c", "target/loongarch/tcg/op_helper.c", "target/mips/tcg/op_helper.c", "target/ppc/misc_helper.c", "target/riscv/tcg/op_helper.c"]
-functions = ["panda_callbacks_guest_hypercall", "target hypercall helpers"]
-hunk_contexts = ["static void ioport88_write(void *opaque, hwaddr addr, uint64_t data,", "uint64_t HELPER(guest_hypercall)(CPUARMState *env, uint64_t nr,", "target_ulong helper_guest_hypercall(CPULoongArchState *env,", "target_ulong helper_guest_hypercall(CPUMIPSState *env, target_ulong nr,", "target_ulong helper_guest_hypercall(CPUPPCState *env, target_ulong nr,", "target_ulong helper_guest_hypercall(CPURISCVState *env, target_ulong nr,"]
+file = "engine/patches/11.1.2/0044-target-arm-kvm-PANDA-callbacks-see-arm64-KVM-hyperca.patch"
+sha256 = "e8713ffab31dc49a7275d7f502efc8e7200cedc7f0026e29dc255a1022ce8983"
+class = "startup-gate"
+capability = "kvm-hypercall"
+paths = ["target/arm/kvm.c"]
+functions = ["kvm_arm_handle_smccc_hypercall"]
+hunk_contexts = ["static bool panda_put_changed_gprs(CPUState *cs, CPUARMState *env)", "static void kvm_arm_handle_smccc_hypercall(CPUState *cs, struct kvm_run *run)"]
 gate_status = "explicit-vanilla-off-path-not-implemented"
-current_gate = "Subscriber/handler checks exist; underlying reserved encodings and port installation remain separate gates"
-required_action = "Guard capability admission and every changed execution/load/save/reset path; explicit vanilla must select upstream behavior, including failure and no-subscriber paths."
+current_gate = "Runs only for a hypercall the SMCCC filter (0022) forwarded; no exit is taken for it otherwise"
+required_action = "Choose immutable capability before machine/accelerator/device/type realization; reject vanilla-incompatible options and retain original upstream realization/stream behavior."
 vanilla_verified = false
 
 [[patch]]
@@ -1304,7 +1304,7 @@ vanilla_verified = false
 [[patch]]
 id = "0093"
 file = "engine/patches/11.1.2/0093-tcg-taint-shadow-pass-hooks.patch"
-sha256 = "9ee989348b94833fa35271697d20cb39e1c619e5b5d87ed7837a5afdaba6c9af"
+sha256 = "6983b51bad4752fb091e61a308fbe6a1c713fe58802e5a50eb19f646b4659023"
 class = "runtime-gate"
 capability = "taint"
 paths = ["accel/tcg/cpu-exec.c", "accel/tcg/cputlb.c", "accel/tcg/meson.build", "accel/tcg/translator.c", "include/exec/translation-block.h", "include/hw/core/cpu.h", "system/physmem.c", "system/vl.c", "target/arm/helper.c", "target/arm/internals.h", "target/arm/tcg/helper-a64.c", "target/arm/tcg/op_helper.c", "target/arm/tcg/translate.c", "target/mips/tcg/ldst_helper.c", "target/mips/tcg/tcg-internal.h", "target/mips/tcg/translate.c", "target/riscv/tcg/op_helper.c", "tcg/tcg.c"]
@@ -1444,7 +1444,7 @@ vanilla_verified = false
 [[patch]]
 id = "0103"
 file = "engine/patches/11.1.2/0103-accel-tcg-target-arm-take-SVC-UNDEF-and-aborts-to-EL.patch"
-sha256 = "dcddf918793d9a2bc27f39be80183879104bdc522e658697feecaaacfe2ae6cd"
+sha256 = "003cb3c5887eae9dd5a461b6b089a60c0fb6a0790158e22042abe452193dbb33"
 class = "upstream-fix-needs-off-path"
 capability = "tcg-exception-locking"
 paths = ["accel/tcg/cpu-exec.c", "hw/intc/arm_gicv3_cpuif.c", "include/accel/tcg/cpu-ops.h", "target/arm/cpregs-pmu.c", "target/arm/cpu.c", "target/arm/cpu.h", "target/arm/helper.c", "target/arm/tcg/helper-a64.c", "target/arm/tcg/op_helper.c"]
@@ -1556,7 +1556,7 @@ vanilla_verified = false
 [[patch]]
 id = "0111"
 file = "engine/patches/11.1.2/0111-plugins-report-helper-filled-memory-to-memory-callba.patch"
-sha256 = "aa7411797ad74fffc8e4731538064d3c589ed43181838441ac75ac7ac494a7cb"
+sha256 = "a6ca37bcea2507ce51b8e6b4773d67f41b789e2f7b98ea90607cd8035dd38943"
 class = "upstream-fix-needs-off-path"
 capability = "plugin-memory-encoding"
 paths = ["include/qemu/plugin.h", "plugins/core.c", "target/arm/tcg/helper-a64.c", "target/ppc/mem_helper.c", "target/riscv/tcg/op_helper.c"]

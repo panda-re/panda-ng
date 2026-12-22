@@ -721,19 +721,21 @@ typedef union panda_cb {
        Arguments:
         CPUState *env: the current CPU state
 
-       Helper call location: target/i386/misc_helper.c
+       Helper call location: the target's guest hypercall instruction
+        (system/panda-embed.c), under TCG and KVM
 
        Return value:
         true if the callback has processed the hypercall, false if the
         hypercall has been ignored.
 
        Notes:
-        On x86, this is called whenever CPUID is executed. On ARM, the
-        MCR instructions is used. Plugins should check for magic values
-        in the registers to determine if it really is a guest hypercall.
-        Parameters can be passed in other registers. If the plugin
-        processes the hypercall, it should return true so the execution
-        of the normal instruction is skipped.
+        Runs for each hypercall the embedding API's consumer did not
+        answer (an observe-only one: for every hypercall, before the
+        answer). On x86 the guest writes to I/O port 0x88; the other
+        targets have an instruction of their own. Plugins should check the
+        number register (panda_get_syscall_arg(env, 0)) for their magic
+        value. Parameters are in the other argument registers. A plugin
+        that processes the hypercall sets the guest's registers itself.
     */
     bool (*guest_hypercall)(CPUState *env);
 
@@ -1898,19 +1900,21 @@ typedef union panda_cb_with_context {
        Arguments:
         CPUState *env: the current CPU state
 
-       Helper call location: target/i386/misc_helper.c
+       Helper call location: the target's guest hypercall instruction
+        (system/panda-embed.c), under TCG and KVM
 
        Return value:
         true if the callback has processed the hypercall, false if the
         hypercall has been ignored.
 
        Notes:
-        On x86, this is called whenever CPUID is executed. On ARM, the
-        MCR instructions is used. Plugins should check for magic values
-        in the registers to determine if it really is a guest hypercall.
-        Parameters can be passed in other registers. If the plugin
-        processes the hypercall, it should return true so the execution
-        of the normal instruction is skipped.
+        Runs for each hypercall the embedding API's consumer did not
+        answer (an observe-only one: for every hypercall, before the
+        answer). On x86 the guest writes to I/O port 0x88; the other
+        targets have an instruction of their own. Plugins should check the
+        number register (panda_get_syscall_arg(env, 0)) for their magic
+        value. Parameters are in the other argument registers. A plugin
+        that processes the hypercall sets the guest's registers itself.
     */
     bool (*guest_hypercall)(void* context, CPUState *env);
 

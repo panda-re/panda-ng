@@ -67,7 +67,7 @@ Counts: new 90, penguin 25, panda-re/qemu 6.
 | 0041 | plugins: add qemu_plugin_tb_size and qemu_plugin_tb_get_insn_by_vaddr | panda-re/qemu | GPL-2.0-or-later | pandang 0002 |
 | 0042 | panda: TCG core hooks | panda-re/qemu | LGPL-2.1-or-later | pandang 0004 |
 | 0043 | panda: asid_changed on x86, arm and mips | panda-re/qemu | GPL-2.0-or-later AND LGPL-2.1-or-later | pandang 0006, 0009, 0012 |
-| 0044 | panda: guest_hypercall on the guest hypercall instruction | new | GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT | replaces pandang's hypercall patches with penguin's instruction |
+| 0044 | target/arm/kvm: PANDA callbacks see arm64 KVM hypercalls as TCG's | new | GPL-2.0-or-later | PANDA's `guest_hypercall` itself is called from the overlay (`panda_handle_guest_hypercall`), for every target |
 | 0045 | panda: panda_disable_tb_chaining turns TB chaining off | new | LGPL-2.1-or-later | UNCERTAIN: re-implements classic PANDA's panda_disable_tb_chaining |
 | 0046 | plugins: memory callbacks before the access | panda-re/qemu | GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT | aking's before/after memory callbacks (wrapup-rebase), reworked |
 | 0047 | panda: before_find_fast before each TB lookup | panda-re/qemu | LGPL-2.1-or-later | UNCERTAIN: call site where pandang had it |

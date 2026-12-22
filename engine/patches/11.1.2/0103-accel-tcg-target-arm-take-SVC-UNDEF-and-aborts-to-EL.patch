@@ -422,10 +422,10 @@ index 4ce908d4b340c4fe3ad39477401a984a6da0405b..6aa72e7ae9d3d9cd2510ffd4c7de8bca
      if (new_el == 0 && syscall_trap_waiting()) {
          uint64_t ret = return_to_aa64 ? env->xregs[0] : env->regs[0];
 diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
-index dd363b2fcd2bdae1c67cf2d11907a810222e271d..383eac1d86281c59d67cbc729133e88b55944b45 100644
+index d4044b694b45a8f73e0c9b6a31b66dd7e4b98301..9d4dd51912951e4313b8d482b4713d720caed968 100644
 --- a/target/arm/tcg/op_helper.c
 +++ b/target/arm/tcg/op_helper.c
-@@ -819,10 +819,20 @@ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+@@ -814,10 +814,20 @@ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
  void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
  {
      uint32_t mask;
@@ -449,7 +449,7 @@ index dd363b2fcd2bdae1c67cf2d11907a810222e271d..383eac1d86281c59d67cbc729133e88b
  
      mask = aarch32_cpsr_valid_mask(env->features, &env_archcpu(env)->isar);
      cpsr_write(env, val, mask, CPSRWriteExceptionReturn);
-@@ -835,9 +845,11 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
+@@ -830,9 +840,11 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
      env->regs[15] &= (env->thumb ? ~1 : ~3);
      arm_rebuild_hflags(env);
  

@@ -59,7 +59,7 @@ callbacks see device (MMIO) accesses too, with the device register's physical ad
 engine.
 """
 limits = """
-Callbacks need TCG. Some declared callbacks have no call site yet or abort at registration; the
+Callbacks need TCG, except the hypercall, main-loop and snapshot ones. Some declared callbacks have no call site yet or abort at registration; the
 reference says which. Block execution uses `start_block_exec` at entry and
 `end_block_exec` at normal completion, before outgoing transfers; chaining stays enabled.
 Faults and early exits have no end event. A replay reports the recording's blocks: where the
@@ -234,12 +234,13 @@ accel = ["TCG", "KVM"]
 summary = """
 A guest program talks to the analysis through a hypercall instruction on every architecture.
 `@panda.hypercall(magic)` handles one in Python; the hypercaller and hypersyscalls plugins
-handle them in C.
+handle them in C. Handlers run the same under KVM, on x86_64; hypersyscalls needs TCG.
 """
+limits = "Under arm64 KVM the guest's kernel has to forward the hypercall instruction, and that path is untested with PANDA callbacks."
 api = ["py:Panda.hypercall", "plugin:hypercaller", "plugin:hypersyscalls"]
 docs = ["docs/guides/python.md#callbacks"]
-tests = ["tests/guest.py", "tests/mem.py"]
-patches = ["0001", "0003-0008", "0044"]
+tests = ["tests/guest.py", "tests/mem.py", "tests/hypercall_accel.py"]
+patches = ["0001", "0003-0009", "0022", "0044"]
 
 [[feature]]
 id = "record-replay"
@@ -448,11 +449,11 @@ Run x86_64 and arm64 guests under KVM at native speed, with guest hypercalls and
 reaching the host, hardware breakpoints, and plugin memory accesses that page in what the guest
 hasn't touched.
 """
-limits = "PANDA callbacks, record/replay and fast restore need TCG. No CI runner has KVM yet."
+limits = "PANDA callbacks other than the hypercall ones, record/replay and fast restore need TCG. No CI runner has KVM yet."
 api = ["qemu:-accel kvm", "c:qemu_plugin_register_vcpu_bp_cb", "c:qemu_plugin_hw_breakpoint_insert"]
 docs = ["docs/guides/kvm.md"]
-tests = ["engine/tests/guest/kvm.sh"]
-patches = ["0009", "0016", "0022", "0033"]
+tests = ["engine/tests/guest/kvm.sh", "tests/hypercall_accel.py"]
+patches = ["0009", "0016", "0022", "0033", "0044"]
 
 [[feature]]
 id = "kvm-tcg"

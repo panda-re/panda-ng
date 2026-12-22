@@ -41,7 +41,7 @@
 11.1.2/0041-plugins-add-qemu_plugin_tb_size-and-qemu_plugin_tb_g.patch
 11.1.2/0042-panda-TCG-core-hooks.patch
 11.1.2/0043-panda-asid_changed-on-x86-arm-and-mips.patch
-11.1.2/0044-panda-guest_hypercall-on-the-guest-hypercall-instruc.patch
+11.1.2/0044-target-arm-kvm-PANDA-callbacks-see-arm64-KVM-hyperca.patch
 11.1.2/0045-panda-panda_disable_tb_chaining-turns-TB-chaining-of.patch
 11.1.2/0046-plugins-memory-callbacks-before-the-access.patch
 11.1.2/0047-panda-before_find_fast-before-each-TB-lookup.patch

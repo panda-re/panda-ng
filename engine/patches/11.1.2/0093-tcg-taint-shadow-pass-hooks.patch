@@ -490,7 +490,7 @@ index 2685039c099b6d8395a600b719a92c524414db79..4ce908d4b340c4fe3ad39477401a984a
  }
  
 diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
-index 34997eb4e4d050b04b413bbef5bb635c4f6b8ea4..dd363b2fcd2bdae1c67cf2d11907a810222e271d 100644
+index a57fe8f050ba14b55d54c6f735c7acb399e12986..d4044b694b45a8f73e0c9b6a31b66dd7e4b98301 100644
 --- a/target/arm/tcg/op_helper.c
 +++ b/target/arm/tcg/op_helper.c
 @@ -26,6 +26,7 @@
@@ -499,9 +499,9 @@ index 34997eb4e4d050b04b413bbef5bb635c4f6b8ea4..dd363b2fcd2bdae1c67cf2d11907a810
  #include "cpregs.h"
 +#include "exec/taint.h"
  #include "system/panda-embed.h"
- #include "panda/hooks.h"
  #ifndef CONFIG_USER_ONLY
-@@ -847,37 +848,48 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
+ #include "system/syscall-trap.h"
+@@ -842,37 +843,48 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
  }
  
  /* Access to user mode registers from privileged modes.  */
@@ -833,7 +833,7 @@ index f7d41dc317b44f2ce7a7f262894e9b4ef0bd59f0..0d09236de483b7cba861af5eedc26b43
  
  void mips_restore_state_to_opc(CPUState *cs,
 diff --git a/target/riscv/tcg/op_helper.c b/target/riscv/tcg/op_helper.c
-index 91434dcac0405210063895d886d7cc03e7034262..fec281b0061d1200056e9855fb33233449089a22 100644
+index 716d9970840856ca313f15c12bff04ca6152f3d1..44b7229639944fa0414f68bfeffb5fa83350feea 100644
 --- a/target/riscv/tcg/op_helper.c
 +++ b/target/riscv/tcg/op_helper.c
 @@ -31,6 +31,7 @@
@@ -843,8 +843,8 @@ index 91434dcac0405210063895d886d7cc03e7034262..fec281b0061d1200056e9855fb332334
 +#include "exec/taint.h"
  #include "trace.h"
  #include "system/panda-embed.h"
- #include "panda/hooks.h"
-@@ -219,6 +220,9 @@ void helper_cbo_zero(CPURISCVState *env, target_ulong address)
+ 
+@@ -214,6 +215,9 @@ void helper_cbo_zero(CPURISCVState *env, target_ulong address)
  
      if (likely(mem)) {
          memset(mem, 0, cbozlen);

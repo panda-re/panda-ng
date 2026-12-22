@@ -231,7 +231,7 @@ Penguin's guest library (`guest-utils/native/hypercall.h`) uses each target's Li
 | ppc | r0 | r3 |
 | riscv64, loongarch64 | a7 | a0 |
 
-Checked 2026-11-01, question 5: hypercaller already matches. It reads the magic with `panda_get_syscall_arg(cpu, 0)`, whose index 0 is the syscall-number register in every target's table (`panda_arch.c`), plus r7 for AArch32 on aarch64. Since 0044, the guest's hypercall is Penguin's instruction on every target, and the helper returns Penguin's return register. The earlier table here, which listed syscall argument 0 as a0, was wrong; no register move is needed.
+Checked 2026-11-01, question 5: hypercaller already matches. It reads the magic with `panda_get_syscall_arg(cpu, 0)`, whose index 0 is the syscall-number register in every target's table (`panda_arch.c`), plus r7 for AArch32 on aarch64. The guest's hypercall is Penguin's instruction on every target, and the helper returns Penguin's return register. The earlier table here, which listed syscall argument 0 as a0, was wrong; no register move is needed.
 
 The check did find one bug, on the return side. On aarch64 in AArch64 state, `panda_guest_set_retval`, and so C's `panda_set_retval` and Rust's `GuestWriter::set_retval`, wrote `env->regs[0]`, the AArch32 view, not x0; `panda_get_retval` read it. A guest never saw the value. pandare2's `arch.set_retval` writes X0 by name, which is why `hypercall_rr` passed. Both now use x0 in AArch64 state, and `hypercall_rr` sets the return through both paths on alternate calls.
 

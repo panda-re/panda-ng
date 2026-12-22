@@ -3,8 +3,8 @@ so under KVM no call traps. A consumer must hear that: syscalls2 refuses to load
 will report nothing, or reports the calls; it must not load quietly and report none.
 
 Run: panda-python tests/syscalls_kvm.py <images>/busybox-x86_64.json
-(a tests/testmachine.py machine's kernel and initramfs, booted with accel="kvm" for 20 s: the agent's
-hypercalls need TCG; needs /dev/kvm). The guest part runs in a child process, whose output (the
+(a tests/testmachine.py machine's kernel and initramfs, booted with accel="kvm" for 20 s: the
+machine's snapshot is TCG's; needs /dev/kvm). The guest part runs in a child process, whose output (the
 plugin's messages) and exit status the checks read.
 """
 import argparse
@@ -29,8 +29,8 @@ opt = ap.parse_args()
 BOOT = 20
 
 if opt.child:
-    # The test machine's kernel and initramfs, booted (the agent's hypercalls need TCG, so no
-    # snapshot and no agent): its init mounts, installs busybox's applets and polls, all through
+    # The test machine's kernel and initramfs, booted (the snapshot is TCG's, and nobody answers the
+    # agent's hypercalls): its init mounts, installs busybox's applets and polls, all through
     # system calls, for BOOT seconds
     import shutil
     import tempfile

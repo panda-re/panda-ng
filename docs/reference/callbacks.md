@@ -6,7 +6,7 @@
 
 The status comes from `pandare2.callbacks` (`python/core/pandare2/callbacks.py`); `tests/callbacks.py` registers every callback on each test image and fails if one listed as missing starts firing, so this table stays true.
 
-Under KVM (`Panda(accel="kvm")`) only `after_loadvm`, `after_machine_init`, `main_loop_wait` fire: the others are called from TCG as it translates or runs guest code, and their decorators raise NotImplementedError on a KVM Panda (`pandare2.callbacks.KVM`).
+Under KVM (`Panda(accel="kvm")`) only `after_guest_hypercall`, `after_loadvm`, `after_machine_init`, `guest_hypercall`, `main_loop_wait` fire: the others are called from TCG as it translates or runs guest code, and their decorators raise NotImplementedError on a KVM Panda (`pandare2.callbacks.KVM`).
 
 | callback | status | under KVM | when it runs |
 |---|---|---|---|
@@ -33,7 +33,7 @@ Under KVM (`Panda(accel="kvm")`) only `after_loadvm`, `after_machine_init`, `mai
 | `mmio_before_write` | fires | raises | Called before a store to a device (MMIO): a store that will go to a device's registers rather than to RAM (a store to a ROM device, such as flash, goes to the device). |
 | `hd_read` | no call site |  | called when there is a hard drive read |
 | `hd_write` | no call site |  | called when there is a hard drive write |
-| `guest_hypercall` | fires | raises | Called when a program inside the guest makes a hypercall to pass information from inside the guest to a plugin |
+| `guest_hypercall` | fires | fires | Called when a program inside the guest makes a hypercall to pass information from inside the guest to a plugin |
 | `monitor` | no call site |  | Called when someone uses the plugin_cmd monitor command. |
 | `qmp` | no call site |  | Called when someone sends an unhandled QMP command |
 | `cpu_restore_state` | no call site |  | Called inside of cpu_restore_state(), when there is a CPU fault/exception. |
@@ -62,7 +62,7 @@ Under KVM (`Panda(accel="kvm")`) only `after_loadvm`, `after_machine_init`, `mai
 | `before_handle_interrupt` | no call site (the cpu_exec_interrupt wrapper is commented out in wrap_ops.c) |  | Called just before we are about to handle an interrupt. |
 | `start_block_exec` | fires | raises | Runs at the block's entry, after the entry interrupt/icount check and before its first guest instruction. |
 | `end_block_exec` | fires | raises | Runs after normal completion of the block's guest operations and outgoing PC update, before a direct link, indirect link or dispatcher return. |
-| `after_guest_hypercall` | fires | raises | Runs once for every guest hypercall after it has been answered, in live runs, while recording and in replay, whoever answered it: the embedding API's consumer, a guest_hypercall callback, or nobody. |
+| `after_guest_hypercall` | fires | fires | Runs once for every guest hypercall after it has been answered, in live runs, while recording and in replay, whoever answered it: the embedding API's consumer, a guest_hypercall callback, or nobody. |
 | `proc_filter_changed` | fires | raises | Runs when the set of process filters (panda_proc_filter_add in panda_api.h) that a vCPU's current process satisfies changes: at a task switch or program start the process provider reports, when a filter is added or removed, and after a snapshot load or reset. |
 
 ## Signatures

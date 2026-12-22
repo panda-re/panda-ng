@@ -176,8 +176,8 @@ does not build:
 `engine-offcost.yml` and `engine-canary.yml` (GitHub-hosted runners, paths under engine/).
 
 The series itself is imported whole. Several patches exist for penguin (IGLOO) rather than PANDA,
-but later patches are built on them (0002's shared-library link is how libpanda is linked; 0044,
-PANDA's `guest_hypercall`, sits on the hypercall routing of 0001 and 0003-0008), so removing any
+but later patches are built on them (0002's shared-library link is how libpanda is linked;
+PANDA's `guest_hypercall` sits on the hypercall routing of 0001, 0003-0009 and 0022), so removing any
 means re-porting the series and re-testing. Which feature each patch serves, and whether
 pandare2 uses it, is in [docs/features.md](../docs/features.md) and
 [docs/reference/patches.md](../docs/reference/patches.md), generated from
