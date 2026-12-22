@@ -584,7 +584,8 @@ def session():
   and `stop` in scope. It also takes gdb-style shorthand, the same commands as `dbg.cmd(line)`:
   `b ADDR`, `d N`, `delete`, `info b`, `c`, `si [N]`, `ni [N]`, `finish`, `x/NFU ADDR` (formats `x d u o t a c s i`,
   sizes `b h w g`), `info r [REG...]`, `p EXPR`, `disas [ADDR [N]]`, `ctx [SECTION...]`;
-  `bt` is not there yet.
+  and with [symbols](#symbols-backtraces-and-source-lines) `bt [N]`, `list [NAME|FILE:LINE|#FRAME]`,
+  `info sym ADDR` and `info files`; an `ADDR` can be a symbol's name then.
   Addresses and expressions are Python, with `$pc`, `$sp` and `$<register>` for register values.
   A line that is one of these runs as the command, any other line as Python (write `(c)` to see
   a Python variable named `c`). Each stop is shown with the context view; `ctx off` ends that.
@@ -638,6 +639,77 @@ Under KVM there are no address hooks or callbacks, so `breakpoint()` raises `Not
 `interrupt()`, the reads and writes, `step()` and `cont()` work, with the registers synchronized
 from KVM at each stop (`tests/pydbg_kvm.py`, x86_64).
 
+### Symbols, backtraces and source lines
+
+```python
+dbg.symbols.isf = "vmlinux.isf.json.xz"     # not needed with an image that has one, or osi_isf loaded
+dbg.symbols.add("build/frames")             # the program's file, for names and lines (optional)
+dbg.symbols.add("build/libframes.so")
+dbg.breakpoint("__x64_sys_read")
+dbg.wait()
+print(dbg.bt())
+```
+
+```text
+#0  0xffffffff9dd45e80 __x64_sys_read (kernel)
+#1  0xffffffff9ec3f814 do_syscall_64+0x54 (kernel)
+#2  0xffffffff9ee0012f entry_SYSCALL_64_after_hwframe+0x76 (kernel)
+#3  0x00007fed6fe35372 deepest+0x12 (frames) at /src/frames/sys.h:64  [entered the kernel here]
+#4  0x00007fed6fe3539e middle+0x1e (frames) at /src/frames/frames.c:48
+#5  0x00007fed6fe353be middle+0x3e (frames) at /src/frames/frames.c:43
+#6  0x00007fed6fe353be middle+0x3e (frames) at /src/frames/frames.c:43
+#7  0x00007fed6fe353e1 go+0x11 (frames) at /src/frames/frames.c:51
+#8  0x00007fed6fe35415 callback+0x25 (frames) at /src/frames/frames.c:70
+#9  0x00007fed6fe2c44e frames_inner+0x1e (libframes.so) at /src/frames/frames.c:21
+#10 0x00007fed6fe2c4d3 frames_outer+0x13 (libframes.so) at /src/frames/frames.c:26
+#11 0x00007fed6fe35433 run+0x13 (frames) at /src/frames/frames.c:104
+#12 0x00007fed6fe3565b _start_c+0x21b (frames) at /src/frames/frames.c:118
+#13 0x00007fed6fe352d3 _start+0xe (frames)
+```
+
+Nothing is loaded before the first question: `dbg.symbols`, `dbg.bt()`, a breakpoint by name. It then
+loads osi_isf, which needs the kernel's ISF, if it is not loaded.
+
+- **The kernel's names** come from its own kallsyms in guest memory, modules included, at the address
+  where KASLR put it.
+- **A program's names** come from the files mapped in the current process: position-independent ones,
+  shared libraries and the vdso too. The dynamic symbols and the unwind information are in guest
+  memory, so exported functions have names and backtraces work without any file on the host. For the rest,
+  say where copies are: `dbg.symbols.add("build/server")` for a file with symbols or a debug file,
+  `dbg.symbols.sysroot = ["rootfs"]` for a directory with the guest's files at their paths.
+  `dbg.symbols.debug_dirs` (`/usr/lib/debug`) is searched by build id. A host file is used only when it is
+  the build that the guest runs: the build ids, or the code in memory, are compared. `info files`
+  shows what is used, and why a file is not. Pages that the guest has not loaded can't be read, and
+  what is in them is missing.
+- `dbg.symbols.at(addr)` and `.name(addr)` resolve an address, `.line(addr)` gives its file and line,
+  `.find(name)` what a name stands for: `read`, `libc.so.6!read`, `kernel!vfs_read`, `read+0x10` or
+  `file.c:12`. An address that no symbol covers is shown as `module+0x1234`.
+- `dbg.breakpoint(name)` takes the same names. One in a program is for the current process only,
+  unless you give a filter (`procname=`, `asid=`, ...): other processes can have other code there, and a
+  child made by fork has another address space. In kernel mode, a name that the kernel and the program
+  both have needs its module: `server!memcpy`. The breakpoint is at the function's first instruction, where
+  gdb would go past the prologue.
+- **Source lines** need DWARF line tables (versions 2 to 5) in the file or its debug file. Paths are as the
+  compiler recorded them; `dbg.symbols.map_source("/build/src", "src")` says where they are here. Add a
+  `vmlinux` with debug information for the kernel's.
+- `dbg.bt()` is a list of frames, innermost first, from the kernel through the system call or exception
+  into the program. `frame.how` says how each was found, and `frame.sure` whether that is certain:
+
+  | `how` | from |
+  |---|---|
+  | `cfi` | the program's `.eh_frame` or `.debug_frame` |
+  | `orc` | the x86_64 kernel's unwind tables |
+  | `code` | AArch64: the function's instructions show where its return address is |
+  | `entry` | the pc is at a function's first instruction |
+  | `trap` | the registers that the kernel saved when it was entered |
+  | `frame pointer` | a guess (`sure` is False): callers can be missing. So is every frame after it |
+
+- A backtrace that does not reach the outermost frame says why it ends (`bt.end`). Nothing is made up from
+  what else is on the stack.
+- Functions that the compiler inlined have no frame of their own; the line is the inlined code's.
+- Backtraces work on x86_64 and aarch64 guests with 64-bit programs. On others a backtrace is the
+  innermost frame. There are no local variables.
+
 ### From an editor: the Debug Adapter Protocol
 
 `dbg.serve_dap()` serves the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/),
@@ -652,8 +724,12 @@ panda.run()
 - A thread is a vCPU. Every stop stops all of them, whoever made it: the editor, a script's
   breakpoint, `dbg.stop()` in a callback, or an attached gdb.
 - The editor has the registers (which it can set), the stack, memory, disassembly, breakpoints on
-  instructions, step in, over and out, and pause. The call stack is one frame, the pc: there are
-  no symbols and no source lines.
+  instructions, step in, over and out, and pause.
+- With [symbols](#symbols-backtraces-and-source-lines), it has the call stack, the source files and
+  breakpoints on their lines. A guess in the call stack is marked `[guess]`. A breakpoint on a line is
+  found in the process that the VM is stopped in, so stop the VM in the program before you set one.
+  Steps are instructions, not lines. An outer frame shows the registers that unwinding recovered, and
+  its variables are not shown. Without symbols the call stack is one frame, the pc.
 - A breakpoint's condition is a Python expression with `$<register>`, and `cpu`, `dbg` and `panda`:
   `$rdi == 3`. A hit condition is `N` (that hit only), or `==`, `>`, `>=`, `<`, `<=` or `%` and a
   number.
