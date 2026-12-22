@@ -342,7 +342,8 @@
           });
 
           # mkBoard: an external board (or device) shared object built with an engine's SDK, for
-          # -M <out>/lib/panda-boards/<name>.so[:MACHINE] (or -module). The load check runs the
+          # -M <out>/lib/panda-boards/<name>.so[:MACHINE] (or -module) of qemu-system-<arch>;
+          # pandare2 takes lib/panda-boards/embed/<name>.so. The load check runs the
           # engine on it, so a board built against the wrong SDK fails here, not in a run.
           mkBoard =
             {
@@ -355,13 +356,20 @@
             pkgs.stdenv.mkDerivation {
               pname = "panda-board-${name}";
               inherit version src;
-              nativeBuildInputs = [ pkgs.python3 ];
+              nativeBuildInputs = [
+                pkgs.python3
+                pkgs.patchelf
+              ];
               dontConfigure = true;
               buildPhase = ''
                 runHook preBuild
-                mkdir -p $out/lib/panda-boards
+                mkdir -p $out/lib/panda-boards/embed
                 ${engine.sdk}/bin/panda-board-cc ${target} -o $out/lib/panda-boards/${name}.so \
                   ${lib.concatStringsSep " " extraCflags} $(find . -name '*.c')
+                # For a process that dlopens the engine (pandare2): RTLD_LOCAL hides the engine's
+                # symbols from a module that doesn't name the engine as a dependency.
+                patchelf --add-needed libpanda-${target}.so \
+                  --output $out/lib/panda-boards/embed/${name}.so $out/lib/panda-boards/${name}.so
                 runHook postBuild
               '';
               dontInstall = true;

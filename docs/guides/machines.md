@@ -112,6 +112,13 @@ flake builds `engine/tests/modules/ext-devices.c` (two example devices) this way
 `mkBoard` takes `name`, `target` (e.g. `"arm-softmmu"`), `src` (a directory of `*.c`), and
 optionally `engine` and `extraCflags`; the module is `lib/panda-boards/<name>.so`.
 
+pandare2 takes `lib/panda-boards/embed/<name>.so` instead. It loads the engine as a library whose
+symbols only its dependents see, so this copy names the engine library as a dependency. For a module
+built with `panda-board-cc`, make the copy with
+`patchelf --add-needed libpanda-aarch64-softmmu.so --output embed.so ext-devices.so` (the module's
+target in the name). The plain module fails in pandare2 with an undefined symbol, and the `embed` one
+in `qemu-system-<arch>`, which has no such library.
+
 `engine/tests/modules/run.sh` exercises all of this on an aarch64 engine (`-device` from a
 module, the ABI and target checks, type clashes, the vmstate warning), and `configurable.sh`
 checks the configurable machine's error messages and building it over QMP with `-preconfig`.
