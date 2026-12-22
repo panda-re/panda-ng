@@ -11,6 +11,11 @@ import re
 FRAME = 1 << 16
 
 
+def _base(session, what="linesStartAt1"):
+    '''What the client counts lines, or columns, from: 1, unless it said 0.'''
+    return 0 if session._client.get(what) is False else 1
+
+
 def stack_trace(session, cpu, args):
     dbg = session.dbg
     trace = _trace(session, cpu)
@@ -23,7 +28,7 @@ def stack_trace(session, cpu, args):
                "instructionPointerReference": session._ref(f.pc, cpu)}
         if f.file:
             path = os.path.abspath(dbg.symbols.source(f.file))
-            row.update(line=f.line, column=1, source={"name": os.path.basename(path), "path": path})
+            row.update(line=f.line - 1 + _base(session), column=_base(session, "columnsStartAt1"), source={"name": os.path.basename(path), "path": path})
             if not os.path.isfile(path):
                 row["source"]["presentationHint"] = "deemphasize"
         if not f.sure:
@@ -93,9 +98,10 @@ def set_breakpoints(session, args):
         try:
             bp = kept.get(key) or before.get(key)
             if bp is None:
-                bp = _source_breakpoint(session, source, *key)
+                line = key[0] + 1 - _base(session) if type(key[0]) is int else key[0]
+                bp = _source_breakpoint(session, source, line, *key[1:])
             kept[key] = bp
-            answer.append({"id": bp.id, "verified": True, "line": bp.line,
+            answer.append({"id": bp.id, "verified": True, "line": bp.line - 1 + _base(session),
                            "instructionReference": f"{bp.addr:#x}"})
         except Exception as e:
             answer.append({"verified": False, "message": str(e)})

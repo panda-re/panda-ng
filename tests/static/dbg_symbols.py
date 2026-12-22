@@ -418,6 +418,26 @@ class Pieces(unittest.TestCase):
             code = bytes.fromhex(text)
             self.assertEqual(dbgstack._after_call(bytes(7 - len(code)) + code), bool(is_call), text)
 
+    def test_dap_lines(self):
+        """A client that counts lines from 0 gets them, and gives them, so."""
+        dapframes = module("dapframes")
+        frame = types.SimpleNamespace(index=0, pc=0x1000, kernel=False, module="x", where="f", sure=True,
+                                      file="/src/a.c", line=12)
+        trace = dbgstack.Backtrace([frame])
+        trace.complete = True
+        asked = []
+        dapframes._source_breakpoint = lambda session, path, line, *rest: asked.append(line) or \
+            types.SimpleNamespace(id=1, line=line, addr=0x1000)
+        for client, line in (({}, 12), ({"linesStartAt1": True}, 12), ({"linesStartAt1": False}, 11)):
+            guest = Guest()
+            guest.bt = lambda cpu: trace
+            session = types.SimpleNamespace(dbg=guest, _client=client, _ref=lambda pc, cpu: hex(pc))
+            row, = dapframes.stack_trace(session, guest.cpu, {})["stackFrames"]
+            self.assertEqual(row["line"], line)
+            bp, = dapframes.set_breakpoints(session, {"source": {"path": "/src/a.c"},
+                                                      "breakpoints": [{"line": line}]})["breakpoints"]
+            self.assertEqual((bp["line"], asked.pop()), (line, 12))
+
     def test_arguments(self):
         """b, x and disas: what the prompt's scope has is Python, as it was; else a name."""
         class Number:
