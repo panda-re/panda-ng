@@ -9,6 +9,7 @@ reads must not fail where a byte read wouldn't.
 """
 import ast
 from pathlib import Path
+import tempfile
 import unittest
 
 import cffi
@@ -149,6 +150,30 @@ class ReadStr(unittest.TestCase):
         m.calls = 0
         p.read_str(None, 0x10000 + 4096 + 100)              # the rest of a page + 1 page + 1
         self.assertLessEqual(m.calls, 3)
+
+
+class OldEngine(unittest.TestCase):
+    """An engine without panda_virtual_memory_read_str: the constructor falls back to page reads."""
+
+    def test_missing_symbol(self):
+        init = next(n for n in panda.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+        find = next(n for n in ast.walk(init) if isinstance(n, ast.Try) and '_read_str_c' in ast.dump(n))
+        code = compile(ast.Module(body=[find], type_ignores=[]), 'panda.py', 'exec')
+        gen = cffi.FFI()                            # as pandare2's generated bindings are loaded
+        gen.set_source("old_engine", None)
+        gen.cdef("int panda_virtual_memory_read_str(void);")
+        with tempfile.TemporaryDirectory() as d:
+            gen.emit_python_code(d + "/old_engine.py")
+            env = {}
+            exec(Path(d, "old_engine.py").read_text(), env)
+
+        class P:
+            pass
+        p = P()
+        p.ffi = env['ffi']
+        p.libpanda = p.ffi.dlopen(None)
+        exec(code, {'self': p})
+        self.assertIsNone(p._read_str_c)
 
 
 if __name__ == '__main__':

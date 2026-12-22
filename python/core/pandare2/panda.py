@@ -949,7 +949,7 @@ class Panda(TaintMixin):
         self._addr_mask = (1 << self.bits) - 1
         try:        # an engine before panda_virtual_memory_read_str: read_str reads page by page
             self._read_str_c = self.libpanda.panda_virtual_memory_read_str
-        except AttributeError:
+        except (AttributeError, self.ffi.error):    # cffi raises its own error for a missing symbol
             self._read_str_c = None
         requested = sum(1 << CAPABILITIES.index(name) for name in self.capabilities)
         if not self.libpanda.panda_configure_capabilities(requested):
