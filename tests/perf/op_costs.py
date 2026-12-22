@@ -1,9 +1,10 @@
 """What one of each operation costs: a table for finding slow ones and for before/after numbers.
 
-Run: panda-python tests/perf/op_costs.py <images>/busybox-<arch>.json [--only calls,events] [--json OUT]
+Run: panda-python tests/perf/op_costs.py <images>/busybox-<arch>.json [--full] [--only calls,events] [--json OUT]
 (a tests/mkbusybox.py image, x86_64 or aarch64; the guest is a tests/testmachine.py machine)
 
-Each phase is a child process with a Panda of its own:
+About a minute; --full adds the rr and idle phases and takes four. Each phase is a child process with a
+Panda of its own:
 - calls: operations called from Python on the vCPU's thread, in a hypercall handler with the agent's
   process current: registers, memory by size, read_str, OSI (when there is an ISF beside the kernel);
 - events: what a callback adds to a guest workload, per event: system calls, address hooks, blocks and
@@ -46,10 +47,9 @@ PANDA_TEST = dict(area="perf", tier="bench", fixture="testmachine", arches=["x86
                   plugins=["hooks", "syscalls2", "osi", "osi_isf"], timeout=1200)
 
 PHASES = ("calls", "events", "state", "rr", "idle", "kvm")
-READS = 20000               # dd's one-byte reads (and writes) in the system call workload
-SYSCALLS = f"dd if=/dev/zero of=/dev/null bs=1 count={READS} 2>/dev/null"
+QUICK = ("calls", "events", "state", "kvm")     # without --full
 COMPUTE = "head -c 150000 /dev/zero | md5sum"
-MIX = SYSCALLS + "; head -c 1500000 /dev/zero | md5sum; ls -l /bin | sort | md5sum"
+MIX = "dd if=/dev/zero of=/dev/null bs=1 count=20000 2>/dev/null; head -c 1500000 /dev/zero | md5sum; ls -l /bin | sort | md5sum"
 RETREG = {"x86_64": "RAX", "aarch64": "X0"}
 READ_FN = {"x86_64": "__x64_sys_read", "aarch64": "__arm64_sys_read"}
 
@@ -253,7 +253,10 @@ def child_events(opt, table):
     # function ignore the rest.
     noop = ffi.addressof(lib, "panda_in_kernel_external")
 
-    def per_event(name, cmd, on, off, ev, rounds=5):
+    reads = 20000 if opt.full else 5000     # dd's one-byte reads (and writes)
+    syscalls = f"dd if=/dev/zero of=/dev/null bs=1 count={reads} 2>/dev/null"
+
+    def per_event(name, cmd, on, off, ev, rounds=5 if opt.full else 3):
         """The vCPU time on() adds to cmd, per event, taking turns with off(). A run before each
         timed one translates the code again, which on() and off() may have dropped."""
         diffs, base = [], []
@@ -282,26 +285,26 @@ def child_events(opt, table):
             h.cb, h.km = ffi.cast("hook_func_t", noop), lib.MODE_ANY
             ids[:] = [panda.plugins["hooks"].add_hook_id(h)]
             keep.append(h)
-        per_event("hook, C", SYSCALLS, hook_c,
-                  lambda: panda.plugins["hooks"].remove_hook(ids[0]), READS)
+        per_event("hook, C", syscalls, hook_c,
+                  lambda: panda.plugins["hooks"].remove_hook(ids[0]), reads)
 
         def hook_py():
             @panda.hook(entry)
             def hit(cpu, tb, h):
                 pass
             py["hook"] = hit
-        per_event("hook, Python", SYSCALLS, hook_py, lambda: py["hook"].delete(), READS)
+        per_event("hook, Python", syscalls, hook_py, lambda: py["hook"].delete(), reads)
 
         s2 = panda.plugins["syscalls2"]
         for attr in ("on_all_sys_enter", "on_all_sys_return"):
             fn = ffi.cast(attr + "_t", noop)
-            per_event(f"syscalls2 {attr}, C", SYSCALLS, lambda: getattr(s2, "ppp_add_cb_" + attr)(fn),
-                      lambda: getattr(s2, "ppp_remove_cb_" + attr)(fn), 2 * READS)
+            per_event(f"syscalls2 {attr}, C", syscalls, lambda: getattr(s2, "ppp_add_cb_" + attr)(fn),
+                      lambda: getattr(s2, "ppp_remove_cb_" + attr)(fn), 2 * reads)
 
             def on(attr=attr):
                 panda.ppp("syscalls2", attr, name="bench_sys")(lambda cpu, pc, nr: None)
-            per_event(f"syscalls2 {attr}, Python", SYSCALLS, on, lambda: panda.disable_ppp("bench_sys"),
-                      2 * READS)
+            per_event(f"syscalls2 {attr}, Python", syscalls, on, lambda: panda.disable_ppp("bench_sys"),
+                      2 * reads)
 
         for kind, fun in (("start_block_exec", lambda cpu, tb: None),
                           ("virt_mem_after_read", lambda cpu, pc, addr, size, buf: None),
@@ -596,7 +599,7 @@ def spawn(opt, child, work):
     log = os.path.join(work, child + ".log")
     with open(log, "w") as f:
         rc = subprocess.run([sys.executable, "-u", os.path.abspath(__file__), opt.image, "--child", child,
-                             "--work", work, "--out", out], stdout=f, stderr=subprocess.STDOUT,
+                             "--work", work, "--out", out] + ["--full"] * opt.full, stdout=f, stderr=subprocess.STDOUT,
                             timeout=600).returncode
     rows = []
     if os.path.isfile(out):
@@ -621,7 +624,8 @@ def show(rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
-    ap.add_argument("--only", default=",".join(PHASES), help="phases, comma-separated")
+    ap.add_argument("--only", help="phases, comma-separated")
+    ap.add_argument("--full", action="store_true", help="every phase, and more repeats of events")
     ap.add_argument("--json", help="write the rows here too")
     ap.add_argument("--rounds", type=int, default=3, help="turns of the phases that compare processes")
     ap.add_argument("--child", help=argparse.SUPPRESS)
@@ -636,7 +640,7 @@ def main():
             with open(opt.out, "w") as f:
                 json.dump(table.rows, f)
         return
-    phases = opt.only.split(",")
+    phases = opt.only.split(",") if opt.only else PHASES if opt.full else QUICK
     if set(phases) - set(PHASES):
         ap.error(f"phases: {', '.join(PHASES)}")
     with open(opt.image) as f:
