@@ -105,6 +105,8 @@ class Breakpoint:
     tested once, and the vCPU leaves without a second hit, also when the instruction is interrupted
     before it completes (a page fault, a round of an x86 rep) and starts again.'''
 
+    name = None                 # what breakpoint() was given, if not an address
+
     def __init__(self, dbg, addr, cond, hook_kwargs):
         self.addr, self.cond, self.hits, self.enabled = addr, cond, 0, True
         self.id = next(dbg._bp_ids)
@@ -172,6 +174,7 @@ class Debugger:
         self.context_sections = ("regs", "code", "stack")   # what context() shows by default
         self.context_on_stop = True                         # repl() shows it at each stop
         self._flows = {}            # disassemblers, for next() and finish()
+        self._symbols = None        # dbg.symbols, once used
         self._stack_word = None     # x86_64: (the system call entry, _find_stack_word() of it)
         self._skip = {}             # cpu_index -> vCPU stopped at a hook site (skipped once on resume)
         self._cb = self._ffi.callback("void(void *, bool, int)", self._on_state)
@@ -214,8 +217,40 @@ class Debugger:
         return True
 
     def breakpoint(self, addr, cond=None, **hook_kwargs):
-        '''A breakpoint at addr (panda.hook's filters: kernel, asid, procname, pid, ...).'''
-        return Breakpoint(self, addr, cond, hook_kwargs)
+        '''
+        A breakpoint at addr (panda.hook's filters: kernel, asid, procname, pid, ...), or by name as
+        dbg.symbols.find() takes it: "vfs_read", "libc.so.6!read", "file.c:12". A name is looked up now,
+        in the kernel and the current process, and one in a program is a breakpoint in that process
+        only (its address space), unless a filter says otherwise. It is at the function's first
+        instruction, where the arguments are in their registers.
+        '''
+        name = None
+        if isinstance(addr, str):
+            from .dbgstack import place
+            found = place(self, addr)
+            addr, name = found.addr, f"{found.module}!{found.name}"
+            if not {"asid", "procname", "pid", "proc_filter"} & set(hook_kwargs) and not found.kernel:
+                hook_kwargs["asid"] = self._panda.current_asid(self.cpu)
+            hook_kwargs.setdefault("kernel", found.kernel)
+        bp = Breakpoint(self, addr, cond, hook_kwargs)
+        bp.name = name
+        return bp
+
+    # ---- symbols and backtraces (nothing is loaded before the first question)
+    @property
+    def symbols(self):
+        '''Names, files and lines of addresses: see dbgsyms.Symbols.'''
+        if self._symbols is None:
+            from .dbgsyms import Symbols
+            self._symbols = Symbols(self)
+        return self._symbols
+
+    def bt(self, cpu=None, limit=64):
+        '''The Backtrace of the vCPU's code, from the kernel into the program that called it: a list of
+        Frame, innermost first. See dbgstack: each frame says how it was found and whether it is
+        certain, and Backtrace.end why it ends.'''
+        from .dbgstack import backtrace
+        return backtrace(self, cpu, limit)
 
     @property
     def breakpoints(self):
@@ -1175,16 +1210,26 @@ class Debugger:
     def _describe(self, s):
         if s is None:
             return "no stop"
-        line = f"vCPU {s.cpu.cpu_index} stopped at {s.pc:#x}: {s.reason}"
+        line = f"vCPU {s.cpu.cpu_index} stopped at {s.pc:#x}{self._named(s.pc, s.cpu)}: {s.reason}"
         try:
             line += "\n  " + self.disas(s.pc, 1, s.cpu)[0]
         except Exception:
             pass
         return line
 
+    def _named(self, addr, cpu=None):
+        '''" <name+0x12>" for what is shown at a stop, once dbg.symbols is in use; else "".'''
+        name = self._symbols and self._symbols.name(addr, cpu)
+        return f" <{name}>" if name else ""
+
+    def _where(self, arg, scope, code=False):
+        from .dbgstack import resolve
+        return resolve(self, arg, scope, code)
+
     def _cmd_break(self, arg, scope, timeout):
-        bp = self.breakpoint(int(self.eval(arg, scope)))
-        return f"breakpoint {bp.id} at {bp.addr:#x}"
+        from .dbgstack import named
+        bp = self.breakpoint(named(arg, scope) or int(self.eval(arg, scope)))
+        return f"breakpoint {bp.id} at {bp.addr:#x}" + (f" ({bp.name})" if bp.name else "")
 
     def _cmd_delete(self, arg, scope, timeout):
         for i in [int(a) for a in arg.split()] or list(self._bps):
@@ -1206,10 +1251,15 @@ class Debugger:
                                                          for r in what[1:]}
             return "\n".join(f"{n:<8} {v:#x}" for n, v in regs.items())
         if what and what[0] in ("b", "break", "breakpoints"):
-            return "\n".join(f"{bp.id}  {bp.addr:#x}  hits {bp.hits}"
+            return "\n".join(f"{bp.id}  {bp.addr:#x}  {bp.name + '  ' if bp.name else ''}hits {bp.hits}"
                              + ("" if bp.enabled else "  disabled") for bp in self.breakpoints) \
                 or "no breakpoints"
-        return "info r [reg...] | info b"
+        if what and what[0] in ("sym", "symbol") and len(what) == 2:
+            addr = self._where(what[1], scope)
+            return f"{addr:#x}: {self.symbols.name(addr) or 'no symbol'}"
+        if what and what[0] in ("files", "sharedlibrary"):
+            return "\n".join(repr(i) for i in self.symbols.images()) or "no program files known"
+        return "info r [reg...] | info b | info sym ADDR | info files"
 
     def _cmd_cont(self, arg, scope, timeout):
         s = self.cont()
@@ -1242,11 +1292,16 @@ class Debugger:
 
     def _cmd_disas(self, arg, scope, timeout):
         a = arg.split()
-        addr = int(self.eval(a[0], scope)) if a else None
+        addr = self._where(a[0], scope, True) if a else None
         return "\n".join(self.disas(addr, int(a[1]) if len(a) > 1 else 8))
 
     def _cmd_bt(self, arg, scope, timeout):
-        return "bt: not yet (no backtraces in panda.dbg yet)"
+        from .dbgstack import cmd_bt
+        return cmd_bt(self, arg)
+
+    def _cmd_list(self, arg, scope, timeout):
+        from .dbgstack import cmd_list
+        return cmd_list(self, arg, scope)
 
     def _cmd_x(self, spec, arg, scope):
         import re
@@ -1259,7 +1314,7 @@ class Debugger:
         if len(fmts) > 1 or len(sizes) > 1:
             return None
         fmt = fmts[0] if fmts else "x"
-        addr = int(self.eval(arg, scope))
+        addr = self._where(arg, scope, fmt == "i")
         if fmt == "i":
             return "\n".join(self.disas(addr, n))
         if fmt == "s":
@@ -1304,7 +1359,8 @@ class Debugger:
         An interactive prompt at the stop: Python with dbg, panda, cpu and stop in scope, and
         gdb-style shorthand (dbg.cmd): b ADDR, d N, delete, info b, c, si [N], ni [N] (step over),
         finish (step out), x/NFU ADDR, x/Ni $pc, info r [REG...], p EXPR, disas [ADDR [N]],
-        ctx [SECTION...], bt. A line that is one of these runs as the command; any other line is
+        ctx [SECTION...], bt [N], list [NAME|FILE:LINE|#FRAME], info sym ADDR, info files. ADDR can be a
+        symbol's name. A line that is one of these runs as the command; any other line is
         Python (write (c) or print(c) for a Python name c).
 
         Each stop is shown with context(); `ctx off` (dbg.context_on_stop = False) ends that, and
@@ -1574,7 +1630,7 @@ _SHORTHAND = {
     "ni": Debugger._cmd_nexti, "nexti": Debugger._cmd_nexti, "finish": Debugger._cmd_finish,
     "p": Debugger._cmd_print, "print": Debugger._cmd_print,
     "ctx": Debugger._cmd_context, "context": Debugger._cmd_context,
-    "disas": Debugger._cmd_disas, "bt": Debugger._cmd_bt,
+    "disas": Debugger._cmd_disas, "bt": Debugger._cmd_bt, "list": Debugger._cmd_list,
 }
 _NEEDS_ARG = {"b", "break", "d", "p", "print", "info", "i"}
 _BIG_ENDIAN = {"mips", "mips64", "ppc", "ppc64"}

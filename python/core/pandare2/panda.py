@@ -2079,6 +2079,9 @@ class Panda(TaintMixin):
                 args = {**args, key: value}
             elif isinstance(args, list) and not any(a.startswith(key + "=") for a in args):
                 args = args + [f"{key}={value}"]
+        if name == "osi_isf" and not self.isf:      # for panda.dbg's symbols
+            given = args if isinstance(args, dict) else dict(a.split("=", 1) for a in args if "=" in a)
+            self.isf = given.get("isf")
         # [NEW] Update cache
         if name == "osi_linux":
             self._osi_linux_loaded = True

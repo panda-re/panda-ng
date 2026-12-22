@@ -90,8 +90,8 @@ def _stop(dbg, cpu, width):
         lines = [[("bad", "not at a stop"), ("", f": vCPU {cpu.cpu_index} of {total}, "
                    f"pc {dbg.pc(cpu):#x}, may be running")]]
     else:
-        lines = [[("here", f"vCPU {s.cpu.cpu_index}"), ("", f" of {total} stopped at {s.pc:#x}: "),
-                  ("here", _why(s))]]
+        lines = [[("here", f"vCPU {s.cpu.cpu_index}"), ("", f" of {total} stopped at {s.pc:#x}"),
+                  ("name", dbg._named(s.pc, s.cpu)), ("", ": "), ("here", _why(s))]]
         for c, reason in s.others:
             lines.append([("", f"also vCPU {c.cpu_index} at {dbg.pc(c):#x}: {_reason(reason)}")])
         if cpu.cpu_index != s.cpu.cpu_index:
@@ -178,7 +178,8 @@ def _stack(dbg, cpu, width):
         if value is None:
             lines.append(line + [("bad", "unreadable")])
         else:
-            lines.append(line + [("", f"{value:#0{2 * word + 2}x}")] + _follow(dbg, cpu, value, word))
+            lines.append(line + [("", f"{value:#0{2 * word + 2}x}"), ("name", dbg._named(value, cpu))] +
+                         _follow(dbg, cpu, value, word))
     return lines
 
 
@@ -200,7 +201,7 @@ def _follow(dbg, cpu, value, word):
             more = "..." if len(string) == len(data) else ""
             return out + [("dim", " -> "), ("text", f'"{string.decode()}"{more}')]
         value = int.from_bytes(data[:word], dbg._panda.endianness)
-        out += [("dim", " -> "), ("", f"{value:#x}")]
+        out += [("dim", " -> "), ("", f"{value:#x}"), ("name", dbg._named(value, cpu))]
     return out
 
 
