@@ -422,14 +422,11 @@ static bool configurable_init_devices(ConfigurableMachineState *cms,
             return false;
         }
         dev = qdev_new(d->type);
-        if (d->id && !qdev_set_id(dev, g_strdup(d->id), errp)) {
+        /* Without an id too: it numbers the anonymous ones as -device's are. */
+        if (!qdev_set_id(dev, g_strdup(d->id), errp)) {
             error_prepend(errp, "%s: ", what);
             object_unref(OBJECT(dev));
             return false;
-        }
-        if (!d->id) {
-            object_property_add_child(machine_get_container("peripheral-anon"),
-                                      "device[*]", OBJECT(dev));
         }
         if (d->prop && !device_set_props(dev, d->prop, what, errp)) {
             object_unparent(OBJECT(dev));

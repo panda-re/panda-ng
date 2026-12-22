@@ -55,6 +55,12 @@ want "an ELF for another CPU (aarch64 ELF, arm CPU)" "-kernel /bin/true: .*(ELF 
      $M,ram-base=0x40000000 -m 16M -cpu cortex-a15 -kernel /bin/true
 want "an M-profile CPU" "cortex-m3[-a-z]* is an M-profile CPU: it needs an NVIC" $M -cpu cortex-m3
 
+# Devices without an id, the machine's and -device's: both are numbered in /machine/peripheral-anon.
+out=$( (echo "info qtree"; sleep 0.5; echo quit) | timeout 10 "$Q" -display none -monitor stdio -serial null \
+     -M $M,device.0.type=virtio-mmio,device.0.mmio.0=0xa000000 -cpu cortex-a53 -device virtio-rng-device 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q "dev: virtio-rng-device" <<< "$out"; then echo "PASS a -device without an id beside a machine device without one"
+else echo "FAIL a -device without an id beside a machine device without one (rc=$rc): $out"; fail=1; fi
+
 # QMP in preconfig: the same properties as JSON values, then the machine is built.
 out=$( (echo '{"execute":"qmp_capabilities"}'; sleep 0.3
   echo '{"execute":"qom-set","arguments":{"path":"/machine","property":"region","value":[{"name":"ram0","base":1073741824,"size":65536},{"name":"io","base":134217728,"size":4096,"kind":"unimp"}]}}'; sleep 0.3
