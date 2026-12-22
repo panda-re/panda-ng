@@ -50,7 +50,9 @@ other, is there when the guest goes on. An embedding-API consumer is asked first
 `tests/hypercall_accel.py` runs the same handlers under both on x86_64. What differs under KVM:
 
 - a hypercall leaves the guest and copies the vCPU's registers out and back, which takes much longer
-  than under TCG: tens of microseconds on the x86_64 host it was measured on, against less than one;
+  than under TCG: tens of microseconds on the x86_64 host it was measured on (itself a virtual machine),
+  against less than one. On x86_64 a call nobody wants costs little more than the exit, and a handler
+  that changes only general registers costs about a third less than one that changes others;
 - on x86_64 a handler runs without QEMU's big lock, and with several vCPUs several run at once, as on
   the other architectures under multi-threaded TCG (Python handlers still take turns, at the GIL);
 - on arm64 the hypercall instruction is undefined on real CPUs, so the guest's kernel has to forward it

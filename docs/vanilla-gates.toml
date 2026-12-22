@@ -2038,6 +2038,34 @@ required_action = "Explicit vanilla must keep upstream's current-index debug wal
 vanilla_verified = false
 
 [[patch]]
+id = "0125"
+file = "engine/patches/11.1.2/0125-target-i386-kvm-leave-the-vCPU-s-state-in-KVM-for-an.patch"
+sha256 = "f64c9ef02a1ef55e9f8579cfb46b2f0a78be5248a0a0b4dd6517a95450b1ab42"
+class = "startup-gate"
+capability = "kvm-hypercall"
+paths = ["target/i386/kvm/kvm.c"]
+functions = ["kvm_arch_handle_exit"]
+hunk_contexts = ["int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "A port-0x88 exit that no embedder registration, KVM consumer or enabled hypercall callback wants returns to the guest with the vCPU's state untouched in KVM."
+required_action = "Follows 0009's port-0x88 exit: gone with it in explicit vanilla."
+vanilla_verified = false
+
+[[patch]]
+id = "0126"
+file = "engine/patches/11.1.2/0126-target-i386-kvm-write-back-only-what-a-hypercall-s-h.patch"
+sha256 = "091f0858ea7c19dc413167083535e4114aca637f82411454171fddb5f26f8cdb"
+class = "startup-gate"
+capability = "kvm-hypercall"
+paths = ["target/i386/kvm/kvm.c"]
+functions = ["kvm_hypercall_fetch", "kvm_hypercall_put", "kvm_arch_handle_exit"]
+hunk_contexts = ["static int kvm_handle_hypercall(X86CPU *cpu, struct kvm_run *run)", "int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Runs only for a wanted port-0x88 hypercall exit; every other synchronization writes the whole state as upstream does."
+required_action = "Follows 0009's port-0x88 exit: gone with it in explicit vanilla."
+vanilla_verified = false
+
+[[patch]]
 id = "0116"
 file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
 sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"

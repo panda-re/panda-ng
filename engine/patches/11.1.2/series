@@ -122,3 +122,5 @@
 11.1.2/0122-accel-tcg-target-arm-target-i386-serve-injection-ses.patch
 11.1.2/0123-target-arm-debug-accesses-ignore-a-no-access-domain.patch
 11.1.2/0124-target-riscv-debug-accesses-from-S-mode-read-user-pa.patch
+11.1.2/0125-target-i386-kvm-leave-the-vCPU-s-state-in-KVM-for-an.patch
+11.1.2/0126-target-i386-kvm-write-back-only-what-a-hypercall-s-h.patch

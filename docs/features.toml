@@ -456,7 +456,7 @@ limits = "PANDA callbacks other than the hypercall ones, record/replay and fast 
 api = ["qemu:-accel kvm", "c:qemu_plugin_register_vcpu_bp_cb", "c:qemu_plugin_hw_breakpoint_insert"]
 docs = ["docs/guides/kvm.md"]
 tests = ["engine/tests/guest/kvm.sh", "tests/hypercall_accel.py"]
-patches = ["0009", "0016", "0022", "0033", "0044"]
+patches = ["0009", "0016", "0022", "0033", "0044", "0125-0126"]
 
 [[feature]]
 id = "kvm-tcg"

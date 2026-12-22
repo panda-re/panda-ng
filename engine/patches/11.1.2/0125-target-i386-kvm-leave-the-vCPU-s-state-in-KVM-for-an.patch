@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 13:05:29 -0500
+Subject: [PATCH] target/i386/kvm: leave the vCPU's state in KVM for an
+ unwanted hypercall
+
+A hypercall exit (a write to port 0x88) read the vCPU's whole state from KVM
+and wrote it back before the next entry, some 18 ioctls, whether or not
+anything would answer or observe the call. Ask first, as arm64 does, and go
+on at once when nobody does: 54 us to 7 us a call on a nested-KVM host.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/i386/kvm/kvm.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/target/i386/kvm/kvm.c b/target/i386/kvm/kvm.c
+index 27aa884e7494aca84ae37bae66d54d71bbd9babc..628f4cca11b98e0d6ddba66036d1544b0366f0f7 100644
+--- a/target/i386/kvm/kvm.c
++++ b/target/i386/kvm/kvm.c
+@@ -6914,6 +6914,11 @@ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
+             uint64_t nr = 0;
+ 
+             nr = *(uint32_t *)((uint8_t *)run + run->io.data_offset);
++            if (!panda_guest_hypercall_wanted(nr)) {
++                /* Nobody to answer or observe it: the vCPU's state can stay in KVM */
++                ret = 0;
++                break;
++            }
+ 
+             CPUX86State *env;
+             uint64_t ret_val = 0;

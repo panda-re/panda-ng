@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luke Craig <lacraig3@gmail.com>
+Date: Tue, 22 Dec 2026 13:05:29 -0500
+Subject: [PATCH] target/i386/kvm: write back only what a hypercall's handler
+ changed
+
+After a hypercall's handler, the vCPU's whole state went back to KVM: SREGS,
+XSAVE, XCRS, MSRs, vCPU events and debug registers as well as the general
+registers. Most handlers change general registers only. Compare env, and
+CR8, with their values from before the handler; if nothing past RFLAGS
+changed, KVM_SET_REGS is enough, and the vCPU is no longer dirty. A handler
+that changed anything else, a vCPU that was already dirty and a pending
+exception (which KVM_SET_REGS drops) take the full path as before.
+57 us to 37 us for an answered call on a nested-KVM host.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+Origin: new
+---
+ target/i386/kvm/kvm.c | 49 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/target/i386/kvm/kvm.c b/target/i386/kvm/kvm.c
+index 628f4cca11b98e0d6ddba66036d1544b0366f0f7..75ec848a0c14767fc0ea268c0014425d526960fc 100644
+--- a/target/i386/kvm/kvm.c
++++ b/target/i386/kvm/kvm.c
+@@ -6898,6 +6898,50 @@ static int kvm_handle_hypercall(X86CPU *cpu, struct kvm_run *run)
+ 
+ #define VMX_INVALID_GUEST_STATE 0x80000021
+ 
++/*
++ * A hypercall's handler has the vCPU's whole state in env and may change any
++ * of it, but most change only general registers, and writing everything back
++ * costs as much as the exit itself. Keep a copy of env from before the
++ * handler, and if nothing past the registers KVM_SET_REGS sets has changed,
++ * set only those: KVM still has the rest.
++ */
++static __thread CPUX86State *hypercall_before;
++static __thread uint8_t hypercall_tpr;      /* CR8, which env doesn't have */
++
++static bool kvm_hypercall_fetch(X86CPU *cpu)
++{
++    CPUState *cs = CPU(cpu);
++
++    if (cs->vcpu_dirty) {
++        return false;       /* env already differs from KVM's state */
++    }
++    kvm_cpu_synchronize_state(cs);
++    /* KVM_SET_REGS drops a pending exception, which a full put sets again */
++    if (!cs->vcpu_dirty || cpu->env.exception_nr != -1) {
++        return false;
++    }
++    if (!hypercall_before) {
++        hypercall_before = g_new(CPUX86State, 1);
++    }
++    memcpy(hypercall_before, &cpu->env, sizeof(cpu->env));
++    hypercall_tpr = cpu_get_apic_tpr(cpu->apic_state);
++    return true;
++}
++
++static void kvm_hypercall_put(X86CPU *cpu)
++{
++    const size_t rest = offsetof(CPUX86State, cc_dst);
++
++    QEMU_BUILD_BUG_ON(offsetof(CPUX86State, regs) != 0 ||
++                      offsetof(CPUX86State, eflags) + sizeof(target_ulong) != rest);
++    if (!memcmp((char *)hypercall_before + rest, (char *)&cpu->env + rest,
++                sizeof(cpu->env) - rest) &&
++        cpu_get_apic_tpr(cpu->apic_state) == hypercall_tpr &&
++        kvm_getput_regs(cpu, 1) == 0) {
++        CPU(cpu)->vcpu_dirty = false;
++    }
++}
++
+ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
+ {
+     X86CPU *cpu = X86_CPU(cs);
+@@ -6922,8 +6966,8 @@ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
+ 
+             CPUX86State *env;
+             uint64_t ret_val = 0;
++            bool fetched = kvm_hypercall_fetch(X86_CPU(cs));
+ 
+-            kvm_cpu_synchronize_state(cs);
+             env = &X86_CPU(cs)->env;
+ #ifdef TARGET_X86_64
+             if (env->hflags & HF_CS64_MASK) {
+@@ -6965,6 +7009,9 @@ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
+             }
+ #endif
+ 
++            if (fetched) {
++                kvm_hypercall_put(X86_CPU(cs));
++            }
+             ret = 0;
+         } else {
+             ret = -1;
