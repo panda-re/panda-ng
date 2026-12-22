@@ -435,6 +435,7 @@ def compile_target(arch, target):
 	#include "panda/common.h"
 	#include "panda/panda_api.h"
 	#include "panda/panda_qemu_plugin_helpers.h"
+	#include "system/panda-embed.h"
 	"""
 	
 	c_cpp_source = preprocess(arch, source)

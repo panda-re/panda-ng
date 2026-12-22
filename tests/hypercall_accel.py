@@ -107,21 +107,11 @@ class Guest:
 
 def embedder(panda, magics, answer):
     """An embedding-API consumer for magics, as Penguin's: answer(cpu, nr, args) -> value or None."""
-    from cffi import FFI
-    ffi = FFI()
-    ffi.cdef("""
-        typedef struct CPUState CPUState;
-        typedef int (*panda_guest_hypercall_cb_t)(CPUState *cs, uint64_t nr, uint64_t a0,
-            uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t *ret,
-            void *opaque);
-        void panda_set_guest_hypercall_callback(panda_guest_hypercall_cb_t cb, void *opaque);
-        void panda_register_guest_hypercall(uint64_t nr);
-    """)
-    lib = ffi.dlopen(panda.libpanda_path)
+    ffi, lib = panda.ffi, panda.libpanda
 
     @ffi.callback("panda_guest_hypercall_cb_t")
     def on_hypercall(cpu, nr, a0, a1, a2, a3, a4, a5, ret, opaque):
-        value = answer(panda.ffi.cast("CPUState *", int(ffi.cast("uintptr_t", cpu))), nr, (a0, a1, a2, a3, a4))
+        value = answer(cpu, nr, (a0, a1, a2, a3, a4))
         if value is None:
             return 1
         ret[0] = value
@@ -130,7 +120,7 @@ def embedder(panda, magics, answer):
     for m in magics:
         lib.panda_register_guest_hypercall(m)
     lib.panda_set_guest_hypercall_callback(on_hypercall, ffi.NULL)
-    return ffi, lib, on_hypercall       # keep alive
+    return on_hypercall                 # keep alive
 
 
 def child_calls(g, out):

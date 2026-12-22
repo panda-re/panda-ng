@@ -47545,6 +47545,162 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn panda_cov_blocks_active() -> bool;
 }
+pub type panda_guest_hypercall_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        cs: *mut CPUState,
+        nr: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        a3: u64,
+        a4: u64,
+        a5: u64,
+        ret: *mut u64,
+        opaque: *mut ::std::os::raw::c_void,
+    ) -> ::std::os::raw::c_int,
+>;
+pub type panda_kvm_hypercall_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        cs: *mut CPUState,
+        nr: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        a3: u64,
+        a4: u64,
+        a5: u64,
+        ret: *mut u64,
+    ) -> ::std::os::raw::c_int,
+>;
+pub type panda_mmio_read_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        addr: u64,
+        size: ::std::os::raw::c_uint,
+        opaque: *mut ::std::os::raw::c_void,
+    ) -> u64,
+>;
+pub type panda_mmio_write_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        addr: u64,
+        data: u64,
+        size: ::std::os::raw::c_uint,
+        opaque: *mut ::std::os::raw::c_void,
+    ),
+>;
+unsafe extern "C" {
+    pub fn panda_set_guest_hypercall_callback(
+        cb: panda_guest_hypercall_cb_t,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
+    pub fn panda_register_guest_hypercall(nr: u64);
+}
+unsafe extern "C" {
+    pub fn panda_unregister_guest_hypercall(nr: u64);
+}
+unsafe extern "C" {
+    pub fn panda_clear_guest_hypercalls();
+}
+unsafe extern "C" {
+    pub fn panda_guest_hypercall_registered(nr: u64) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_set_kvm_hypercall_callback(cb: panda_kvm_hypercall_cb_t);
+}
+unsafe extern "C" {
+    pub fn panda_hypercall_replay_safe(errp: *mut *mut Error) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_guest_hypercall_wanted(nr: u64) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_handle_guest_hypercall(
+        cs: *mut CPUState,
+        nr: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        a3: u64,
+        a4: u64,
+        a5: u64,
+        ret: *mut u64,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_handle_guest_doorbell(cs: *mut CPUState, nr: u64) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_add_mmio_region(
+        base: u64,
+        size: u64,
+        name: *const ::std::os::raw::c_char,
+        read_cb: panda_mmio_read_cb_t,
+        write_cb: panda_mmio_write_cb_t,
+        opaque: *mut ::std::os::raw::c_void,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_read_guest_reg(
+        cs: *mut CPUState,
+        regnum: ::std::os::raw::c_int,
+        buf: *mut u8,
+        buf_len: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_write_guest_reg(
+        cs: *mut CPUState,
+        regnum: ::std::os::raw::c_int,
+        buf: *const u8,
+        len: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn panda_sync_cpu_state(cs: *mut CPUState);
+}
+unsafe extern "C" {
+    pub fn panda_save_snapshot(name: *const ::std::os::raw::c_char) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_load_snapshot(name: *const ::std::os::raw::c_char) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_schedule_snapshot(name: *const ::std::os::raw::c_char, load: bool);
+}
+pub type panda_reset_request_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(reason: ::std::os::raw::c_int, opaque: *mut ::std::os::raw::c_void),
+>;
+unsafe extern "C" {
+    pub fn panda_set_reset_request_callback(
+        cb: panda_reset_request_cb_t,
+        opaque: *mut ::std::os::raw::c_void,
+    );
+}
+pub type panda_qmp_cb_t = ::std::option::Option<
+    unsafe extern "C" fn(
+        command: *const ::std::os::raw::c_char,
+        args: *const ::std::os::raw::c_char,
+        result: *mut *mut ::std::os::raw::c_char,
+        opaque: *mut ::std::os::raw::c_void,
+    ) -> bool,
+>;
+unsafe extern "C" {
+    pub fn panda_set_qmp_callback(cb: panda_qmp_cb_t, opaque: *mut ::std::os::raw::c_void);
+}
+unsafe extern "C" {
+    pub fn panda_handle_qmp(
+        command: *const ::std::os::raw::c_char,
+        args: *const ::std::os::raw::c_char,
+        result: *mut *mut ::std::os::raw::c_char,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn panda_qmp_emit_event(
+        name: *const ::std::os::raw::c_char,
+        data_json: *const ::std::os::raw::c_char,
+    );
+}
 pub type __builtin_va_list = [__va_list_tag; 1usize];
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
