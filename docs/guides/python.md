@@ -550,8 +550,17 @@ def session():
   `EXTERNAL`); `Stop.breakpoints` has every breakpoint that hit, `Stop.hit_ids` their ids. A
   breakpoint's `id` is the number the shorthand uses; `dbg.breakpoints` lists them.
 - `interrupt()` stops the VM from another thread (`reason` is `"interrupt"`); `Stop.cpu` is a vCPU
-  that was not idle, if there is one.
-- `wait(timeout)`, `step(n, cpu=None)` and `cont()` block: call them from a thread of their own
+  that was not idle, if there is one. It also ends a `step(n)`, `next()` or `finish()` that
+  another thread is in.
+- `next()` steps over: one instruction and all that it enters (a call, a system call, a page
+  fault, the wait for an interrupt), to a stop at the next instruction on the same vCPU with the
+  same stack pointer and, in user mode, the same address space. `finish()` steps out: it runs the
+  function's own instructions one at a time and steps over what they enter, until its return
+  instruction, so it needs no symbols or frame pointers, but a long loop in the function is slow.
+  Every vCPU runs while something is stepped over. A call that does not come back (`longjmp`,
+  `exit`, a thread that moves to another vCPU) ends neither: a breakpoint, `interrupt()` or
+  `timeout=` does. They work on x86_64, i386, aarch64 and arm, under TCG (`can_step_over`).
+- `wait(timeout)`, `step(n, cpu=None)`, `next()`, `finish()` and `cont()` block: call them from a thread of their own
   (`queue_blocking`, the REPL), never from a callback. `step` runs one vCPU with interrupts and
   timers held; `cont` first steps each vCPU stopped at a hook site over it, as gdb does. An idle
   vCPU is halted until an interrupt, so stepping it raises `TimeoutError`, with the VM stopped.
@@ -567,7 +576,7 @@ def session():
   an aarch64 guest, 16-, 32- or 64-bit x86; `thumb=` or an odd address picks Thumb.
 - `repl()` opens a Python prompt (IPython when installed) at the stop with `dbg`, `panda`, `cpu`
   and `stop` in scope. It also takes gdb-style shorthand, the same commands as `dbg.cmd(line)`:
-  `b ADDR`, `d N`, `delete`, `info b`, `c`, `si [N]`, `x/NFU ADDR` (formats `x d u o t a c s i`,
+  `b ADDR`, `d N`, `delete`, `info b`, `c`, `si [N]`, `ni [N]`, `finish`, `x/NFU ADDR` (formats `x d u o t a c s i`,
   sizes `b h w g`), `info r [REG...]`, `p EXPR`, `disas [ADDR [N]]`, `ctx [SECTION...]`;
   `bt` is not there yet.
   Addresses and expressions are Python, with `$pc`, `$sp` and `$<register>` for register values.
@@ -622,6 +631,54 @@ process dd (pid 68)
 Under KVM there are no address hooks or callbacks, so `breakpoint()` raises `NotImplementedError`;
 `interrupt()`, the reads and writes, `step()` and `cont()` work, with the registers synchronized
 from KVM at each stop (`tests/pydbg_kvm.py`, x86_64).
+
+### From an editor: the Debug Adapter Protocol
+
+`dbg.serve_dap()` serves the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/),
+so an editor can attach to the running script and debug the whole guest:
+
+```python
+server = panda.dbg.serve_dap()                  # 127.0.0.1:4711
+server = panda.dbg.serve_dap(path="/run/user/1000/panda.sock")      # or a Unix socket
+panda.run()
+```
+
+- A thread is a vCPU. Every stop stops all of them, whoever made it: the editor, a script's
+  breakpoint, `dbg.stop()` in a callback, or an attached gdb.
+- The editor has the registers (which it can set), the stack, memory, disassembly, breakpoints on
+  instructions, step in, over and out, and pause. The call stack is one frame, the pc: there are
+  no symbols and no source lines.
+- A breakpoint's condition is a Python expression with `$<register>`, and `cpu`, `dbg` and `panda`:
+  `$rdi == 3`. A hit condition is `N` (that hit only), or `==`, `>`, `>=`, `<`, `<=` or `%` and a
+  number.
+- The debug console is `dbg.repl()`'s prompt: Python, and the shorthand.
+- One client at a time. When it disconnects, or its connection is lost, its breakpoints are
+  deleted and the VM runs on, unless it was at a stop when the client attached. It can attach again.
+- Under KVM there are no breakpoints, step over or step out.
+
+**Whoever can connect can run Python in the process, as you.** The server listens on loopback
+only, which every user and process of the computer can reach; a Unix socket is made with mode 0600,
+for you alone. To debug from another computer, forward the port with ssh. `allow_remote=True`
+allows another `host=`, with no password and no encryption. A web page cannot use the port: a
+connection ends at the first byte that is not DAP.
+
+Neovim, with [nvim-dap](https://github.com/mfussenegger/nvim-dap):
+
+```lua
+local dap = require('dap')
+dap.adapters.panda = { type = 'server', host = '127.0.0.1', port = 4711 }
+-- a Unix socket: { type = 'pipe', pipe = '/run/user/1000/panda.sock' }
+dap.run({ type = 'panda', request = 'attach', name = 'panda' })
+```
+
+VS Code only starts a debug type that an installed extension contributes, and there is none for
+`panda` yet. With one, `launch.json` is:
+
+```json
+{ "type": "panda", "request": "attach", "name": "panda", "debugServer": 4711 }
+```
+
+`"stopOnEntry": true` in the configuration stops the VM on attach.
 
 ## PyPlugin
 
