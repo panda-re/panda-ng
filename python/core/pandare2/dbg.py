@@ -140,6 +140,7 @@ class Debugger:
         self._listeners = []
         self._events = None         # the listeners' queue, while there are any
         self._inside = False        # in step() or cont(): their own stops are not events
+        self._resuming = False      # cont() has queued the VM's start
         self._last_regs = None      # cpu_index -> registers at the last stop, for context()
         self.context_sections = ("regs", "code", "stack")   # what context() shows by default
         self.context_on_stop = True                         # repl() shows it at each stop
@@ -158,10 +159,29 @@ class Debugger:
             self._skip[cpu.cpu_index] = cpu
 
     def interrupt(self):
-        '''Stop the VM from outside the vCPUs (like gdb's ^C): any thread but a vCPU's.'''
+        '''Stop the VM from outside the vCPUs (like gdb's ^C): any thread but a vCPU's. It ends a
+        step() or cont() that another thread is in; at a stop it does nothing.'''
         with self._lock:
+            if self.stop_info is not None and not self._inside:
+                return
             self._why[-1] = ["interrupt"]
-        self._lib.panda_stop(RUN_STATE_DEBUG)
+        self._panda.queue_main_loop_wait_fn(self._stop_now)
+
+    def _stop_now(self):
+        # main loop thread: interrupt()'s. Between two steps the VM is stopped already: what
+        # resumes it next sees the request (_held)
+        if -1 in self._why:
+            self._lib.panda_stop(RUN_STATE_DEBUG)
+            with self._lock:
+                if not self._inside and not self._resuming:
+                    self._why.pop(-1, None)
+
+    def _held(self):
+        '''Main loop thread, about to resume: whether an interrupt() came first. It is a stop then.'''
+        if -1 not in self._why:
+            return False
+        self._on_state(self._ffi.NULL, False, RUN_STATE_DEBUG)
+        return True
 
     def breakpoint(self, addr, cond=None, **hook_kwargs):
         '''A breakpoint at addr (panda.hook's filters: kernel, asid, procname, pid, ...).'''
@@ -199,7 +219,8 @@ class Debugger:
                 kind = StopKind.BREAKPOINT if isinstance(reason, Breakpoint) else StopKind.CALLBACK
                 hits.insert(0, first)
             elif stepping is not None:
-                cpu, reason, kind = stepping, "step", StopKind.STEP
+                kind = StopKind.INTERRUPT if outside else StopKind.STEP
+                cpu, reason = stepping, kind.value
             else:
                 kind = StopKind.INTERRUPT if outside else StopKind.EXTERNAL
                 # an interrupt's: a vCPU that was running code, if one was
@@ -285,19 +306,21 @@ class Debugger:
     def _arrive(self):
         with self._lock:
             self._inside = False
+            if not self._resuming:
+                self._why.pop(-1, None)     # an interrupt() that came after the last stop
             if self.stop_info is not None:
                 self._emit("stopped", self.stop_info)
 
     def _step_cpu(self, cpu):
         # main loop thread
-        if self._lib.panda_debug_step_cpu(cpu) < 0:
+        if not self._held() and self._lib.panda_debug_step_cpu(cpu) < 0:
             self._step_error = True
             self._stopped.set()
 
     def step(self, n=1, cpu=None, timeout=10):
         '''Run n instructions of the stopped vCPU (or of cpu), interrupts and timers held where
         the accelerator can; every other vCPU stays stopped. The last Stop: reason "step", or
-        the breakpoint or stop() met on the way. TimeoutError when an instruction takes longer
+        the breakpoint, stop() or interrupt() met on the way. TimeoutError when an instruction takes longer
         than timeout seconds (a halted vCPU waits for an interrupt); the VM is stopped then too.'''
         s = self.stop_info
         if s is None:
@@ -315,7 +338,8 @@ class Debugger:
         for _ in range(n):
             self._stepping = cpu
             self._step_error = False
-            before = self.stop_info
+            before, pc = self.stop_info, self.pc(cpu)
+            site = self._skip.pop(cpu.cpu_index, None)
             self._resume(self._step_cpu, cpu)
             s = self.wait(timeout)
             if s is None:                   # e.g. halted until an interrupt: back to a stop
@@ -327,8 +351,11 @@ class Debugger:
                 self.stop_info = before
                 raise RuntimeError(f"step: {self._panda.accel.upper()} cannot single-step "
                                    "this vCPU")
-            if self._skip.pop(cpu.cpu_index, None) is not None:
-                self._lib.panda_debug_skip_clear(cpu)   # its stop site's hooks ran before the stop
+            if site is not None and cpu.cpu_index not in self._skip:
+                if s is not None and s.kind is StopKind.INTERRUPT and self.pc(cpu) == pc:
+                    self._skip[cpu.cpu_index] = site    # it ran nothing: still to be stepped over
+                else:
+                    self._lib.panda_debug_skip_clear(cpu)   # the site's hooks ran before the stop
             if s is None:
                 raise TimeoutError(f"step: vCPU {cpu.cpu_index} ran no instruction (it may be halted, "
                                    "waiting for an interrupt); stopped again")
@@ -347,11 +374,18 @@ class Debugger:
                 s = self._steps(1, cpu)
                 if s.kind is not StopKind.STEP:
                     return s
+            self._resuming = True
             self.stop_info = None
         finally:
             self._arrive()
-        self._resume(self._lib.panda_cont)
+        self._resume(self._go)
         return None
+
+    def _go(self):
+        # main loop thread
+        self._resuming = False
+        if not self._held():
+            self._lib.panda_cont()
 
     # ---- inspecting (while stopped; also fine from a callback)
     @property
