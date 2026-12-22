@@ -12,6 +12,8 @@ PANDAENDCOMMENT */
 #define __STDC_FORMAT_MACROS
 
 #include "panda.h"
+#include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 
 // These need to be extern "C" so that the ABI is compatible with
@@ -26,7 +28,9 @@ struct Handler {
     hypercall_t cb;
     bool observe_only;
 };
-std::unordered_map<target_ulong, Handler> hypercalls;
+/* vCPU threads look handlers up while any thread, a handler included, adds and removes them */
+static std::shared_mutex hypercalls_lock;
+static std::unordered_map<target_ulong, Handler> hypercalls;
 static void *plugin_self;
 /* One bridge per kind: replay runs the observer bridge but not the mutator
  * bridge, whose answers come from the recording's hypercall events. The
@@ -47,6 +51,7 @@ void register_hypercall(uint32_t magic, hypercall_t hyp){
 }
 
 bool register_hypercall_observer(uint32_t magic, hypercall_t hyp, bool observe_only) {
+    std::unique_lock<std::shared_mutex> guard(hypercalls_lock);
     if (!hyp || hypercalls.count(magic)) {
         return false;
     }
@@ -58,6 +63,7 @@ bool register_hypercall_observer(uint32_t magic, hypercall_t hyp, bool observe_o
 }
 
 void unregister_hypercall(uint32_t magic){
+    std::unique_lock<std::shared_mutex> guard(hypercalls_lock);
     auto it = hypercalls.find(magic);
     if (it == hypercalls.end()) {
         return;
@@ -79,12 +85,17 @@ static bool dispatch(CPUState *cpu, bool observe_only) {
     }
 #endif
     log("guest_hypercall: magic = %x\n", magic);
-    auto it = hypercalls.find(magic);
-    if (it != hypercalls.end() && it->second.observe_only == observe_only){
-        it->second.cb(cpu);
-        return true;
+    Handler handler;
+    {
+        std::shared_lock<std::shared_mutex> guard(hypercalls_lock);
+        auto it = hypercalls.find(magic);
+        if (it == hypercalls.end() || it->second.observe_only != observe_only) {
+            return false;
+        }
+        handler = it->second;
     }
-    return false;
+    handler.cb(cpu);    /* without the lock: it may register and unregister */
+    return true;
 }
 
 static bool guest_hypercall_observer(CPUState *cpu) {
