@@ -101,12 +101,10 @@ uint32_t panda_callback_supported_modes(panda_cb_type type)
     case PANDA_CB_PHYS_MEM_AFTER_WRITE:
     case PANDA_CB_MMIO_AFTER_READ:
     case PANDA_CB_MMIO_BEFORE_WRITE:
-    case PANDA_CB_GUEST_HYPERCALL:
     case PANDA_CB_ASID_CHANGED:
     case PANDA_CB_BEFORE_HANDLE_EXCEPTION:
     case PANDA_CB_START_BLOCK_EXEC:
     case PANDA_CB_END_BLOCK_EXEC:
-    case PANDA_CB_AFTER_GUEST_HYPERCALL:
     /* Retained ABI, currently no call site (see pandare2.callbacks). */
     case PANDA_CB_BEFORE_TCG_CODEGEN:
     case PANDA_CB_AFTER_INSN_TRANSLATE:
@@ -129,6 +127,8 @@ uint32_t panda_callback_supported_modes(panda_cb_type type)
     case PANDA_CB_AFTER_MACHINE_INIT:
     case PANDA_CB_AFTER_LOADVM:
     case PANDA_CB_MAIN_LOOP_WAIT:
+    case PANDA_CB_GUEST_HYPERCALL:
+    case PANDA_CB_AFTER_GUEST_HYPERCALL:
         return tcg | PANDA_MODE_KVM;
     default:
         return 0;

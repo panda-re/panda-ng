@@ -24,7 +24,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [System calls](#syscalls) | supported | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
 | [Address hooks](#hooks) | supported | TCG | PR: x86_64, aarch64; nightly: riscv64 | i386, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
 | [In-process debugger (panda.dbg)](#debugger) | experimental | TCG, KVM | **none** | x86_64, aarch64 |
-| [Guest hypercalls](#hypercalls) | supported | TCG, KVM | nightly: x86_64, aarch64, riscv64 | - |
+| [Guest hypercalls](#hypercalls) | supported | TCG, KVM | nightly: x86_64, aarch64, riscv64 | arm, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [Record and replay](#record-replay) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
 | [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | static checks | x86_64 |
 | [Recorded guest writes](#recorded-hypercall-answers) | experimental | TCG | static checks | x86_64, aarch64, riscv64 |
@@ -34,7 +34,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [Edge coverage for fuzzing](#fast-coverage) | experimental | TCG | nightly: x86_64, aarch64, riscv64 | - |
 | [Per-process block coverage (drcov)](#process-coverage) | experimental | TCG | **none** | x86_64, i386, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [Process filters](#process-filter) | experimental | TCG | nightly: mips, mipsel | x86_64, i386, aarch64, arm, riscv64, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
-| [KVM](#kvm) | experimental | KVM | **none** | x86_64 |
+| [KVM](#kvm) | experimental | KVM | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [Moving a running guest between KVM and TCG](#kvm-tcg) | experimental | KVM, TCG | **none** | - |
 | [Memory access that pages in](#faulting-access) | engine API | TCG, KVM | **none** | x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc64, ppc64le, loongarch64 |
 | [Guest writes with the task's own permissions](#guest-write-user) | engine API | TCG | **none** | x86_64, aarch64, riscv64 |
@@ -91,7 +91,7 @@ callbacks see device (MMIO) accesses too, with the device register's physical ad
 [callback reference](reference/callbacks.md) lists every callback and whether it fires in this
 engine.
 
-**Limits.** Callbacks need TCG. Some declared callbacks have no call site yet or abort at registration; the
+**Limits.** Callbacks need TCG, except the hypercall, main-loop and snapshot ones. Some declared callbacks have no call site yet or abort at registration; the
 reference says which. Block execution uses `start_block_exec` at entry and
 `end_block_exec` at normal completion, before outgoing transfers; chaining stays enabled.
 Faults and early exits have no end event. A replay reports the recording's blocks: where the
@@ -310,7 +310,9 @@ interrupt, inspect, step and continue; breakpoints and stops from callbacks need
 
 A guest program talks to the analysis through a hypercall instruction on every architecture.
 `@panda.hypercall(magic)` handles one in Python; the hypercaller and hypersyscalls plugins
-handle them in C.
+handle them in C. Handlers run the same under KVM, on x86_64; hypersyscalls needs TCG.
+
+**Limits.** Under arm64 KVM the guest's kernel has to forward the hypercall instruction, and that path is untested with PANDA callbacks.
 
 **Use it:** `Panda.hypercall`, `hypercaller` (plugin), `hypersyscalls` (plugin)
 
@@ -320,8 +322,9 @@ handle them in C.
 
 - `tests/guest.py`: CI (nightly) on x86_64, aarch64, riscv64
 - `tests/mem.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/hypercall_accel.py`: by hand on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
-**Engine patches:** 0001, 0003-0008, 0044 ([series](reference/patches.md))
+**Engine patches:** 0001, 0003-0009, 0022, 0044 ([series](reference/patches.md))
 
 <a id="record-replay"></a>
 ## Record and replay
@@ -564,7 +567,7 @@ Run x86_64 and arm64 guests under KVM at native speed, with guest hypercalls and
 reaching the host, hardware breakpoints, and plugin memory accesses that page in what the guest
 hasn't touched.
 
-**Limits.** PANDA callbacks, record/replay and fast restore need TCG. No CI runner has KVM yet.
+**Limits.** PANDA callbacks other than the hypercall ones, record/replay and fast restore need TCG. No CI runner has KVM yet.
 
 **Use it:** `-accel kvm`, `qemu_plugin_register_vcpu_bp_cb`, `qemu_plugin_hw_breakpoint_insert`
 
@@ -573,8 +576,9 @@ hasn't touched.
 **Tests:**
 
 - `engine/tests/guest/kvm.sh`: by hand on x86_64
+- `tests/hypercall_accel.py`: by hand on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
-**Engine patches:** 0009, 0016, 0022, 0033 ([series](reference/patches.md))
+**Engine patches:** 0009, 0016, 0022, 0033, 0044 ([series](reference/patches.md))
 
 <a id="kvm-tcg"></a>
 ## Moving a running guest between KVM and TCG

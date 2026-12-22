@@ -26,9 +26,9 @@ under KVM:
 What works under KVM:
 
 - the guest, at native speed;
-- guest hypercalls and port I/O reaching the engine's own hypercall handlers (the embedding
-  API's, for tools built on the engine; not PANDA's `guest_hypercall`), QEMU snapshots (`savevm`, `loadvm`) and
-  the monitor (`run_monitor_cmd`);
+- [guest hypercalls](#hypercalls): `@panda.hypercall`, the `guest_hypercall` and
+  `after_guest_hypercall` callbacks, and the embedding API's consumer (for tools built on the engine);
+- QEMU snapshots (`savevm`, `loadvm`) and the monitor (`run_monitor_cmd`);
 - for tools built on the engine: hardware breakpoints (`qemu_plugin_hw_breakpoint_insert`,
   `qemu_plugin_register_vcpu_bp_cb`) and plugin memory accesses that page in what the guest
   hasn't touched (x86_64), see the [features page](../features.md#kvm).
@@ -36,13 +36,28 @@ What works under KVM:
 What needs TCG:
 
 - PANDA callbacks (block, instruction, memory and the rest): all but `main_loop_wait`,
-  `after_machine_init` and `after_loadvm`. On a `Panda(accel="kvm")` their decorators,
-  `hook`, `hypercall` and `hypersyscall` raise `NotImplementedError`. PANDA's
-  `guest_hypercall` (which `@panda.hypercall` goes through) is among them: under KVM the
-  engine hands a hypercall only to the embedding API's consumers;
+  `after_machine_init`, `after_loadvm` and the two hypercall callbacks. On a `Panda(accel="kvm")` their
+  decorators, `hook` and `hypersyscall` raise `NotImplementedError`;
 - [record and replay](record-replay.md): `record` and `run_replay` raise `NotImplementedError`;
 - [fast restore](snapshots.md#fast-restore): `panda_fast_snap` and `panda_fast_restore` return -1
   under KVM.
+
+## Hypercalls
+
+A handler is written the same way for both accelerators: it runs on the vCPU's thread with the guest's
+registers and memory as they were at the hypercall, and what it writes, the return register or any
+other, is there when the guest goes on. An embedding-API consumer is asked first, then the handlers.
+`tests/hypercall_accel.py` runs the same handlers under both on x86_64. What differs under KVM:
+
+- a hypercall leaves the guest and copies the vCPU's registers out and back, which takes much longer
+  than under TCG: tens of microseconds on the x86_64 host it was measured on, against less than one;
+- on x86_64 a handler runs without QEMU's big lock, and with several vCPUs several run at once, as on
+  the other architectures under multi-threaded TCG (Python handlers still take turns, at the GIL);
+- on arm64 the hypercall instruction is undefined on real CPUs, so the guest's kernel has to forward it
+  (penguin's kernels do; the host needs Linux 6.4 or later). The handler then runs inside that
+  forwarding: the PC, the stack pointer and the exception level are the kernel's, and of the
+  registers it writes the program gets back x0 to x5 and x8. This path has not been tested on a guest;
+- there is no record/replay, so `mutates=` changes nothing.
 
 ## Moving a guest between KVM and TCG
 

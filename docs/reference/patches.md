@@ -14,7 +14,7 @@ QEMU 11.1.2 plus 124 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0006 | target/riscv: route guest hypercalls to the embedding API | [hypercalls](../features.md#hypercalls) | penguin | GPL-2.0-or-later |
 | 0007 | target/loongarch: route guest hypercalls to the embedding API | [hypercalls](../features.md#hypercalls) | penguin | GPL-2.0-or-later |
 | 0008 | target/i386, hw/i386: route guest hypercalls through an I/O port | [hypercalls](../features.md#hypercalls) | penguin | LGPL-2.1-or-later AND MIT |
-| 0009 | kvm: expose hypercall and port-I/O exits to the embedding API | [kvm](../features.md#kvm) | penguin | GPL-2.0-or-later |
+| 0009 | kvm: expose hypercall and port-I/O exits to the embedding API | [hypercalls](../features.md#hypercalls), [kvm](../features.md#kvm) | penguin | GPL-2.0-or-later |
 | 0010 | system: snapshot ABI and a migratable vhost-user-vsock | [embedding](../features.md#embedding) | penguin | GPL-2.0-or-later AND MIT |
 | 0011 | system: reset-request and QMP-command callbacks | [embedding](../features.md#embedding) | penguin | LGPL-2.1-or-later AND MIT |
 | 0012 | hw/mips/malta: enlarge the prom env slot so the cmdline is not truncated | [qemu-fixes](../features.md#qemu-fixes) | penguin | MIT |
@@ -27,7 +27,7 @@ QEMU 11.1.2 plus 124 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0019 | system, target/i386, target/arm: the syscall trap | [syscall-trap](../features.md#syscall-trap) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0020 | plugins: address hooks, register pointers, TLB-first reads, syscall events | [engine-hooks](../features.md#engine-hooks) | penguin | GPL-2.0-or-later |
 | 0021 | i386: resume a KVM snapshot under TCG and a TCG snapshot under KVM | [kvm-tcg](../features.md#kvm-tcg) | penguin | GPL-2.0-only AND GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT |
-| 0022 | target/arm/kvm: guest hypercalls under arm64 KVM (SMCCC filter + mailbox doorbell) | [kvm](../features.md#kvm) | penguin | GPL-2.0-or-later |
+| 0022 | target/arm/kvm: guest hypercalls under arm64 KVM (SMCCC filter + mailbox doorbell) | [hypercalls](../features.md#hypercalls), [kvm](../features.md#kvm) | penguin | GPL-2.0-or-later |
 | 0023 | target/arm, arm_gic: resume an aarch64 KVM snapshot under TCG and a TCG snapshot under KVM | [kvm-tcg](../features.md#kvm-tcg) | penguin | GPL-2.0-or-later AND LGPL-2.1-or-later |
 | 0024 | system/cpu-timers: continue the virtual clock when an icount process loads a non-icount snapshot | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND MIT |
 | 0025 | target/i386: keep the guest TSC continuous across a clock-domain change | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
@@ -49,7 +49,7 @@ QEMU 11.1.2 plus 124 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0041 | plugins: add qemu_plugin_tb_size and qemu_plugin_tb_get_insn_by_vaddr | [callbacks](../features.md#callbacks) | panda-re/qemu | GPL-2.0-or-later |
 | 0042 | panda: TCG core hooks | [callbacks](../features.md#callbacks) | panda-re/qemu | LGPL-2.1-or-later |
 | 0043 | panda: asid_changed on x86, arm and mips | [callbacks](../features.md#callbacks) | panda-re/qemu | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| 0044 | panda: guest_hypercall on the guest hypercall instruction | [hypercalls](../features.md#hypercalls) | new | GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT |
+| 0044 | target/arm/kvm: PANDA callbacks see arm64 KVM hypercalls as TCG's | [hypercalls](../features.md#hypercalls), [kvm](../features.md#kvm) | new | GPL-2.0-or-later |
 | 0045 | panda: panda_disable_tb_chaining turns TB chaining off | [callbacks](../features.md#callbacks) | new | LGPL-2.1-or-later |
 | 0046 | plugins: memory callbacks before the access | [callbacks](../features.md#callbacks) | panda-re/qemu | GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT |
 | 0047 | panda: before_find_fast before each TB lookup | [callbacks](../features.md#callbacks) | panda-re/qemu | LGPL-2.1-or-later |

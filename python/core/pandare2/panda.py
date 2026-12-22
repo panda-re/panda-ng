@@ -3396,8 +3396,8 @@ class Panda(TaintMixin):
 
         A callback panda-ng doesn't call (`pandare2.callbacks`: no call site, or aborts at
         registration) has a cb_XYZ that raises NotImplementedError, saying why. So does one that
-        only TCG calls (all but main_loop_wait, after_machine_init and after_loadvm,
-        `pandare2.callbacks.KVM`) on a Panda with accel="kvm".
+        only TCG calls (all but those in `pandare2.callbacks.KVM`: the main loop's, the snapshots'
+        and the hypercalls') on a Panda with accel="kvm".
         '''
         def missing(closed_cb_name, why):
             def f(*args, **kwargs):
@@ -4027,15 +4027,15 @@ class Panda(TaintMixin):
     def hypercall(self, magic, observe_only=False, mutates=None):
         '''
         Decorate a function to run when the guest makes the PANDA hypercall `magic` (an int or a
-        list of them): fun(cpu). Through the hypercaller plugin's guest_hypercall callback, so
-        TCG only: under accel="kvm" it raises NotImplementedError.
+        list of them): fun(cpu). Through the hypercaller plugin's guest_hypercall callback, under
+        TCG and KVM (on an arm64 KVM host the guest's kernel has to forward the instruction: see
+        docs/guides/kvm.md). It runs on the vCPU's thread; with several vCPUs, on several at once.
 
         During record/replay a handler must say what it does: observe_only=True, or mutates=True
         for one that writes the guest (through panda.guest, or the memory and register helpers,
         which use it). A recording logs a mutator's writes and replay repeats them without
         calling it.
         '''
-        self._needs_tcg("hypercall (hypercaller's guest_hypercall callback)")
         if observe_only and mutates:
             raise ValueError("hypercall: observe_only=True and mutates=True contradict each other")
         if not observe_only and not mutates and not self.libpanda.panda_guest_mutation_allowed():
@@ -4077,7 +4077,7 @@ class Panda(TaintMixin):
             raise ValueError(f"{fn!r} is not a function @panda.hypercall returned")
     
     def hypersyscall(self, name, on_enter=False, on_return=False, on_all=False, on_unknown=False, arg_filter=None, proc_filter=None):
-        self._needs_tcg("hypersyscall (hypersyscalls' hypercalls go through guest_hypercall)")
+        self._needs_tcg("hypersyscall")
 
         def decorator(fun):
             if on_all:

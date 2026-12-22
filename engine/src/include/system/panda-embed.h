@@ -39,17 +39,31 @@ void panda_set_kvm_hypercall_callback(panda_kvm_hypercall_cb_t cb);
  * declaration. Replay refuses it; PANDA observers use its checked registry. */
 bool panda_hypercall_replay_safe(Error **errp);
 /*
- * Whether panda_handle_guest_hypercall() would hand @nr to a callback.
+ * Whether panda_handle_guest_hypercall() would hand @nr to a consumer or a
+ * PANDA callback (guest_hypercall callbacks take every number).
  * Lets a hardware accelerator answer unwanted numbers without pulling the
  * vCPU state in first (arm64 KVM: ~330 ONE_REG ioctls each way).
  */
 bool panda_guest_hypercall_wanted(uint64_t nr);
 
+/*
+ * A guest hypercall, from any accelerator: offered to the consumer above, then
+ * to PANDA's guest_hypercall callbacks. true: answered, and the caller puts
+ * *@ret in the guest's return register; false: nobody took it. Under KVM a
+ * registered callback has the vCPU state synchronized first, and what it writes
+ * is pushed back at the next entry. Call it on the vCPU's thread.
+ */
 bool panda_handle_guest_hypercall(CPUState *cs, uint64_t nr,
                                   uint64_t a0, uint64_t a1,
                                   uint64_t a2, uint64_t a3,
                                   uint64_t a4, uint64_t a5,
                                   uint64_t *ret);
+
+/*
+ * A doorbell: hypercall @nr for the consumer only, without arguments, answer or
+ * vCPU registers (arm64 KVM's mailbox). PANDA callbacks don't see it.
+ */
+bool panda_handle_guest_doorbell(CPUState *cs, uint64_t nr);
 
 int panda_add_mmio_region(uint64_t base, uint64_t size,
                           const char *name,

@@ -114,7 +114,8 @@ bool panda_guest_hypercall_wanted(uint64_t nr)
 {
     return (panda_guest_hypercall_cb &&
             panda_guest_hypercall_registered(nr)) ||
-           panda_kvm_hypercall_cb;
+           panda_kvm_hypercall_cb ||
+           panda_guest_hypercall_callbacks_enabled();
 }
 
 static bool panda_answer_guest_hypercall(CPUState *cs, uint64_t nr,
@@ -139,8 +140,14 @@ static bool panda_answer_guest_hypercall(CPUState *cs, uint64_t nr,
 }
 
 /*
+ * Every guest hypercall, TCG's and KVM's: the embedding API's consumer first,
+ * then PANDA's guest_hypercall callbacks. A callback sets the guest's registers
+ * itself, so *ret is then the return register as it left it, and the caller
+ * writes back the same value.
+ *
  * Every call is one hypercall event while recording, answered or not, so
- * replay reads the answer without knowing which consumers the recording had.
+ * replay reads the answer without knowing which consumers the recording had;
+ * one the consumer declined is a second event, the callbacks'.
  * Observers (observe-only guest_hypercall, after_guest_hypercall) see every
  * call, in all modes: in replay the answer they get is the logged one.
  */
@@ -165,8 +172,18 @@ bool panda_handle_guest_hypercall(CPUState *cs, uint64_t nr,
                                                ret);
         replay_guest_write_end(cs, handled, handled ? *ret : 0);
     }
-    panda_guest_hypercall_embedder_done(cs, handled, handled ? *ret : 0);
-    return handled;
+    if (handled) {
+        panda_guest_hypercall_embedder_done(cs, *ret);
+        return true;
+    }
+    return panda_callbacks_guest_hypercall(cs, ret);
+}
+
+bool panda_handle_guest_doorbell(CPUState *cs, uint64_t nr)
+{
+    uint64_t ret = 0;
+
+    return panda_answer_guest_hypercall(cs, nr, 0, 0, 0, 0, 0, 0, &ret);
 }
 
 static uint64_t panda_mmio_read(void *opaque, hwaddr addr, unsigned size)

@@ -30,13 +30,13 @@ NO_CALL_SITE = {
 }
 
 # The callbacks that fire under KVM (Panda(accel="kvm")): the ones the main loop and snapshots
-# call. Every other callback that fires is called from TCG, while it translates or runs guest
-# code: the block, instruction and memory callbacks, asid_changed (from the TCG helpers that write
-# CR3/TTBR/satp/EntryHi), before_handle_exception (TCG's cpu loop) and guest_hypercall (the TCG
-# hypercall helpers and the PC's port 0x88, which KVM's exit handler serves itself: patches 0009,
-# 0022 and 0044 hand a KVM hypercall to the embedding API's consumers only). Under KVM, registering one of
-# those raises NotImplementedError.
-KVM = {"main_loop_wait", "after_machine_init", "after_loadvm"}
+# call, and the hypercall ones (KVM's exit handler and the TCG helpers call the same
+# panda_handle_guest_hypercall: engine patches 0003-0009, 0022 and 0044). Every other callback that
+# fires is called from TCG, while it translates or runs guest code: the block, instruction and memory
+# callbacks, asid_changed (from the TCG helpers that write CR3/TTBR/satp/EntryHi) and
+# before_handle_exception (TCG's cpu loop). Under KVM, registering one of those raises
+# NotImplementedError.
+KVM = {"main_loop_wait", "after_machine_init", "after_loadvm", "guest_hypercall", "after_guest_hypercall"}
 
 # Callbacks that return the index they were given to leave it alone: after a Python exception
 # their wrapper returns that, not 0 (0 is a different exception, which QEMU may abort on).

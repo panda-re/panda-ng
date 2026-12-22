@@ -37,5 +37,6 @@ PANDAENDCOMMENT */
 // }
 
 void helper_panda_guest_hypercall(void) {
-    panda_callbacks_guest_hypercall(current_cpu);
+    uint64_t ret;
+    panda_callbacks_guest_hypercall(current_cpu, &ret);
 }

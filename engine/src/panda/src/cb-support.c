@@ -19,7 +19,7 @@
 #include "panda/panda_api.h"
 #include "system/replay.h"
 #include "system/replay-effect.h"
-#include "system/tcg.h"
+#include "system/hw_accel.h"
 
 #define PCB(name) panda_callbacks_ ## name
 
@@ -370,9 +370,13 @@ void panda_guest_hypercall_begin(CPUState *cpu, uint64_t nr, const uint64_t args
 {
     guest_hypercall_now.observed = false;
     guest_hypercall_now.active = false;
-    if (!tcg_enabled()) {
-        return;     /* neither callback is admitted under KVM */
+    if (panda_cbs[PANDA_CB_GUEST_HYPERCALL] == NULL &&
+        panda_cbs[PANDA_CB_AFTER_GUEST_HYPERCALL] == NULL) {
+        return;
     }
+    /* Callbacks read and write env: under KVM pull it in, and leave the vCPU marked dirty so the
+     * next entry pushes it back. Nothing to do under TCG. */
+    cpu_synchronize_state(cpu);
     if (panda_cbs[PANDA_CB_GUEST_HYPERCALL] != NULL) {
         /* every hypercall, the embedder's too, as the guest made it */
         guest_hypercall_run(cpu, true);
@@ -419,20 +423,22 @@ static void guest_hypercall_finish(CPUState *cpu, panda_hypercall_answerer answe
     }
 }
 
-void panda_guest_hypercall_embedder_done(CPUState *cpu, bool handled, uint64_t ret)
+void panda_guest_hypercall_embedder_done(CPUState *cpu, uint64_t ret)
 {
-    if (handled) {
-        guest_hypercall_finish(cpu, PANDA_HYPERCALL_EMBEDDER, ret);
-    } else if (!tcg_enabled()) {
-        guest_hypercall_finish(cpu, PANDA_HYPERCALL_UNANSWERED, 0);
-    }
-    /* else panda_callbacks_guest_hypercall() follows and finishes it */
+    guest_hypercall_finish(cpu, PANDA_HYPERCALL_EMBEDDER, ret);
 }
 
-static void guest_hypercall_done(CPUState *env, bool handled)
+static bool guest_hypercall_enabled(panda_cb_type type)
 {
-    guest_hypercall_finish(env, handled ? PANDA_HYPERCALL_PLUGIN : PANDA_HYPERCALL_UNANSWERED,
-                           handled ? (uint64_t)panda_get_retval(env) : 0);
+    panda_cb_list *plist = qatomic_read(&panda_cbs[type]);
+
+    return plist != NULL && (plist->enabled || panda_cb_next_enabled(plist) != NULL);
+}
+
+bool panda_guest_hypercall_callbacks_enabled(void)
+{
+    return guest_hypercall_enabled(PANDA_CB_GUEST_HYPERCALL) ||
+           guest_hypercall_enabled(PANDA_CB_AFTER_GUEST_HYPERCALL);
 }
 
 /*
@@ -441,9 +447,9 @@ static void guest_hypercall_done(CPUState *env, bool handled)
  * then logs the mutators' answer as one hypercall event, and replay applies that answer
  * without running them (replay-effect.h).
  */
-bool panda_callbacks_guest_hypercall(CPUState *env)
+bool panda_callbacks_guest_hypercall(CPUState *env, uint64_t *ret)
 {
-    uint64_t ret;
+    uint64_t logged;
     bool handled;
 
     if (!guest_hypercall_now.observed) {
@@ -453,14 +459,18 @@ bool panda_callbacks_guest_hypercall(CPUState *env)
     if (replay_mode == REPLAY_MODE_NONE) {
         handled = guest_hypercall_run(env, false);
     } else if (replay_mode == REPLAY_MODE_PLAY) {
-        handled = replay_guest_write_replay(env, REPLAY_GUEST_SITE_HYPERCALL, &ret);
+        handled = replay_guest_write_replay(env, REPLAY_GUEST_SITE_HYPERCALL, &logged);
     } else if (!replay_guest_write_begin(env, REPLAY_GUEST_SITE_HYPERCALL)) {
         handled = guest_hypercall_run(env, false);
     } else {
         handled = guest_hypercall_run(env, false);
         replay_guest_write_end(env, handled, 0);
     }
-    guest_hypercall_done(env, handled);
+    if (handled) {
+        *ret = panda_get_retval(env);   /* the plugin set it, or replay repeated its writes */
+    }
+    guest_hypercall_finish(env, handled ? PANDA_HYPERCALL_PLUGIN : PANDA_HYPERCALL_UNANSWERED,
+                           handled ? *ret : 0);
     return handled;
 }
 

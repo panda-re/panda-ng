@@ -2,8 +2,8 @@
 breakpoints (address hooks, TCG only) refuse.
 
 Run: panda-python tests/pydbg_kvm.py <images>/busybox-x86_64.json
-(a tests/testmachine.py machine's kernel and initramfs, booted with accel="kvm": the agent's
-hypercalls need TCG, so no snapshot and no agent; needs /dev/kvm). The guest part runs in a child
+(a tests/testmachine.py machine's kernel and initramfs, booted with accel="kvm": the
+machine's snapshot is TCG's, and the test doesn't need the agent; needs /dev/kvm). The guest part runs in a child
 process, so a crash or hang is a failed check, not a lost test. The child prints one DBGKVM line
 per step; the checks read them.
 - breakpoint(): raises NotImplementedError;

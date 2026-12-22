@@ -21,7 +21,9 @@
 typedef unsigned long long u64;
 typedef unsigned int u32;
 
+#ifndef MAGIC_AGENT     /* hcall.c: a variable */
 #define MAGIC_AGENT 0x50416774
+#endif
 
 #if defined(__x86_64__)
 #define NR_read 0
