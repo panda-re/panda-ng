@@ -142,6 +142,12 @@ bool panda_handle_qmp(const char *command, const char *args, char **result);
  * payload is reported on stderr and the event dropped. The events have no QAPI
  * schema entry, so they are never rate-limited, and a name can collide with a
  * built-in event (STOP, RESET, ...).
+ *
+ * Order: every client gets these events in one order, the order in which the
+ * calls queued them. Events from one thread arrive in the order it emitted
+ * them, and if one call returns before another starts, on any thread, its event
+ * arrives first. Nothing is guaranteed relative to QEMU's own events, nor that
+ * an event emitted as the VM shuts down is still sent.
  */
 void panda_qmp_emit_event(const char *name, const char *data_json);
 

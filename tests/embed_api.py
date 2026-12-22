@@ -16,7 +16,8 @@ tests/programs/embed.c, which talks to the host through PANDA hypercalls:
 - snapshots: panda_schedule_snapshot() saves, the guest changes memory, a scheduled load brings
   the saved memory back (the guest sees its counter as at the save);
 - QMP events: panda_qmp_emit_event() reaches a QMP client on a -qmp socket, with its data; a
-  payload that is not a JSON object is dropped;
+  payload that is not a JSON object is dropped; bursts from the vCPU thread and from two host
+  threads at once all arrive, each thread's events in the order it emitted them;
 - the end of a run: qemu_system_shutdown_request() from the callback ends qemu_main_loop().
 """
 import base64
@@ -42,6 +43,8 @@ REGVAL = 0x1234567890abcdef
 HELLO = b"embedding API, guest memory\0"
 ECHO = bytes(range(0x30, 0x40))
 NLOOP = 5000
+NBURST = 300            # QMP events emitted back to back by each of BURST_THREADS threads
+BURST_THREADS = 3       # the vCPU thread and two host threads
 MAX_RT_US = 500         # generous: a loaded CI runner, a Python callback
 SHUTDOWN_CAUSE_HOST_QMP_QUIT = 2
 TIMEOUT = 300
@@ -137,6 +140,12 @@ class Qmp(threading.Thread):
         with self.cv:
             return [e["event"] for e in self.events]
 
+    def burst(self):
+        """The burst's events, as (thread, number), in the order they arrived."""
+        with self.cv:
+            return [(e["data"]["thread"], e["data"]["n"]) for e in self.events
+                    if e["event"] == "PANDA_EMBED_BURST"]
+
 
 def main():
     image, work = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
@@ -195,6 +204,10 @@ def main():
             end()
             return 0
 
+    def emit_burst(thread):
+        for n in range(NBURST):
+            lib.panda_qmp_emit_event(b"PANDA_EMBED_BURST", b'{"thread": %d, "n": %d}' % (thread, n))
+
     def dispatch(cpu, nr, magic, op, x, y, z, ret):
         if nr != MAGIC_AGENT or magic != MAGIC_AGENT:
             return 1                                        # not ours: the engine goes on
@@ -246,9 +259,12 @@ def main():
             lib.panda_qmp_emit_event(b"PANDA_EMBED_TEST", b"[1, 2]")       # dropped: not an object
             lib.panda_qmp_emit_event(b"PANDA_EMBED_TEST", b'{"n": 7, "s": "ok"}')
             lib.panda_qmp_emit_event(b"PANDA_EMBED_TEST_EMPTY", ffi.NULL)
+            for t in range(1, BURST_THREADS):
+                threading.Thread(target=emit_burst, args=(t,), daemon=True).start()
+            emit_burst(0)
         elif op == 10:                                      # EVSEEN
             names = qmp.names()[st["ev_t"][1]:]
-            if "PANDA_EMBED_TEST_EMPTY" in names:
+            if "PANDA_EMBED_TEST_EMPTY" in names and names.count("PANDA_EMBED_BURST") >= NBURST * BURST_THREADS:
                 r = 1
             elif time.monotonic() - st["ev_t"][0] > 20:
                 r = 2
@@ -304,6 +320,16 @@ def main():
     C.check("QMP event without data", any(e["event"] == "PANDA_EMBED_TEST_EMPTY" and "data" not in e
                                           for e in evs), f"{evs}")
     C.check("a non-object payload is dropped", sum(e["event"] == "PANDA_EMBED_TEST" for e in evs) == 1, f"{evs}")
+    burst = qmp.burst()
+    C.check("every event of the bursts arrives once",
+            sorted(burst) == [(t, n) for t in range(BURST_THREADS) for n in range(NBURST)],
+            f"{len(burst)} events, {len(set(burst))} distinct, of {NBURST * BURST_THREADS}")
+    for t in range(BURST_THREADS):
+        got = [n for thread, n in burst if thread == t]
+        back = [(a, b) for a, b in zip(got, got[1:]) if b < a]
+        C.check(f"events of {'the vCPU thread' if t == 0 else f'host thread {t}'} arrive in order", not back,
+                f"{len(back)} of {len(got)} before an earlier one, first {back[:3]}")
+    progress(f"burst: {sum(a[0] != b[0] for a, b in zip(burst, burst[1:]))} switches between threads")
     sys.exit(C.report(f"embedding API on {arch}"))
 
 
