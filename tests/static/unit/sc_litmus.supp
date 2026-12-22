@@ -10,6 +10,3 @@
 race:sc_claim
 race:sc_find
 race:sc_child
-# The dlv pin (an evicted record's entry delivery is over): a relaxed store and load in the engine.
-# sc_litmus_pin.py runs without this line.
-race:evicted_ok
