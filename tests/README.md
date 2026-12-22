@@ -316,6 +316,12 @@ hashed, and shared-engine mappings must actually be observed in `/proc`. Reanaly
 evidence with `python3 -I tests/perf/analyze.py NEW_OUT`; contamination invalidates a campaign.
 There is no automatic performance verdict or mandatory shared-host timing threshold.
 
+`tests/perf/op_costs.py <images>/busybox-<arch>.json` (x86_64, aarch64) measures what one of each
+operation costs: hypercalls, registers, memory, OSI, callbacks, snapshots, injected system calls and
+the debugger's stops; `--full` adds record/replay and idle plugins. It uses the CPU time of the
+thread that does the work and prints medians with quartiles, so it is usable on a busy host for finding
+slow operations and for before/after numbers. It passes no verdict either.
+
 `perf/idlework.c` checks sort ordering/permutation, its VM against a scalar reference and a CRC
 known vector. `perf/mkinitrd.sh STATIC_BUSYBOX STATIC_IDLEWORK NEW_OUT.gz` packages separately
 prepared, static target-compatible inputs using cpio and gzip; it refuses existing output.
