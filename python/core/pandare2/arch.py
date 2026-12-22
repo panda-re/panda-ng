@@ -1203,6 +1203,9 @@ class X86_64Arch(PandaArch):
     def set_reg(self, cpu, reg, val):
         self.panda._check_guest_mutation("arch.set_reg", cpu)
         reg = reg.upper()
+        idx = self.registers.get(reg)
+        if idx is not None and reg[0] == 'R' and reg != 'RIP':      # a whole 64-bit register
+            return self._set_reg_val(cpu, idx, val)
         env = self._env_w(cpu)
 
         if reg in self.reg_names_mmr: 
