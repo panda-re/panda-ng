@@ -3,7 +3,7 @@
 Run: panda-python tests/perf/op_costs.py <images>/busybox-<arch>.json [--full] [--only calls,events] [--json OUT]
 (a tests/mkbusybox.py image, x86_64 or aarch64; the guest is a tests/testmachine.py machine)
 
-About a minute; --full adds the rr and idle phases and takes four. Each phase is a child process with a
+Under two minutes; --full adds the rr and idle phases and more repeats (about four). Each phase is a child process with a
 Panda of its own:
 - calls: operations called from Python on the vCPU's thread, in a hypercall handler with the agent's
   process current: registers, memory by size, read_str, OSI (when there is an ISF beside the kernel);
