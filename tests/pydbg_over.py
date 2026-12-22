@@ -1,6 +1,6 @@
 """panda.dbg.next() and finish(): step over and step out.
 
-Run: panda-python tests/pydbg_over.py <dir>/busybox-<arch>.json [--smp N]
+Run: panda-python tests/pydbg_over.py <dir>/busybox-<arch>.json [--smp N] [--intel]
 (an image from tests/mkbusybox.py; the machine is tests/testmachine.py's)
 
 tests/programs/stepover_<arch>.S runs as two processes with the same code and stack addresses:
@@ -12,6 +12,9 @@ tests/programs/stepover_<arch>.S runs as two processes with the same code and st
 - a function that does not return: a breakpoint in it, interrupt() and the timeout end next() and
   finish(), with the VM stopped, and nothing is left behind;
 - listeners get one event each way;
+- with arguments it runs two processes of two threads each, which move from vCPU to vCPU: next()
+  and finish() follow the thread, in user mode and in the kernel, and not the child of a vfork,
+  another thread, another process or another level of a recursion;
 - in the kernel's read entry: finish() goes to the return address the vCPU had at the entry,
   next() stays in the function until it returns;
 - the prompt's ni and finish.
@@ -33,8 +36,9 @@ from stepover_programs import PROGRAMS  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("image")
 ap.add_argument("--smp", type=int, default=1)
+ap.add_argument("--intel", action="store_true", help="x86_64: an Intel CPU, whose kernel has KPTI")
 opt = ap.parse_args()
-m = Machine(opt.image, smp=opt.smp)
+m = Machine(opt.image, smp=opt.smp, intel=opt.intel)
 arch = m.arch
 KSYM = {"x86_64": "__x64_sys_read", "aarch64": "__arm64_sys_read"}[arch]
 SP, WHO, ARG = {"x86_64": ("RSP", "R15", "RDI"), "aarch64": ("SP", "X28", "X0")}[arch]
@@ -48,7 +52,8 @@ def elf():
     return base64.b64decode(PROGRAMS[arch])
 
 
-NAMES = ("work work_end fact fact_ret tail tail_ret thunked thunked_ret spin spin_ret flag leaf").split()
+NAMES = ("work work_end fact fact_ret tail tail_ret thunked thunked_ret spin spin_ret flag leaf "
+         "mwork hop hop_in hop_ret vf_ret mwork_end").split()
 at = elf().index(b"STEPOVER") + 8
 L = {n: int.from_bytes(elf()[at + 8 * i:at + 8 * i + 8], "little") for i, n in enumerate(NAMES)}
 
@@ -192,6 +197,86 @@ def user(dbg):
     C.check("the guest runs on", rc == 0, o)
 
 
+def moving(dbg, ksym):
+    """Threads that go from vCPU to vCPU (mwork)."""
+    from pandare2.dbg import StopKind
+    agent.run(f"/tmp/stepover {' '.join(['x'] * opt.smp)} >/dev/null 2>&1 & sleep 0.3")
+    ret = {"x86_64": "RAX", "aarch64": "X0"}[arch]
+
+    def me(cpu):
+        return dbg.reg(WHO, cpu) == 1
+
+    def at(addr, cond=me, **where):
+        bp = dbg.breakpoint(addr, cond=cond, **(where or {"kernel": False}))
+        if dbg.stop_info:
+            dbg.cont()
+        s = dbg.wait(30)
+        bp.delete()
+        return s
+    moved, wrong = 0, []
+    for turn in range(10):
+        s = at(L["mwork"])
+        if s is None:
+            C.check("stopped in mwork()", False, turn)
+            return
+        want = [i.addr for i in dbg.insns(L["mwork"], 20) if i.addr <= L["mwork_end"]]
+        sp, asid, got = dbg.reg(SP), panda.current_asid(dbg.cpu), [dbg.pc()]
+        while got[-1] != L["mwork_end"] and len(got) < len(want) + 3:
+            cpu = dbg.cpu
+            try:
+                s = dbg.next(timeout=10)
+            except TimeoutError as e:
+                wrong.append((turn, hex(got[-1]), str(e)))
+                break
+            got.append(s.pc)
+            moved += s.cpu != cpu
+            if s.kind is not StopKind.STEP or not me(s.cpu) or s.cpu != dbg.cpu or s.pc != dbg.pc() or \
+                    panda.current_asid(s.cpu) != asid or abs(dbg.reg(SP) - sp) > 16 or \
+                    s.pc == L["vf_ret"] and dbg.reg(ret) == 0:
+                wrong.append((turn, s, hex(dbg.reg(SP)), hex(sp), dbg.reg(ret)))
+        if got != want:
+            wrong.append((turn, [hex(p) for p in got], [hex(p) for p in want]))
+    C.check("next() follows its thread to other vCPUs, and no other", not wrong and
+            (moved >= 5 or opt.smp == 1), (moved, wrong[:4]))
+    moved, wrong = 0, []
+    for turn in range(10):
+        # the first hop() of a round, or the second or third level of its recursion
+        level = turn % 3
+        at(L["hop"], lambda cpu: me(cpu) and dbg.reg(ARG, cpu) & 0xffffffff == 2 - level)
+        sp, cpu = dbg.reg(SP), dbg.cpu
+        if turn % 2:
+            dbg.next(timeout=10)
+        try:
+            s = dbg.finish(timeout=20)
+        except TimeoutError as e:
+            wrong.append((turn, str(e)))
+            continue
+        moved += s.cpu != cpu
+        if s.pc != (L["hop_in"] if level else L["hop_ret"]) or s.kind is not StopKind.STEP or \
+                not me(s.cpu) or dbg.reg(SP) != sp + (arch == "x86_64") * 8:
+            wrong.append((turn, s, hex(dbg.reg(SP)), hex(sp)))
+    C.check("finish() follows its thread to other vCPUs", not wrong and (moved >= 5 or opt.smp == 1),
+            (moved, wrong[:4]))
+    # in the kernel: out of the system call's function, which moves the thread itself
+    moved, wrong = 0, []
+    for turn in range(6):
+        at(ksym, lambda cpu: True, kernel=True)
+        to, sp, cpu = returns_to(dbg), dbg.reg(SP), dbg.cpu
+        try:
+            s = dbg.finish(timeout=60)
+        except TimeoutError as e:
+            wrong.append((turn, str(e)))
+            continue
+        moved += s.cpu != cpu
+        if s.pc != to or s.kind is not StopKind.STEP or dbg.reg(SP) != sp + (arch == "x86_64") * 8:
+            wrong.append((turn, s, hex(to), hex(dbg.reg(SP)), hex(sp)))
+    C.check("finish() in the kernel follows its thread", not wrong and (moved or opt.smp == 1),
+            (moved, wrong[:4]))
+    dbg.cont()
+    rc, o = agent.run("killall stepover")
+    C.check("the guest runs on after the moving threads", rc == 0, o)
+
+
 def kernel(dbg, ksym):
     from pandare2.dbg import StopKind
     for steps in (0, 1, 12):
@@ -238,8 +323,12 @@ def drive():
     try:
         m.revert(panda, agent)
         _, o = agent.run(f"grep ' {KSYM}$' /proc/kallsyms")
-        user(panda.dbg)
-        kernel(panda.dbg, int(o.split()[0], 16))
+        _, mover = agent.run(f"grep ' {KSYM.replace('read', 'sched_setaffinity')}$' /proc/kallsyms")
+        for part, args in ((user, ()), (moving, (int(mover.split()[0], 16),)),
+                           (kernel, (int(o.split()[0], 16),))):
+            t0 = time.monotonic()
+            part(panda.dbg, *args)
+            print(f"{part.__name__}: {time.monotonic() - t0:.1f} s", flush=True)
         rc, o = agent.run("echo alive")
         C.check("the guest is alive at the end", rc == 0 and b"alive" in o, o)
     except Exception:

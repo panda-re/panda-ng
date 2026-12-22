@@ -553,13 +553,14 @@ def session():
   that was not idle, if there is one. It also ends a `step(n)`, `next()` or `finish()` that
   another thread is in.
 - `next()` steps over: one instruction and all that it enters (a call, a system call, a page
-  fault, the wait for an interrupt), to a stop at the next instruction on the same vCPU with the
-  same stack pointer and, in user mode, the same address space. `finish()` steps out: it runs the
-  function's own instructions one at a time and steps over what they enter, until its return
+  fault, the wait for an interrupt), to a stop at the next instruction in the same guest thread
+  with the same stack pointer. It follows the thread to another vCPU, which `Stop.cpu` then is;
+  other threads and processes, a vfork's child and recursion do not end it. `finish()` steps out: it
+  runs the function's own instructions one at a time and steps over what they enter, until its return
   instruction, so it needs no symbols or frame pointers, but a long loop in the function is slow.
   Every vCPU runs while something is stepped over. A call that does not come back (`longjmp`,
-  `exit`, a thread that moves to another vCPU) ends neither: a breakpoint, `interrupt()` or
-  `timeout=` does. They work on x86_64, i386, aarch64 and arm, under TCG (`can_step_over`).
+  `exit`) ends neither: a breakpoint, `interrupt()` or `timeout=` does. They work on x86_64, i386,
+  aarch64 and arm, under TCG (`can_step_over`).
 - `wait(timeout)`, `step(n, cpu=None)`, `next()`, `finish()` and `cont()` block: call them from a thread of their own
   (`queue_blocking`, the REPL), never from a callback. `step` runs one vCPU with interrupts and
   timers held; `cont` first steps each vCPU stopped at a hook site over it, as gdb does. An idle
