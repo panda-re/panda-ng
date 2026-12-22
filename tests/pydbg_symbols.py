@@ -112,14 +112,16 @@ def gdb_frames(host):
     dbg = panda.dbg
     args = ["-ex", "set confirm off", "-ex", "set pagination off", "-ex", "set auto-load off",
             "-ex", f"set architecture {dict(x86_64='i386:x86-64', aarch64='aarch64')[arch]}",
-            "-ex", f"target remote {gdb_socket}"]
+            "-ex", f"target remote {gdb_socket}",
+            "-ex", f"thread {dbg.stop_info.cpu.cpu_index + 1}"]    # gdb starts at the first vCPU
     for i in dbg.symbols.images():
         if i.name in host:
             args += ["-ex", f"add-symbol-file {host[i.name]} -o {i.bias:#x}"]
-    run = subprocess.run([opt.gdb, "-nx", "-q", "-batch", *args, "-ex", "bt", "-ex", "disconnect"],
+    run = subprocess.run([opt.gdb, "-nx", "-q", "-batch", *args, "-ex", "echo BACKTRACE\\n", "-ex", "bt",
+                          "-ex", "disconnect"],
                          capture_output=True, text=True, timeout=120)
     out = []
-    for text in run.stdout.split("\n"):
+    for text in run.stdout.partition("BACKTRACE\n")[2].split("\n"):
         f = re.match(r"#\d+\s+(?:0x[0-9a-f]+ in )?([\w?]+) \(.*?\)(?: at .*:(\d+))?$", text)
         if f:
             out.append((f[1], int(f[2]) if f[2] else None))
