@@ -6,8 +6,9 @@ A Debug Adapter Protocol server on panda.dbg, for editors: dbg.serve_dap().
     panda.run()
 
 The editor attaches to the running script and debugs the whole guest: a thread is a vCPU, and a
-stop stops all of them. There are no symbols, so a call stack is one frame, the pc, and the editor
-works in its disassembly view. docs/guides/python.md has the editors' settings.
+stop stops all of them. Call stacks, source files and breakpoints on lines come from dbg.symbols
+(dapframes.py): where it has nothing, a call stack is one frame, the pc, and the editor works in its
+disassembly view. docs/guides/python.md has the editors' settings.
 
 A stop is a stop for the client whoever made it: its own breakpoints, a script's, dbg.stop() in a
 callback, or an attached gdb. When the client goes, by a disconnect or because the connection drops,
@@ -40,6 +41,7 @@ import sys
 import threading
 import time
 
+from . import dapframes
 from .dbg import StopKind   # everything else is on the Debugger, its public side only
 
 HEADER = re.compile(rb"Content-Length: (\d{1,8})\r\n\r\n")
@@ -459,15 +461,13 @@ class Session:
 
     def _stack_trace(self, req, args):
         self._stopped()
-        cpu = self._cpu(args.get("threadId"))
-        pc = self.dbg.pc(cpu)
-        mode = "kernel" if self.dbg.panda.in_kernel(cpu) else "user"
-        frame = {"id": cpu.cpu_index + 1, "name": f"{pc:#x} ({mode})", "line": 0, "column": 0,
-                 "instructionPointerReference": self._ref(pc, cpu)}
-        return {"stackFrames": [] if args.get("startFrame") else [frame], "totalFrames": 1}
+        return dapframes.stack_trace(self, self._cpu(args.get("threadId")), args)
 
     def _scopes(self, req, args):
         self._stopped()
+        outer = dapframes.frame(self, args.get("frameId"))
+        if outer:
+            return dapframes.scopes(outer[1], args["frameId"])
         cpu = self._cpu(args.get("frameId"))
         base = cpu.cpu_index * 16 + 1
         scopes = [{"name": f"Registers: {name}", "presentationHint": "registers", "expensive": False,
@@ -490,6 +490,9 @@ class Session:
 
     def _variables(self, req, args):
         self._stopped()
+        outer = dapframes.variables(self, args)
+        if outer:
+            return outer
         cpu, name, regs = self._group(args.get("variablesReference"))
         out = []
         if regs is None:
@@ -650,9 +653,7 @@ class Session:
         return cond
 
     def _set_breakpoints(self, req, args):
-        # editors send their source breakpoints to every session
-        return {"breakpoints": [{"verified": False, "message": "no source lines: set breakpoints in the "
-                                 "disassembly view"} for _ in args.get("breakpoints") or ()]}
+        return dapframes.set_breakpoints(self, args)
 
     def _set_exception_breakpoints(self, req, args):
         if args.get("filters") or args.get("filterOptions"):
@@ -739,6 +740,10 @@ class Session:
         if not isinstance(text, str):
             raise Refused("evaluate: no expression")
         frame = args.get("frameId")
+        if type(frame) is int and frame >= dapframes.FRAME:
+            if "$" in text or how == "hover":       # they would be the innermost frame's
+                raise Refused("only the top frame's registers can be used in an expression")
+            frame %= dapframes.FRAME
         if how == "hover":
             self._stopped()
             cpu = self._cpu(frame) if frame is not None else self.dbg.cpu
@@ -840,7 +845,7 @@ class Session:
         self._jobs.put(None)
         if dbg.ended:
             return
-        mine = list(self._breakpoints.values())
+        mine = list(self._breakpoints.values()) + dapframes.all_breakpoints(self)
         mine += [b for b in dbg.breakpoints if b.thread is self._worker and b not in mine]
         self._breakpoints = {}
         for b in mine:
