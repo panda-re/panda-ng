@@ -218,12 +218,13 @@ accel = ["TCG", "KVM"]
 summary = """
 Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
 (capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
-shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
+shorthand. A context view shows the registers (with what changed), the code around the pc and the
+stack at each stop; listeners, breakpoint ids and typed stop reasons serve other frontends. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
 interrupt, inspect, step and continue; breakpoints and stops from callbacks need TCG.
 """
 api = ["py:Panda.dbg", "c:panda_debug_stop", "c:panda_debug_step_cpu"]
 docs = ["docs/guides/python.md#debugging-pandadbg"]
-tests = ["tests/pydbg.py", "tests/pydbg_kvm.py"]
+tests = ["tests/pydbg.py", "tests/pydbg_context.py", "tests/pydbg_thumb.py", "tests/pydbg_kvm.py"]
 
 [[feature]]
 id = "hypercalls"

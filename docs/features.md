@@ -23,7 +23,7 @@ busybox guests for 13 arches, and `tests/run` runs any test on any arch its meta
 | [Operating system introspection](#osi) | supported | TCG | nightly: x86_64, aarch64, riscv64 | i386, arm, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [System calls](#syscalls) | supported | TCG | nightly: x86_64, aarch64, arm, riscv64, riscv32, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 | i386 |
 | [Address hooks](#hooks) | supported | TCG | PR: x86_64, aarch64; nightly: riscv64 | i386, arm, mips, mipsel, mips64, mips64el, ppc, ppc64, loongarch64 |
-| [In-process debugger (panda.dbg)](#debugger) | experimental | TCG, KVM | **none** | x86_64, aarch64 |
+| [In-process debugger (panda.dbg)](#debugger) | experimental | TCG, KVM | **none** | x86_64, aarch64, arm |
 | [Guest hypercalls](#hypercalls) | supported | TCG, KVM | nightly: x86_64, aarch64, riscv64 | arm, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64 |
 | [Record and replay](#record-replay) | supported | TCG | nightly: x86_64, aarch64, riscv64 | - |
 | [Recorded analysis RAM and register effects](#recorded-ram-effects) | experimental | TCG | static checks | x86_64 |
@@ -291,7 +291,8 @@ Run a callback when the guest reaches an address, optionally only in one address
 
 Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
 (capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
-shorthand. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
+shorthand. A context view shows the registers (with what changed), the code around the pc and the
+stack at each stop; listeners, breakpoint ids and typed stop reasons serve other frontends. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
 interrupt, inspect, step and continue; breakpoints and stops from callbacks need TCG.
 
 **Use it:** `Panda.dbg`, `panda_debug_stop`, `panda_debug_step_cpu`
@@ -301,6 +302,8 @@ interrupt, inspect, step and continue; breakpoints and stops from callbacks need
 **Tests:**
 
 - `tests/pydbg.py`: by hand on x86_64, aarch64
+- `tests/pydbg_context.py`: by hand on x86_64, aarch64
+- `tests/pydbg_thumb.py`: by hand on arm
 - `tests/pydbg_kvm.py`: by hand on x86_64
 
 

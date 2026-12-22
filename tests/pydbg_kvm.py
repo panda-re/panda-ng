@@ -10,6 +10,7 @@ per step; the checks read them.
 - interrupt() twice, a few seconds apart: each a debug stop with reason "interrupt", the registers
   the state KVM holds, synchronized at the stop (not the reset state);
 - read() at pc: the code bytes (not all zero);
+- context_text(): every section of the view;
 - step(): moves pc (reason "step") or raises RuntimeError naming KVM;
 - cont(): the guest runs on (a later interrupt stops it again at a fresh state).
 """
@@ -69,6 +70,10 @@ def child():
                     break
                 r = dbg.regs()
                 say(f"stop{i} reason={s.reason} pc={s.pc:#x} rsp={r['RSP']:#x}")
+                v = dbg.context_text()
+                say(f"view{i} kind={s.kind.value} sections={v.count('--- ')} "
+                    f"unavailable={v.count('unavailable')} here={v.count('=> ')} "
+                    f"flags={dbg.reg('RFLAGS'):#x}")
                 code = dbg.read(s.pc, 16)
                 say(f"code{i} {code.hex()}")
                 try:
@@ -126,6 +131,9 @@ for i in range(2):
     # reset vector with a zero stack: the registers are KVM's, synchronized at the stop
     C.check(f"interrupt {i}: registers are the vCPU's (not the reset state)",
             pc not in (0, 0xfff0) and rsp != 0, st)
+    v = lines.get(f"view{i}", "")
+    C.check(f"interrupt {i}: the context view, whole", "kind=interrupt sections=3 unavailable=0 here=1"
+            in v, v)
     code = lines.get(f"code{i}", "")
     C.check(f"interrupt {i}: read() at pc returns the code", bool(re.search(r"[1-9a-f]", code.split()[-1]))
             if code else False, code)
