@@ -290,14 +290,15 @@ Run a callback when the guest reaches an address, optionally only in one address
 ## In-process debugger (panda.dbg)
 
 Stop the VM from a breakpoint or any callback, read registers and memory in-process, disassemble
-(capstone), step one vCPU and continue, from a script or an interactive prompt with gdb-style
+(capstone), step one vCPU, step over and out, and continue, from a script or an interactive prompt with gdb-style
 shorthand. A context view shows the registers (with what changed), the code around the pc and the
-stack at each stop; listeners, breakpoint ids and typed stop reasons serve other frontends. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
-interrupt, inspect, step and continue; breakpoints and stops from callbacks need TCG.
+stack at each stop; listeners, breakpoint ids and typed stop reasons serve other frontends, and `serve_dap()` is one: a Debug Adapter Protocol
+server, for attaching an editor. The stop is QEMU's debug stop, so a gdb attached with -gdb sees it too. Under KVM:
+interrupt, inspect, step and continue; breakpoints, stepping over and out, and stops from callbacks need TCG.
 
 **Use it:** `Panda.dbg`, `panda_debug_stop`, `panda_debug_step_cpu`
 
-**Docs:** [docs/guides/python.md#debugging-pandadbg](guides/python.md#debugging-pandadbg)
+**Docs:** [docs/guides/python.md#debugging-pandadbg](guides/python.md#debugging-pandadbg), [docs/guides/python.md#from-an-editor-the-debug-adapter-protocol](guides/python.md#from-an-editor-the-debug-adapter-protocol)
 
 **Tests:**
 
@@ -305,6 +306,8 @@ interrupt, inspect, step and continue; breakpoints and stops from callbacks need
 - `tests/pydbg_context.py`: by hand on x86_64, aarch64
 - `tests/pydbg_thumb.py`: by hand on arm
 - `tests/pydbg_kvm.py`: by hand on x86_64
+- `tests/pydbg_over.py`: by hand on x86_64, aarch64
+- `tests/pydbg_dap.py`: by hand on x86_64, aarch64
 
 
 <a id="hypercalls"></a>
