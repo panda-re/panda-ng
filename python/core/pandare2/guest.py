@@ -54,6 +54,7 @@ class Guest:
     def __init__(self, panda):
         self._panda = panda
         self._members = {}      # struct or union ctype: {member: cffi field}
+        self._arrays = {}       # (field, ...): (offset in env, length, item size, pointer to item type)
         self._reg_numbers = {}  # (vCPU, gdb XML name): (number, size), fixed once the vCPU exists
 
     def _members_of(self, ctype):
@@ -157,6 +158,28 @@ class Guest:
         self._check(self._panda.libpanda.panda_guest_write_env_path(cpu, derefs, len(path), offset,
                                                                     data, len(data)),
                     f"guest.write_env(path={list(path)}, offset={offset})")
+
+    def _set_env_item(self, cpu, fields, index, value):
+        '''
+        env(cpu).<fields>[index] = value for an array inside env itself, such as the general
+        registers (fields=("regs",)): the same write, with the array's place worked out once.
+        '''
+        ffi = self._panda.ffi
+        array = self._arrays.get(fields)
+        if array is None:
+            view = self.env(cpu)
+            for name in fields:
+                view = getattr(view, name)
+            if not isinstance(view, _View) or view._path or view._ctype.kind != 'array' or \
+                    _kind(view._ctype.item) != 'primitive':
+                raise GuestWriteInvalid("guest.env", 2, f"env.{'.'.join(fields)} is not an array of env's")
+            item = view._ctype.item
+            array = self._arrays[fields] = (view._offset, view._ctype.length, ffi.sizeof(item),
+                                            ffi.typeof(f"{item.cname} *"))
+        offset, length, size, pointer = array
+        if not 0 <= index < length:
+            raise IndexError(f"env.{'.'.join(fields)}: index {index}")
+        self.write_env(cpu, offset + index * size, ffi.buffer(ffi.new(pointer, value)))
 
     def env_sync(self, cpu):
         '''Recompute what the target derives from env (arm hflags) and flush the TLB.'''

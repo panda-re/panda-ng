@@ -425,7 +425,7 @@ class ArmArch(PandaArch):
         Set an arm register
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).regs[reg] = val
+        self.panda.guest._set_env_item(cpu, ("regs",), reg, val)
 
     def get_return_value(self, cpu):
         '''
@@ -544,7 +544,7 @@ class Aarch64Arch(PandaArch):
         Set an aarch64 register
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).xregs[reg] = val
+        self.panda.guest._set_env_item(cpu, ("xregs",), reg, val)
 
     def get_return_value(self, cpu):
         '''
@@ -621,7 +621,7 @@ class Loongarch64(PandaArch):
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
         if reg in self.registers:
-            self._env_w(cpu).gpr[self.registers[reg]] = val
+            self.panda.guest._set_env_item(cpu, ("gpr",), self.registers[reg], val)
         else:
             raise ValueError(f"Invalid register name {reg}")
 
@@ -694,7 +694,7 @@ class Riscv64Arch(PandaArch):
         Set a RISC-V register value
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).gpr[reg] = val
+        self.panda.guest._set_env_item(cpu, ("gpr",), reg, val)
     
     def get_return_value(self, cpu):
         '''
@@ -832,7 +832,7 @@ class MipsArch(PandaArch):
         Set a mips register
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).active_tc.gpr[reg] = val
+        self.panda.guest._set_env_item(cpu, ("active_tc", "gpr",), reg, val)
 
     def get_return_value(self, cpu, convention='default'):
         '''
@@ -947,7 +947,7 @@ class PowerPCArch(PandaArch):
         Set an ppc register
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).gpr[reg] = val
+        self.panda.guest._set_env_item(cpu, ("gpr",), reg, val)
 
     def get_reg(self, cpu, reg):
 
@@ -1113,7 +1113,7 @@ class X86_64Arch(PandaArch):
         Set an x86_64 register
         '''
         self.panda._check_guest_mutation("arch._set_reg_val", cpu)
-        self._env_w(cpu).regs[reg] = val
+        self.panda.guest._set_env_item(cpu, ("regs",), reg, val)
 
     def get_return_value(self, cpu):
         '''

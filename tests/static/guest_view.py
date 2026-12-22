@@ -102,6 +102,24 @@ class GuestView(unittest.TestCase):
             ([], offsetof(self.ffi, 'u', 'wide'), (2**40).to_bytes(8, 'little')),
         ])
 
+    def test_set_env_item_is_the_views_write(self):
+        g = guest.Guest(self.panda)
+        for fields, array in ((("regs",), self.env.regs), (("cp15", "ttbr0_el"), self.env.cp15.ttbr0_el)):
+            for value in (0, 0x1234, 2**32 - 1):
+                del self.calls[:]
+                array[2] = value
+                g._set_env_item("cpu", fields, 2, value)
+                self.assertEqual(self.calls[0], self.calls[1])
+            for index, value, error in ((99, 1, IndexError), (-1, 1, IndexError), (0, -1, OverflowError),
+                                        (0, 2**64, OverflowError), (0, "x", TypeError)):
+                with self.assertRaises(error):
+                    array[index] = value
+                with self.assertRaises(error):
+                    g._set_env_item("cpu", fields, index, value)
+        for fields in (("cp15",), ("u", "wide"), ("pmsav7", "drbar"), ("inner", "a")):
+            with self.assertRaises(guest.GuestWriteInvalid):
+                g._set_env_item("cpu", fields, 0, 1)
+
     def test_reads_pass_through(self):
         self.assertEqual(self.env.regs[2], 0x22)
         self.assertEqual(self.env.pmsav7.drbar[5], 5)
