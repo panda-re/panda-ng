@@ -193,13 +193,15 @@ uint64_t sc_arg_mem(ScAbi *A, CPUArchState *env, unsigned r, unsigned off)
     return n == 4 ? le32_to_cpu((uint32_t)v) : le64_to_cpu(v);
 }
 
-/* A record another vCPU's entry delivery may still be writing: not to be evicted */
+/* A record another vCPU's entry delivery may still be writing: not to be evicted. The acquire
+ * pairs with the release store of the vCPU's next pin: once the pin has moved on, that
+ * delivery's writes are ordered before the evictor's. */
 static bool sc_pinned(ScState *P, const ScRec *r, int self)
 {
     unsigned n = current_machine ? current_machine->smp.max_cpus : SC_VCPUS;
 
     for (unsigned c = 0; c < n && c < SC_VCPUS; c++) {
-        if (c != (unsigned)self && qatomic_read(&P->v[c].dlv) == r) {
+        if (c != (unsigned)self && qatomic_load_acquire(&P->v[c].dlv) == r) {
             return true;
         }
     }
@@ -353,13 +355,22 @@ static int sc_claim(ScState *P, CPUState *cpu, unsigned s, uint64_t tb, uint64_t
             }
         } else if (victim >= 0) {
             ScRec *r = sc_rec(P, s, victim);
-            uint64_t id = r->c.id;
 
-            if (qatomic_cmpxchg(&T[victim], vt, tag | SC_BUSY) == vt) {
+            if (qatomic_cmpxchg(&T[victim], vt, vt | SC_BUSY) == vt) {
+                /*
+                 * The owner may have returned and entered again since the tag was read: the same
+                 * key and depth give the same tag, so the CAS doesn't show it. The new call's
+                 * pin was set before its tag, so it is seen here; then the record is given back.
+                 */
+                if (sc_pinned(P, r, cpu->cpu_index)) {
+                    qatomic_store_release(&T[victim], vt);
+                    continue;
+                }
                 v->st.evicted++;                /* taken over: the count is unchanged */
                 if (r->rflags & SC_W_CHILD) {
-                    sc_watch_del(P, r, id);
+                    sc_watch_del(P, r, r->c.id);
                 }
+                qatomic_set(&T[victim], tag | SC_BUSY);
                 return SC_CLAIM(victim, depth << 1);
             }
         } else {
@@ -441,18 +452,22 @@ static bool sc_keep_late(ScState *P, CPUState *cpu, CPUArchState *env, ScAbi *A,
     return true;
 }
 
-/* Pop a published record of this vCPU's task (the entry's consumer said NOKEEP) */
+static bool sc_take(ScState *P, unsigned s, unsigned w, uint64_t t);
+
+/* Pop a published record of this vCPU's task (the entry's consumer said NOKEEP). Another vCPU
+ * may hold BUSY for a moment (a child's copy, or an evictor that finds the record pinned). */
 static void sc_unkeep(ScState *P, ScRec *r)
 {
     unsigned s, w;
     uint64_t t;
 
     sc_where(P, r, &s, &w);
-    t = qatomic_read(&P->sets[s].tag[w]);
+    t = qatomic_read(&P->sets[s].tag[w]) & ~SC_BUSY;
     if (r->rflags & SC_W_CHILD) {
         sc_watch_del(P, r, r->c.id);
     }
-    if (t && !(t & SC_BUSY) && qatomic_cmpxchg(&P->sets[s].tag[w], t, 0) == t) {
+    if (t && sc_take(P, s, w, t)) {
+        qatomic_store_release(&P->sets[s].tag[w], 0);
         qatomic_dec(&P->sets[s].cnt);
     }
 }
@@ -471,7 +486,7 @@ void panda_syscall_keep(CPUState *cpu, PandaSyscallCall *c, bool keep)
 
         if (v->dlv == r) {              /* the record this vCPU's entry is delivering */
             sc_unkeep(P, r);
-            qatomic_set(&v->dlv, NULL);
+            qatomic_store_release(&v->dlv, NULL);
         }
     } else if (c == v->slot) {
         ScAbi *A = P->by_id[c->abi];
@@ -528,7 +543,7 @@ static void sc_enter(ScState *P, ScAbi *A, CPUState *cpu, CPUArchState *env, uns
         if (r->rflags & SC_W_CHILD) {
             sc_watch_add(P, r, env);
         }
-        qatomic_set(&v->dlv, r);
+        qatomic_store_release(&v->dlv, r);
         qatomic_store_release(&P->sets[s].tag[cl & 0xff], tag);
         if (w & SC_W_ENTRY) {
             sc_deliver_entry(P->by_id[c->abi], cpu, c);
@@ -626,8 +641,8 @@ static int sc_find(ScState *P, unsigned s, uint64_t tb, uint64_t ka, uint64_t kb
     return best;
 }
 
-/* Claim record @w of set @s (tag @t without BUSY) for its owner: a child's copy may hold BUSY
- * for a moment. False if it is gone (evicted). */
+/* Claim record @w of set @s (tag @t without BUSY) for its owner: a child's copy or an evictor
+ * may hold BUSY for a moment. False if it is gone (evicted). */
 static bool sc_take(ScState *P, unsigned s, unsigned w, uint64_t t)
 {
     uint64_t *T = &P->sets[s].tag[w];

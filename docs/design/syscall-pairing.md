@@ -297,7 +297,8 @@ interrupt taken just after one of those calls returns would otherwise end the wa
   before it reads a record it may pop.
 - A kept entry is published before its delivery (so that the delivery is a tail call). Each
   vCPU names the record it last kept, and other vCPUs do not evict it: at most one record per
-  vCPU, until that vCPU keeps another.
+  vCPU, until that vCPU keeps another. An evictor checks this again once it holds BUSY: the owner
+  may have returned and entered again meanwhile, with the same tag.
 - **Depth.** A key's records are numbered in the order they were kept (its newest has the
   highest depth, at most 63). A key whose depth reaches 63 (its calls evicted in turn while it
   kept making new ones) has its records renumbered from 1.
