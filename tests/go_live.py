@@ -15,9 +15,12 @@ Each step is a process of its own:
   live     loads that snapshot in an ordinary guest (Panda.go_live): the same registers and RAM as
            at the point; the interrupted command finishes with the recording's output; clocks,
            timers, disk, network, console and new processes work
-  rerec    goes live on the recordable machine, records from there (more disk I/O), and saves a
-           snapshot while recording; go_live() while recording must be refused
-  rereplay replays that recording to its end, past the instruction of the savevm
+  rerec    goes live on the recordable machine and records at once, in the middle of the command's
+           disk I/O; saves a snapshot while recording; go_live() while recording must be refused.
+           Then a second recording in the same process, begun while a loop writes to the disk
+  rereplay replays the first of these to its end, past the instruction of the savevm, then goes back
+           to that snapshot, which the recording made, and to the end again
+  third    replays the second one
 """
 import hashlib
 import json
@@ -192,34 +195,70 @@ def live(panda, seen, work):
                            "sha256sum /root/big; echo 3 > /proc/sys/vm/drop_caches; sha256sum /root/big; "
                            "cat /root/f", timeout=300).split()
         seen["net"] = run(f"bash -c 'exec 3<>/dev/tcp/10.0.2.2/{port}; echo hello >&3; cat <&3'", timeout=60)
+        seen["rtc_s"] = float(run("cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
         seen["process"] = run("sh -c 'echo child-$((6*7))'; dmesg | grep -ciE 'soft lockup|BUG:|rcu.*stall'")
+        panda.go_live("rr-first")       # where the recording began: at the prompt
+        seen["start"] = run("cat /root/f; echo start-$((6*7))")
         panda.end_analysis()
     panda.run()
 
 
 def rerec(panda, seen, work):
+    def end():
+        panda.end_record()
+        panda.wait_rr("off")
+
     @panda.queue_blocking
     def drive():
-        panda.go_live("point")
-        seen["finished"] = panda.serial_console.expect(timeout=120)
+        panda.go_live("point", cont=False)
         panda.record(f"{work}/second")
         panda.wait_rr("record")
-        seen["first_half"] = panda.run_serial_cmd("echo before-$((6*7))", timeout=600)
+        panda.run_monitor_cmd("cont")
+        seen["finished"] = panda.serial_console.expect(timeout=600)
         seen["go_live"] = refused(panda.go_live, "point")
         for _ in range(50):
-            seen["save"] = refused(panda.save_point, "in_recording")
+            panda.run_monitor_cmd("stop")
+            seen["at"], seen["save"] = panda.rr_get_guest_instr_count(), refused(panda.save_point, "in_recording")
+            panda.run_monitor_cmd("cont")
             if not seen["save"]:
                 break
             time.sleep(0.1)
         seen["output"] = panda.run_serial_cmd(AGAIN, timeout=600)
-        panda.end_record()
-        panda.wait_rr("off")
+        end()
+        panda.run_serial_cmd("while :; do echo busy >> /root/h; sync; done &")
+        time.sleep(1)
+        panda.record(f"{work}/third")
+        panda.wait_rr("record")
+        seen["third"] = panda.run_serial_cmd(AGAIN, timeout=600)
+        end()
         panda.end_analysis()
     panda.run()
 
 
-def rereplay(panda, seen, work):
+def rereplay(panda, seen, work, at):
+    @panda.queue_blocking
+    def drive():
+        for _ in range(6000):
+            if "again-42" in panda.replay_serial.decode(errors="replace"):
+                break
+            time.sleep(0.05)
+        panda.run_monitor_cmd("stop")
+        seen["before_seek"] = panda.rr_get_guest_instr_count()
+        seen["serial"] = panda.replay_serial.decode(errors="replace")
+        seen["seek"] = panda.run_monitor_cmd(f"replay_seek {at}", timeout=120)
+        for _ in range(600):
+            if "paused" in panda.run_monitor_cmd("info status"):
+                break
+            time.sleep(0.1)
+        seen["back"] = panda.rr_get_guest_instr_count()
+        panda.run_monitor_cmd("replay_delete_break")
+        panda.run_monitor_cmd("cont")
     panda.run_replay(f"{work}/second")
+    seen["after_seek"] = panda.replay_serial.decode(errors="replace")[len(seen["serial"]):]
+
+
+def third(panda, seen, work):
+    panda.run_replay(f"{work}/third")
     seen["serial"] = panda.replay_serial.decode(errors="replace")
 
 
@@ -228,12 +267,14 @@ def child(mode, image, work, out):
     seen = {}
     if mode in ("save", "many"):
         {"save": save, "many": many}[mode](panda, seen, work, json.load(open(f"{work}/record.json"))["syms"])
+    elif mode == "rereplay":
+        rereplay(panda, seen, work, json.load(open(f"{work}/rerec.json"))["at"])
     elif mode == "plain":
         count_exceptions(panda, seen)
         panda.run_replay(f"{work}/first")
         seen["serial"] = panda.replay_serial.decode(errors="replace")
     else:
-        {"record": record, "live": live, "rerec": rerec, "rereplay": rereplay}[mode](panda, seen, work)
+        {"record": record, "live": live, "rerec": rerec, "third": third}[mode](panda, seen, work)
     with open(out, "w") as f:
         json.dump(seen, f, indent=1)
 
@@ -242,7 +283,7 @@ def main():
     image = sys.argv[1]
     work = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="golive-")
     r = {}
-    for mode in ["record", "plain", "save", "many", "live", "rerec", "rereplay"]:
+    for mode in ["record", "plain", "save", "many", "live", "rerec", "rereplay", "third"]:
         out = os.path.join(work, mode + ".json")
         t = time.monotonic()
         try:
@@ -252,7 +293,7 @@ def main():
             rc = "timeout"
         r[mode] = json.load(open(out)) if rc == 0 and os.path.exists(out) else {}
         print(f"{mode}: rc={rc} {time.monotonic() - t:.1f}s", flush=True)
-    rec, plain, sav, mny, lv, again, last = r.values()
+    rec, plain, sav, mny, lv, again, last, busy = r.values()
 
     def near(x, y, slack):
         return x is not None and y is not None and abs(x - y) <= slack
@@ -287,8 +328,15 @@ def main():
         "new processes run, and the kernel has no complaint": lv.get("process", "").split() == ["child-42", "0"],
         "go_live while recording is refused": "recording" in (again.get("go_live") or ""),
         "a save while recording works": bool(again) and again.get("save", "") is None,
-        "a recording begun live from the point replays to its end":
-            "again-42" in again.get("output", "") and "again-42" in last.get("serial", ""),
+        "the hardware clock is right": near(lv.get("rtc_s"), 0, 1800),
+        "the recording's start snapshot goes live": "start-42" in lv.get("start", "") and "point" not in lv["start"],
+        "a recording begun live at the point, in the middle of disk I/O, replays to its end":
+            "recorded-42" in again.get("finished", "") and "again-42" in again.get("output", "") and
+            "again-42" in last.get("serial", ""),
+        "its replay goes back to the snapshot saved while recording, and to the same output again":
+            last.get("before_seek", 0) > last.get("back", -1) == again.get("at") and "again-42" in last["after_seek"],
+        "a second recording in that process, begun with the disk busy, replays to its end":
+            "again-42" in again.get("third", "") and "again-42" in busy.get("serial", ""),
     }
     for k, ok in checks.items():
         print(f"  {'PASS' if ok else 'FAIL'} {k}")
