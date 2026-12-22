@@ -41,14 +41,10 @@ KNOWN_OS = ['linux', 'windows_7', 'windows_xpsp2', 'windows_xpsp3', 'windows_200
 KNOWN_ARCH = {
     'x64': {
         'bits': 64,
-        'rt_callno_reg': 'env->regs[R_EAX]',    # register holding syscall number at runtime
-        'rt_sp_reg': 'env->regs[R_ESP]',        # register holding stack pointer at runtime
         'qemu_target': 'defined(TARGET_X86_64)',  # qemu target name for this arch - used in guards
     },
     'x86': {
         'bits': 32,
-        'rt_callno_reg': 'env->regs[R_EAX]',    # register holding syscall number at runtime
-        'rt_sp_reg': 'env->regs[R_ESP]',        # register holding stack pointer at runtime
         'qemu_target': 'defined(TARGET_I386) && !defined(TARGET_X86_64)',  # qemu target name for this arch - used in guards
         'boilerplate_target': 'defined(TARGET_I386)',
         'typedef_guard': 'defined(TARGET_I386)',
@@ -56,32 +52,22 @@ KNOWN_ARCH = {
     },
     'arm64': {
         'bits': 64,
-        'rt_callno_reg': 'env->xregs[8]',        # register holding syscall number at runtime (env->pc)
-        'rt_sp_reg': 'env->regs[31]',           # register holding stack pointer at runtime (env->sp)
         'qemu_target': 'defined(TARGET_ARM) && defined(TARGET_AARCH64)',   # qemu target name for this arch - used in guards
     },
     'riscv64': {
         'bits': 64,
-        'rt_callno_reg': 'env->gpr[17]',        # register holding syscall number at runtime (a7)
-        'rt_sp_reg': 'env->gpr[2]',             # register holding stack pointer at runtime (sp)
         'qemu_target': 'defined(TARGET_RISCV64)',   # qemu target name for this arch - used in guards
     },
     'riscv32': {
         'bits': 32,
-        'rt_callno_reg': 'env->gpr[17]',        # register holding syscall number at runtime (a7)
-        'rt_sp_reg': 'env->gpr[2]',             # register holding stack pointer at runtime (sp)
         'qemu_target': 'defined(TARGET_RISCV32)',   # qemu target name for this arch - used in guards
     },
     'loongarch64': {
         'bits': 64,
-        'rt_callno_reg': 'env->gpr[11]',        # register holding syscall number at runtime (a7)
-        'rt_sp_reg': 'env->gpr[3]',             # register holding stack pointer at runtime (sp)
         'qemu_target': 'defined(TARGET_LOONGARCH64)',   # qemu target name for this arch - used in guards
     },
     'arm': {
         'bits': 32,
-        'rt_callno_reg': 'env->regs[7]',        # register holding syscall number at runtime
-        'rt_sp_reg': 'env->regs[13]',           # register holding stack pointer at runtime
         'qemu_target': 'defined(TARGET_ARM) && !defined(TARGET_AARCH64)',   # qemu target name for this arch - used in guards
         'boilerplate_target': 'defined(TARGET_ARM)',
         'typedef_guard': 'defined(TARGET_ARM)',
@@ -89,15 +75,11 @@ KNOWN_ARCH = {
     },
     'mips64': {
         'bits': 64,
-        'rt_callno_reg': 'env->active_tc.gpr[2]', # register holding syscall number at runtime ($v0)
-        'rt_sp_reg': 'env->active_tc.gpr[29]',    # register holding stack pointer at runtime ($sp)
         'qemu_target': 'defined(TARGET_MIPS) && defined(TARGET_MIPS64)',    # qemu target name for this arch - used in guards
         'table_range': (5000, 5999),            # o32 and n32 are the mips and mips64n32 tables'
     },
     'mips64n32': {
         'bits': 32,
-        'rt_callno_reg': 'env->active_tc.gpr[2]', # register holding syscall number at runtime ($v0)
-        'rt_sp_reg': 'env->active_tc.gpr[29]',    # register holding stack pointer at runtime ($sp)
         'qemu_target': 'defined(TARGET_MIPS) && !defined(TARGET_MIPS64)',    # qemu target name for this arch - used in guards
         'runner_target': 'defined(TARGET_MIPS) && defined(TARGET_MIPS64)',    # alternative target if another arch could be used
         'boilerplate_target': '0',
@@ -106,8 +88,6 @@ KNOWN_ARCH = {
     },
     'mips': {
         'bits': 32,
-        'rt_callno_reg': 'env->active_tc.gpr[2]', # register holding syscall number at runtime ($v0)
-        'rt_sp_reg': 'env->active_tc.gpr[29]',    # register holding stack pointer at runtime ($sp)
         'qemu_target': 'defined(TARGET_MIPS) && !defined(TARGET_MIPS64)',    # qemu target name for this arch - used in guards
         'runner_target': 'defined(TARGET_MIPS)',    # alternative target if another arch could be used
         'table_range': (4000, 4999),
@@ -115,14 +95,10 @@ KNOWN_ARCH = {
     },
     'ppc64': {
         'bits': 64,
-        'rt_callno_reg': 'env->gpr[0]',         # register holding syscall number at runtime
-        'rt_sp_reg': 'env->gpr[1]',             # register holding stack pointer at runtime
         'qemu_target': 'defined(TARGET_PPC) && defined(TARGET_PPC64)',   # qemu target name for this arch - used in guards
     },
     'ppc': {
         'bits': 32,
-        'rt_callno_reg': 'env->gpr[0]',         # register holding syscall number at runtime
-        'rt_sp_reg': 'env->gpr[1]',             # register holding stack pointer at runtime
         'qemu_target': 'defined(TARGET_PPC) && !defined(TARGET_PPC64)',  # qemu target name for this arch - used in guards
         'boilerplate_target': 'defined(TARGET_PPC)',
         'typedef_guard': 'defined(TARGET_PPC)',
@@ -139,8 +115,6 @@ MAX_GENERIC_SYSCALL_ALT = 6000 # Compensate for MIPS ABI offsets
 # Generated files will contain definitions for multiple architectures in guarded #ifdef blocks.
 GENERATED_FILES = [
     ('syscalls_ext_typedefs.tpl', '.h'),
-    ('syscalls_numbers.tpl', '.h'),
-    ('syscalls_args.tpl', '.h'),
     ('syscall_names.tpl', '.h'),
     ('syscall_ppp_boilerplate_enter.tpl', '.cpp'),
     ('syscall_ppp_boilerplate_return.tpl', '.cpp'),
@@ -327,76 +301,6 @@ class Argument(object):
             return 'uint16_t'
         assert False, f'Unknown type for argument {self.name}: {self.type}'
 
-    def emit_local_declaration(self, ctxp, prefix, unused=True):
-        ''' Returns a snippet declaring a local variable for this
-            argument and assigning it from context pointer ctxp.
-        '''
-        if unused:
-            decl = '{2} UNUSED({0}{1})'.format(prefix, self.name, self.ctype)
-        else:
-            decl = '{2} {0}{1}'.format(prefix, self.name, self.ctype)
-        return '{1} = *({2} *)(({0})->args[{3}]);'.format(
-                ctxp, decl, self.ctype, self.no)
-
-    def emit_reference_declaration(self, ctxp, prefix, unused=True, const=False):
-        ''' Returns a snippet declaring a reference for this
-            argument and assigning it from context pointer ctxp.
-        '''
-        if unused:
-            decl = '{3}{2} &UNUSED({0}{1})'.format(
-                    prefix, self.name, self.ctype, 'const ' if const else '')
-        else:
-            decl = '{3}{2} &{0}{1}'.format(
-                    prefix, self.name, self.ctype, 'const ' if const else '')
-        return '{1} = *reinterpret_cast<{4}{2} *>(({0})->args[{3}]);'.format(
-                ctxp, decl, self.ctype, self.no, 'const ' if const else '')
-
-    def emit_temp_declaration(self):
-        ''' Returns a snippet declaring an appropriate temp
-            variable for this argument.
-        '''
-        return '{0} arg{1} = 0;'.format(self.ctype, self.no)
-
-    # no longer in use. see syscall.temp_assignments()
-    # def emit_temp_assignment(self):
-    #     ''' Returns a snippet declaring an appropriate temp
-    #         variable for this argument and assigning its
-    #         runtime value to it.
-    #     '''
-    #     ctype = self.ctype
-    #     ctype_bits = int(''.join(filter(str.isdigit, ctype)))
-    #     assert ctype_bits in [32, 64], 'Invalid number of bits for type %s' % ctype
-    #     ctype_get = 'get_%d' % ctype_bits if ctype.startswith('uint') else 'get_s%d' % ctype_bits
-    #     return '{0} arg{1} = {2}(cpu, {1});'.format(ctype, self.no, ctype_get)
-
-    def emit_memcpy_temp_to_ref(self):
-        ''' Returns a snippet that copies this argument from its
-            corresponding temp into a syscall context structure.
-            The syscall context is assumed to be a pointer.
-        '''
-        return 'memcpy(ctx.args[{0}], &arg{0}, sizeof({1}));'.format(self.no, self.ctype)
-
-    def emit_memcpy_ref_to_temp(self):
-        ''' Returns a snippet that copies this argument from
-            a syscall context structure into its corresponding temp.
-            The syscall context is assumed to be a pointer.
-        '''
-        return 'memcpy(&arg{0}, ctx.args[{0}], sizeof({1}));'.format(self.no, self.ctype)
-
-    def emit_memcpy_temp_to_ptr(self):
-        ''' Returns a snippet that copies this argument from its
-            corresponding temp into a syscall context structure.
-            The syscall context is assumed to be a pointer.
-        '''
-        return 'memcpy(&ctx->args[{0}], &arg{0}, sizeof({1}));'.format(self.no, self.ctype)
-
-    def emit_memcpy_ptr_to_temp(self):
-        ''' Returns a snippet that copies this argument from
-            a syscall context structure into its corresponding temp.
-            The syscall context is assumed to be a pointer.
-        '''
-        return 'memcpy(&arg{0}, ctx->args[{0}], sizeof({1}));'.format(self.no, self.ctype)
-
 class SysCallError(Exception):
     ''' Base error class for SysCall related errors.
     '''
@@ -417,9 +321,7 @@ class SysCall(object):
         # set properties inferred from prototype
         self.nos = [int(fields.group(1))] # "nos' is a list of syscall numbers, often 1 element
         self.generic = max(self.nos) <= max_generic_syscall
-        self.rettype = fields.group(2)
         self.name = fields.group(3)
-        self.args_raw = [[arg.strip() for arg in fields.group(4).split(',')]]
         self.target_context = target_context
 
         # set properties inferred from target context
@@ -431,7 +333,7 @@ class SysCall(object):
 
         # process raw args at construction
         self.args = []
-        for arg in self.args_raw[0]:
+        for arg in fields.group(4).split(','):
             try:
                 self.args.append(Argument(arg, argno=len(self.args), arch_bits=self.arch_bits))
             except EmptyArgumentError:
@@ -440,13 +342,6 @@ class SysCall(object):
 
     def __repr__(self):
         return '{0}{1}'.format(self.name, self.args)
-
-    @property
-    def cargs(self):
-        ''' Returns the system call arguments.
-            each argument passed to C++ and C callbacks (the actual variable name or data)
-        '''
-        return ', '.join(['cpu', 'pc'] + ['arg%d' % i for i in range(len(self.args))])
 
     @property
     def cargs_signature(self):
@@ -493,31 +388,6 @@ class SysCall(object):
 
     def slots_used(self):
         return max([slot + (2 if op == 'PAIR' else 1) for op, slot in self.kinds()], default=0)
-
-    def temp_assignments(self):
-        values = []
-        argnum, argpos = 0, 0
-        while argnum < len(self.args):
-            ctype = self.args[argnum].ctype
-            ctype_bits = int(''.join(filter(str.isdigit, ctype)))
-            assert ctype_bits in {32, 64}, f'Invalid number of bits for type {ctype}'
-            ctype_get = 'get_%d' % ctype_bits if ctype.startswith('uint') else 'get_s%d' % ctype_bits
-            if self.arch_bits == 32 and ctype in ['uint64_t', 'int64_t']:
-                if self.target_context['arch'] == 'arm' and argpos % 2 != 0:
-                    # in this case, a zero is placed in this register in 
-                    # in order to make 64-bit arguments aligned on even 
-                    # registers
-                    argpos += 1
-                values.append(
-                        f'{ctype} arg{argnum} = ({ctype})get_32(cpu, &ctx, {argpos+1}) << 32 | ({ctype})get_32(cpu, &ctx, {argpos});'
-                )
-                argpos += 2
-            else:
-                values.append(f'{ctype} arg{argnum} = {ctype_get}(cpu, &ctx, {argpos});')
-                argpos += 1
-            argnum += 1
-
-        return '\n\t\t'.join(values)
 
 
 ##############################################################################
@@ -570,10 +440,7 @@ if __name__ == '__main__':
         'syscalls': {target: [] for target in args.target}, # per target system call list
         'syscalls_arch': {arch: {} for arch in KNOWN_ARCH}, # per arch system call list
         'global_max_syscall_args': 0,
-        'global_max_syscall_no': 0,
-        'global_max_syscall_generic_no': 0,
         'global_max_slots': 0,
-        'tables': [],
     }
 
     # load extra target context
@@ -654,10 +521,6 @@ if __name__ == '__main__':
                 else:
                     # Already have a syscall object with this name and args, just add to nos
                     new_scs[(new_syscall.name, new_args)].nos.append(new_syscall.nos[0])
-                    # And add args in case they're different, just for good soucre comments
-                    this_args = new_syscall.args_raw[0]
-                    if this_args not in new_scs[(new_syscall.name, new_args)].args_raw:
-                        new_scs[(new_syscall.name, new_args)].args_raw.append(this_args)
 
         # Reformat into name: syscall mappings
         syscalls_to_write = {sc.name: sc for sc in syscalls}
@@ -672,13 +535,9 @@ if __name__ == '__main__':
             max(s.nos) for s in syscalls if s.generic
         )
 
-        # Update the global maximum number of arguments and system call number.
+        # Update the global maximum number of arguments.
         global_context['global_max_syscall_args'] = max(
                 global_context['global_max_syscall_args'], target_context['max_syscall_args'])
-        global_context['global_max_syscall_no'] = max(
-                global_context['global_max_syscall_no'], target_context['max_syscall_no'])
-        global_context['global_max_syscall_generic_no'] = max(
-                global_context['global_max_syscall_generic_no'], target_context['max_syscall_generic_no'])
 
         # Render the per-target table: per number, its arguments' kinds, flags and name.
         lo, hi = target_context['arch_conf'].get('table_range', (0, None))
@@ -699,7 +558,6 @@ if __name__ == '__main__':
         }
         global_context['global_max_slots'] = max(global_context['global_max_slots'],
                                                  target_context['table']['slots'])
-        global_context['tables'].append(f'{_os}_{_arch}')
         j2tpl = j2env.get_template('syscall_table.tpl')
         with open(os.path.join(args.outdir, f"{args.prefix}syscall_table_{_os}_{_arch}.cpp"), "w+") as of:
             logging.info("Writing %s", of.name)

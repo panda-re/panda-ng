@@ -5,19 +5,6 @@
 #define MAX_SYSCALL_GENERIC_NO 6470
 #define MAX_SYSCALL_ARGS 6
 
-#if !defined(__clang__) && __GNUC__ < 5
-#if 0
-	The system call arguments array has variable size.
-	This prevents initializing the whole syscall_info statically.
-	To solve this, we declare static variables for the arguments
-	array of all system calls and assign those instead.
-	***This solution may be gcc-specific!***
-
-	See: https://stackoverflow.com/a/24640918
-#endif
-#warning This file may require gcc-5 or later to be compiled.
-#endif
-
 static syscall_argtype_t argt_4000[] = {SYSCALL_ARG_U64, SYSCALL_ARG_U64, SYSCALL_ARG_U64, SYSCALL_ARG_U64};
 static uint8_t argsz_4000[] = {sizeof(uint64_t), sizeof(uint64_t), sizeof(uint64_t), sizeof(uint64_t)};
 static const char* const argn_4000[] = {"number", "arg1", "arg2", "arg3", 0};

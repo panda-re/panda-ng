@@ -67,6 +67,10 @@ numbers. `<binary> --bench idle|typed|all|context` times an entry and its return
 dispatch alone. `tests/syscall_truth.py` (with `SC2_MODE=all|typed`) and `tests/syscalls2_wants.py`
 test it on guests.
 
+`tests/static/syscalls2_dump.sh <output file>` prints every row of the generated tables and info for
+each of the 13 targets. Run it before and after a change to the generator or its inputs and diff the
+two files: that is the change's effect on the data.
+
 ## Extracting system call prototypes (Windows)
 
 The files used to generate the Windows prototype files are in the `scripts` folder:
