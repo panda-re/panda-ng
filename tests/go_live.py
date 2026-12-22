@@ -196,7 +196,8 @@ def live(panda, seen, work):
                            "sha256sum /root/big; echo 3 > /proc/sys/vm/drop_caches; sha256sum /root/big; "
                            "cat /root/f", timeout=300).split()
         seen["net"] = run(f"bash -c 'exec 3<>/dev/tcp/10.0.2.2/{port}; echo hello >&3; cat <&3'", timeout=60)
-        seen["rtc_s"] = float(run("cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
+        rtc = run("cat /sys/class/rtc/rtc0/since_epoch")       # debian's riscv64 kernel has none
+        seen["rtc_s"] = "none" if "No such file" in rtc else float(rtc) - time.time()
         seen["process"] = run("sh -c 'echo child-$((6*7))'; dmesg | grep -ciE 'soft lockup|BUG:|rcu.*stall'")
         panda.go_live("rr-first")       # where the recording began: at the prompt
         seen["start"] = run("cat /root/f; echo start-$((6*7))")
@@ -328,7 +329,8 @@ def main():
         "new processes run, and the kernel has no complaint": lv.get("process", "").split() == ["child-42", "0"],
         "go_live while recording is refused": "recording" in (again.get("go_live") or ""),
         "a save while recording works": bool(again) and again.get("save", "") is None,
-        "the hardware clock is right": near(lv.get("rtc_s"), 0, 1800),
+        "the hardware clock, if there is one, is right":
+            near(lv["rtc_s"], 0, 1800) if lv.get("rtc_s", "none") != "none" else bool(lv) and json.load(open(image))["arch"] == "riscv64",
         "the recording's start snapshot goes live": "start-42" in lv.get("start", "") and "point" not in lv["start"],
         "a recording begun live at the point, in the middle of disk I/O, replays to its end":
             "recorded-42" in again.get("finished", "") and "again-42" in again.get("output", "") and
