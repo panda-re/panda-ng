@@ -28,8 +28,9 @@ The other vCPUs stop where they are when the VM stops. Stop.cpu is the vCPU that
 vCPUs that asked for the same stop are in Stop.others. step() runs only the given vCPU, the
 others stay stopped; cont() first steps every vCPU stopped at a hook site over it, as gdb steps
 over a breakpoint. next() and finish() step over and out: every vCPU runs while a called function
-does. interrupt() stops the VM from another thread (Stop.reason "interrupt"; Stop.cpu
-is a vCPU that was not idle, if there is one).
+does, and they follow the guest thread when the kernel moves it to another vCPU. A step of any kind
+that arrives at a breakpoint is a hit of it. interrupt() stops the VM from another thread
+(Stop.reason "interrupt"; Stop.cpu is a vCPU that was not idle, if there is one).
 
 Under KVM there are no address hooks: breakpoint(), next() and finish() raise NotImplementedError;
 interrupt(), the reads, step() and cont() work (the registers are synchronized from KVM at each
@@ -55,7 +56,7 @@ class StopKind(Enum):
     '''Why the VM stopped (Stop.kind).'''
     BREAKPOINT = "breakpoint"   # a dbg.breakpoint()
     CALLBACK = "callback"       # dbg.stop() from a callback
-    STEP = "step"               # the end of dbg.step(), next() or finish()
+    STEP = "step"               # the end of dbg.step(), next() or finish(), at no breakpoint
     INTERRUPT = "interrupt"     # dbg.interrupt()
     EXTERNAL = "external"       # an attached gdb, the monitor
 
@@ -89,13 +90,20 @@ Register = namedtuple("Register", "name value size")
 # breakpoint instruction), "return", "eret" (from an exception), "jump", "unsure" (a jump that may
 # be a return), "halt", "other", or "unreadable"; near: a call to code beside it
 Flow = namedtuple("Flow", "kind size near text", defaults=(False, ""))
+# What a vCPU left unfinished at an address: _thread(), the ids of the breakpoints there that have let
+# it pass since, and an x86 rep's count
+_Left = namedtuple("_Left", "thread seen rounds")
 # One disassembled instruction: raw its bytes; text "(bad)" where there is no instruction
 Insn = namedtuple("Insn", "addr raw text")
 
 
 class Breakpoint:
     '''A debugger breakpoint: an address hook that stops when cond(cpu) is true (or always). `id`
-    is its number, never used again in this debugger; `thread` is the ident of the thread that made it.'''
+    is its number, never used again in this debugger; `thread` is the threading.Thread that made it.
+
+    A vCPU that arrives here by a step hits it as one that runs here does: `hits` counts it and cond is
+    tested once, and the vCPU leaves without a second hit, also when the instruction is interrupted
+    before it completes (a page fault, a round of an x86 rep) and starts again.'''
 
     def __init__(self, dbg, addr, cond, hook_kwargs):
         self.addr, self.cond, self.hits, self.enabled = addr, cond, 0, True
@@ -104,6 +112,8 @@ class Breakpoint:
         self._dbg = dbg
 
         def fire(cpu, tb, h):
+            if dbg._unfinished and dbg._again(cpu, tb, self):
+                return
             if self.cond is None or self.cond(cpu):
                 self.hits += 1
                 dbg.stop(cpu, self)
@@ -156,6 +166,7 @@ class Debugger:
         self._events = None         # the listeners' queue, while there are any
         self._by = None             # the thread that is, or was last, in step() or cont()
         self._inside = False        # in step() or cont(): their own stops are not events
+        self._unfinished = {}       # address -> {cpu_index: _Left}: see _again()
         self._resuming = False      # cont() has queued the VM's start
         self._last_regs = None      # cpu_index -> registers at the last stop, for context()
         self.context_sections = ("regs", "code", "stack")   # what context() shows by default
@@ -378,7 +389,8 @@ class Debugger:
     def step(self, n=1, cpu=None, timeout=10):
         '''Run n instructions of the stopped vCPU (or of cpu), interrupts and timers held where
         the accelerator can; every other vCPU stays stopped. The last Stop: reason "step", or
-        the breakpoint, stop() or interrupt() met on the way. TimeoutError when an instruction takes longer
+        the breakpoint, stop() or interrupt() met on the way: arriving at a breakpoint is a hit, and
+        ends it. TimeoutError when an instruction takes longer
         than timeout seconds (a halted vCPU waits for an interrupt); the VM is stopped then too.'''
         s = self.stop_info
         if s is None:
@@ -392,11 +404,12 @@ class Debugger:
         finally:
             self._arrive()
 
-    def _steps(self, n, cpu, timeout=10):
+    def _steps(self, n, cpu, timeout=10, arrive=True):
+        '''step(). arrive: a breakpoint where a step ends is hit then, not when the vCPU goes on.'''
         for _ in range(n):
             self._stepping = cpu
             self._step_error = False
-            before, pc = self.stop_info, self.pc(cpu)
+            before, pc, thread = self.stop_info, self.pc(cpu), self._thread(cpu) if self._bps else None
             site = self._skip.pop(cpu.cpu_index, None)
             self._resume(self._step_cpu, cpu)
             s = self._wait(timeout)
@@ -415,12 +428,96 @@ class Debugger:
                     self._skip[cpu.cpu_index] = site    # it ran nothing: still to be stepped over
                 else:
                     self._lib.panda_debug_skip_clear(cpu)   # the site's hooks ran before the stop
+                    if self._bps:
+                        self._leaves(cpu, pc, thread)
             if s is None:
                 raise TimeoutError(f"step: vCPU {cpu.cpu_index} ran no instruction (it may be halted, "
                                    "waiting for an interrupt); stopped again")
+            if arrive and s.kind is StopKind.STEP:
+                s = self._arrived(cpu, s, timeout)
             if s.kind is not StopKind.STEP:
                 break
         return s
+
+    def _arrived(self, cpu, s, timeout):
+        '''
+        A step ended in s. At a breakpoint, run cpu into the address's hooks and stop it before the
+        instruction, as a vCPU that runs there: the breakpoints apply their filters and conditions,
+        and everyone's hooks have then run for this execution (the engine skips them on resume).
+        '''
+        pc = s.pc
+        if not any(b.addr == pc and b.enabled for b in list(self._bps.values())) or \
+                not self.read_some(pc, 1, cpu):     # its fetch faults: the hooks run after that
+            return s
+
+        def fire(c, tb, h):
+            if c.cpu_index == cpu.cpu_index:
+                self.stop(c, _ARRIVED)
+        hook = self._panda.hook(pc)(fire)
+        try:
+            return self._steps(1, cpu, timeout, arrive=False)
+        finally:
+            if not self.ended:
+                hook.delete()
+
+    def _leaves(self, cpu, pc, thread):
+        '''cpu took one step from a hook site at pc. If that did not complete the instruction (it is
+        between two rounds of an x86 rep, or in the handler of an exception that returns to it), note
+        it for _again().'''
+        name, now, rounds = self._panda.arch_name, self.pc(cpu), None
+        env = self._panda.cpu_env(cpu)
+        unfinished = False
+        if name in ("x86_64", "i386"):
+            if _is_rep(self.read_some(pc, 15, cpu)):
+                rounds = self._arch(cpu).get_reg(cpu, "RCX" if name == "x86_64" else "ECX")
+            if now == pc:
+                unfinished = rounds is not None
+            elif self._panda.in_kernel(cpu):        # an exception's frame: [error code,] pc, cs
+                size = self._panda.bits // 8
+                data = self.read_some(self.sp(cpu), 3 * size, cpu)
+                w = [int.from_bytes(data[i:i + size], "little") for i in range(0, len(data), size)]
+                unfinished = any(a == pc and 0 < cs < 1 << 16 for a, cs in zip(w, w[1:]))
+        elif name in ("aarch64", "arm") and now != pc and self._panda.in_kernel(cpu):
+            if name == "aarch64" and env.aarch64:
+                at = now - env.cp15.vbar_el[1]
+                unfinished = env.elr_el[1] == pc and 0 <= at < 0x800 and at % 0x80 == 0
+            else:       # abort mode: lr is 4 (prefetch) or 8 (data) past the instruction
+                unfinished = env.uncached_cpsr & 0x1f == 0x17 and \
+                    self._arch(cpu).get_reg(cpu, "LR") - pc in (4, 8)
+        if unfinished:
+            self._unfinished.setdefault(pc, {})[cpu.cpu_index] = _Left(thread, set(), rounds)
+        elif pc in self._unfinished:
+            self._unfinished[pc].pop(cpu.cpu_index, None)
+
+    def _again(self, cpu, tb, bp):
+        '''
+        In bp's hook: whether cpu is not arriving, but back to complete the instruction that a
+        stopped vCPU left (its hooks run again then), in the same thread. An exception has just returned here: x86 has EFLAGS.RF set and the block starts here
+        (the flag is only exact there), AArch64 has the address in ELR. That is good for one hit of
+        each breakpoint, but in a rep, which can be interrupted many times, for as long as its count
+        does not go up.
+        '''
+        left = self._unfinished.get(bp.addr)
+        if not left:
+            return False
+        thread, env, name = self._thread(cpu), self._panda.cpu_env(cpu), self._panda.arch_name
+        if name in ("x86_64", "i386"):
+            back = env.eflags & 1 << 16 and self._panda.tb_pc(cpu, tb) == bp.addr
+        else:
+            back = name == "arm" or not env.aarch64 or env.elr_el[1] == bp.addr
+        for index, one in list(left.items()):
+            if one.thread != thread:
+                continue
+            if back and one.rounds is not None:
+                now = self._arch(cpu).get_reg(cpu, "RCX" if name == "x86_64" else "ECX")
+                if now <= one.rounds:
+                    left[index] = one._replace(rounds=now)
+                    return True
+            elif back and bp.id not in one.seen:
+                one.seen.add(bp.id)
+                return True
+            left.pop(index, None)
+        return False
 
     @property
     def can_break(self):
@@ -469,7 +566,8 @@ class Debugger:
             timeout (float): seconds; None for no limit
 
         Returns:
-            Stop: reason "step", or what stopped the VM on the way
+            Stop: reason "step", or what stopped the VM on the way or where it ends: a breakpoint,
+            stop() or interrupt()
 
         Raises:
             NotImplementedError: under KVM (no breakpoints) and on an architecture without it; see
@@ -584,9 +682,11 @@ class Debugger:
             for c in list(self._skip.values()):
                 if c.cpu_index == index and self._flow(cpu).kind == "halt":
                     continue                # a step would wait for an interrupt with interrupts held
-                s = self._steps(1, c, _left(deadline))
-                if s.kind is not StopKind.STEP or c.cpu_index == index and s.pc in addrs:
+                s = self._steps(1, c, _left(deadline), arrive=False)
+                if s.kind is not StopKind.STEP:
                     return s
+                if c.cpu_index == index and s.pc in addrs:
+                    return self._arrived(c, s, _left(deadline))
             self._skip.pop(index, None)     # the engine skips it once
             left = _left(deadline)
             self._resume(self._go)
@@ -686,13 +786,14 @@ class Debugger:
 
     def cont(self):
         '''Resume the guest: each vCPU stopped at a hook site first steps over it (as gdb steps
-        over a breakpoint), then every vCPU runs. None, or the Stop met while stepping over.'''
+        over a breakpoint), then every vCPU runs. None, or the Stop met while stepping over. A
+        breakpoint that a step arrived at has had its hit, and does not stop it again.'''
         if self.stop_info is None:
             raise RuntimeError("cont: the VM is not in a debug stop")
         self._leave(None)
         try:
             for cpu in list(self._skip.values()):
-                s = self._steps(1, cpu)
+                s = self._steps(1, cpu, arrive=False)
                 if s.kind is not StopKind.STEP:
                     return s
             self._resuming = True
@@ -1296,6 +1397,13 @@ class _Prompt:
 def _shown(reasons):
     '''The reason to report of those one vCPU stopped for: the last that is not next()'s own.'''
     return next((r for r in reversed(reasons) if r is not _ARRIVED), "step")
+
+
+def _is_rep(code):
+    '''Whether x86 code starts with a string instruction that has a rep prefix.'''
+    import re
+    return re.match(rb"[\x26\x2e\x36\x3e\x64-\x67\xf0]*[\xf2\xf3][\x26\x2e\x36\x3e\x40-\x4f\x64-\x67\xf2\xf3]*"
+                    rb"[\x6c-\x6f\xa4-\xa7\xaa-\xaf]", code) is not None
 
 
 def _left(deadline):

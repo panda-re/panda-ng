@@ -539,7 +539,10 @@ def session():
 ```
 
 - `breakpoint(addr, cond=None, **filters)` takes `panda.hook`'s filters (`kernel`, `asid`,
-  `procname`, `pid`); `cond(cpu)` is plain Python, run at each hit.
+  `procname`, `pid`); `cond(cpu)` is plain Python, run at each hit. A step (`step`, `next`,
+  `finish`) that arrives at a breakpoint is a hit too: the stop is the breakpoint's, `hits` counts
+  it, `step(n)` ends there, and the next step or `cont()` leaves without a second report. A
+  breakpoint that is made where a vCPU has already stopped is reported when that vCPU goes on.
 - `stop(cpu, reason)` from any vCPU callback. In an address hook the vCPU stops before the hooked
   instruction, and the site's callbacks do not run again when it resumes; from a system call's
   entry callback (syscalls2) it stops at the kernel's entry point; from any other callback
