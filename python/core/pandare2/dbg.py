@@ -409,37 +409,64 @@ class Debugger:
     def _steps(self, n, cpu, timeout=10, arrive=True):
         '''step(). arrive: a breakpoint where a step ends is hit then, not when the vCPU goes on.'''
         for _ in range(n):
-            self._stepping = cpu
-            self._step_error = False
-            before, pc, thread = self.stop_info, self.pc(cpu), self._thread(cpu) if self._bps else None
-            site = self._skip.pop(cpu.cpu_index, None)
-            self._resume(self._step_cpu, cpu)
-            s = self._wait(timeout)
-            self._alive()
-            if s is None:                   # e.g. halted until an interrupt: back to a stop
-                self._lib.panda_stop(RUN_STATE_DEBUG)
-                self.wait(10)
-            self._stepping = None
-            self._lib.panda_debug_single_step(cpu, 0)
-            if self._step_error:
-                self.stop_info = before
-                raise RuntimeError(f"step: {self._panda.accel.upper()} cannot single-step "
-                                   "this vCPU")
-            if site is not None and cpu.cpu_index not in self._skip:
-                if s is not None and s.kind is StopKind.INTERRUPT and self.pc(cpu) == pc:
-                    self._skip[cpu.cpu_index] = site    # it ran nothing: still to be stepped over
-                else:
-                    self._lib.panda_debug_skip_clear(cpu)   # the site's hooks ran before the stop
-                    if self._bps:
-                        self._leaves(cpu, pc, thread)
-            if s is None:
-                raise TimeoutError(f"step: vCPU {cpu.cpu_index} ran no instruction (it may be halted, "
-                                   "waiting for an interrupt); stopped again")
+            for _ in range(4):
+                s, ran = self._step_once(cpu, timeout)
+                if ran:
+                    break
             if arrive and s.kind is StopKind.STEP:
                 s = self._arrived(cpu, s, timeout)
             if s.kind is not StopKind.STEP:
                 break
         return s
+
+    def _step_once(self, cpu, timeout):
+        '''(Stop, whether the vCPU ran). QEMU can end a step before its instruction: on a request to
+        the vCPU, or a stop, that comes just then. The pc and registers are as they were then, which
+        an instruction only leaves if it does nothing but jump to itself.'''
+        self._stepping = cpu
+        self._step_error = False
+        before, pc, thread = self.stop_info, self.pc(cpu), self._thread(cpu) if self._bps else None
+        registers = self._registers(cpu)
+        site = self._skip.pop(cpu.cpu_index, None)
+        self._resume(self._step_cpu, cpu)
+        s = self._wait(timeout)
+        self._alive()
+        if s is None:                   # e.g. halted until an interrupt: back to a stop
+            self._lib.panda_stop(RUN_STATE_DEBUG)
+            self.wait(10)
+        self._stepping = None
+        self._lib.panda_debug_single_step(cpu, 0)
+        if self._step_error:
+            self.stop_info = before
+            raise RuntimeError(f"step: {self._panda.accel.upper()} cannot single-step "
+                               "this vCPU")
+        at_hook = cpu.cpu_index in self._skip
+        ran = s is None or s.kind is not StopKind.STEP or at_hook or registers is None or \
+            self.pc(cpu) != pc or self._registers(cpu) != registers
+        if site is not None and not at_hook:
+            if not ran or s is not None and s.kind is StopKind.INTERRUPT and self.pc(cpu) == pc:
+                self._skip[cpu.cpu_index] = site    # it ran nothing: still to be stepped over
+            else:
+                self._lib.panda_debug_skip_clear(cpu)   # the site's hooks ran before the stop
+                if self._bps:
+                    self._leaves(cpu, pc, thread)
+        if s is None:
+            raise TimeoutError(f"step: vCPU {cpu.cpu_index} ran no instruction (it may be halted, "
+                               "waiting for an interrupt); stopped again")
+        return s, ran
+
+    def _registers(self, cpu):
+        '''The general registers, as bytes to compare; None where their place is not known.'''
+        name, env = self._panda.arch_name, self._panda.cpu_env(cpu)
+        if name == "aarch64" and env.aarch64:
+            field = "xregs"
+        elif name in ("x86_64", "i386", "arm", "aarch64"):
+            field = "regs"
+        else:
+            field = next((f for f in ("gpr", "active_tc") if hasattr(env, f)), None)
+        if field is None:
+            return None
+        return bytes(self._ffi.buffer(self._ffi.addressof(env[0], field)))
 
     def _arrived(self, cpu, s, timeout):
         '''
