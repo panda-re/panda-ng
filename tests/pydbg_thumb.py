@@ -5,12 +5,14 @@ Run: panda-python tests/pydbg_thumb.py [arm|aarch64]
 On the virt board's Cortex-A15 (for aarch64: the same 32-bit CPU in the aarch64 engine), a loop of
 Arm code calls a Thumb function with 2- and 4-byte instructions. Single steps go around it twice;
 at each stop the instruction at pc must be the one the program has there, CPSR's T bit must be the
-mode's, and the context view must show it. next() steps over the call and finish() out of the
-function. The mode can also be given (thumb=, an odd address).
+mode's, and the context view must show it. The mode can also be given (thumb=, an odd address).
+next() steps over the call, and finish() out of the function. A DAP client that attaches before
+panda.run() with stopOnEntry stops the machine as it starts.
 """
 import sys
 import tempfile
 
+from dapclient import Client
 from testlib import Checks
 
 from pandare2 import Panda
@@ -33,14 +35,21 @@ panda = Panda(arch=arch, mem="64M", extra_args=[
     "-device", f"loader,file={image.name},addr={BASE:#x},force-raw=on",
     "-device", f"loader,addr={BASE:#x},cpu-num=0"])
 C = Checks(arch)
+early = Client(panda.dbg.serve_dap(port=0).address)
+early.attach(stopOnEntry=True)
+C.check("dap: attached before the machine starts, a breakpoint too",
+        early.ok("threads")["threads"] == [] and early.ok("setInstructionBreakpoints", breakpoints=[
+            {"instructionReference": "0x1000", "condition": "$r0 == 1"}])["breakpoints"][0]["verified"])
 
 
 @panda.queue_blocking
 def drive():
     try:
         dbg = panda.dbg
-        dbg.interrupt()
-        dbg.wait(30)
+        e = early.event("stopped")
+        C.check("dap: stopOnEntry stops it when it starts", e and e["reason"] == "pause" and
+                early.ok("threads")["threads"] == [{"id": 1, "name": "vCPU 0"}], e)
+        early.ok("disconnect", suspendDebuggee=True)
         seen, wrong = set(), []
         for _ in range(2 * len(PROGRAM)):
             s = dbg.step()
