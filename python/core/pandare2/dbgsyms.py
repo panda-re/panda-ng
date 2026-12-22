@@ -53,6 +53,7 @@ class Image:
         def read(at, n):
             return dbg.read_some(at, n, syms._cpu)
         self._read = read
+        self.head = read(base, 4096)        # see changed()
         try:
             self.memory = Elf.image(read, base)
         except Bad:
@@ -67,6 +68,12 @@ class Image:
             self.bias = None
             self.why = "its headers are not in guest memory, and there is no copy on the host"
         self.elfs = [e for e in (self.debug, self.file, self.memory) if e is not None]
+
+    def changed(self):
+        '''Whether another file is here now, at the same path and addresses (dlclose and dlopen, exec),
+        or its headers, with the build id, have come into memory.'''
+        head = self._read(self.base, 4096)
+        return bool(head) and head != self.head
 
     def _bias_of(self, elf):
         for start, end, offset, flags in self.maps:
@@ -195,7 +202,8 @@ class Kernel:
         self.debug = None
         self.why = None
         self.modules = []           # [(name, [(start, end)], SymbolTable, orc tables)]
-        self._modules_at = None
+        self._loaded = []           # _module_list() when they were read
+        self._seen = None           # the stop at which it was compared
         self.text = None
         rows = None
         try:
@@ -311,34 +319,15 @@ class Kernel:
 
     def _modules(self, cpu):
         '''The loaded modules: struct module's list, their memory and their own symbol tables.'''
-        head, mod = self.address("modules"), self.struct("module")
+        mod = self.struct("module")
         self._raw = None
-        if not head or not mod or "list" not in mod or "name" not in mod:
-            return
         dbg = self._syms._dbg
 
         def u(at, n=8):
             data = dbg.read_some(at, n, cpu)
             return int.from_bytes(data, dbg._panda.endianness) if len(data) == n else 0
-        self._modules_at = u(head), u(head + 8)
-        self.modules, at = [], u(head)
-        while at and at != head and len(self.modules) < 1000:
-            m = at - mod["list"]["offset"]
-            at = u(at)
-            name = dbg.read_some(m + mod["name"]["offset"], 56, cpu).split(b"\0")[0].decode("latin-1")
-            spans = []
-            if "mem" in mod:                                    # 6.4+
-                mem = self.struct("module_memory")
-                for i in range(mod["mem"]["type"]["count"]):
-                    a = m + mod["mem"]["offset"] + i * mem[""]
-                    spans.append((u(a + mem["base"]["offset"]), u(a + mem["size"]["offset"], 4)))
-            else:
-                for field in ("core_layout", "init_layout"):
-                    lay = self.struct("module_layout") if field in mod else None
-                    if lay:
-                        a = m + mod[field]["offset"]
-                        spans.append((u(a + lay["base"]["offset"]), u(a + lay["size"]["offset"], 4)))
-            spans = [(a, a + n) for a, n in spans if a and n]
+        self.modules, self._loaded = [], self._module_list(cpu) or []
+        for m, name, spans in self._loaded:
             rows = []
             tab = self.struct("mod_kallsyms")
             if tab and "kallsyms" in mod and (k := u(m + mod["kallsyms"]["offset"])):
@@ -358,15 +347,46 @@ class Kernel:
                             (("orc_unwind_ip", 8), ("orc_unwind", 8), ("num_orcs", 4)))
             self.modules.append((name, spans, SymbolTable(rows, True), orc))
 
+    def _module_list(self, cpu):
+        '''[(struct module's address, name, [(start, end)])] of the loaded modules, or None: unreadable.'''
+        head, mod, dbg = self.address("modules"), self.struct("module"), self._syms._dbg
+        if not head or not mod or "list" not in mod or "name" not in mod:
+            return None
+
+        def u(at, n=8):
+            data = dbg.read_some(at, n, cpu)
+            return int.from_bytes(data, dbg._panda.endianness) if len(data) == n else 0
+        out, at = [], u(head)
+        if not at:
+            return None
+        while at and at != head and len(out) < 1000:
+            m = at - mod["list"]["offset"]
+            at = u(at)
+            name = dbg.read_some(m + mod["name"]["offset"], 56, cpu).split(b"\0")[0].decode("latin-1")
+            spans = []
+            if "mem" in mod:                                    # 6.4+
+                mem = self.struct("module_memory")
+                for i in range(mod["mem"]["type"]["count"]):
+                    a = m + mod["mem"]["offset"] + i * mem[""]
+                    spans.append((u(a + mem["base"]["offset"]), u(a + mem["size"]["offset"], 4)))
+            else:
+                for field in ("core_layout", "init_layout"):
+                    lay = self.struct("module_layout") if field in mod else None
+                    if lay:
+                        a = m + mod[field]["offset"]
+                        spans.append((u(a + lay["base"]["offset"]), u(a + lay["size"]["offset"], 4)))
+            out.append((m, name, [(a, a + n) for a, n in spans if a and n]))
+        return out
+
     def refresh(self, cpu):
-        '''Read the modules again when the list has changed.'''
-        head = self.address("modules")
-        if self._modules_at and head:
-            data = self._syms._dbg.read_some(head, 16, cpu)
-            order = self._syms._dbg._panda.endianness
-            if len(data) == 16 and self._modules_at != (int.from_bytes(data[:8], order),
-                                                        int.from_bytes(data[8:], order)):
-                self._modules(cpu)
+        '''Read the modules again when others are loaded: compared once at each stop. Any part of the list
+        can have changed, and a new module can be where an old one was.'''
+        stop = self._syms._dbg.stop_info
+        if stop is not None and stop is self._seen:
+            return
+        self._seen = stop
+        if self._module_list(cpu) not in (None, self._loaded):
+            self._modules(cpu)
 
     def module(self, addr):
         return next((m for m in self.modules if any(a <= addr < b for a, b in m[1])), None)
@@ -446,14 +466,15 @@ class Symbols:
                 k = self.kernel(cpu)
                 if not isinstance(k, Kernel):
                     return None
-                found = k.symbol(addr)
-                if found is None:
+                if not k.start <= addr < k.end:
                     k.refresh(cpu)
-                    found = k.symbol(addr)
+                found = k.symbol(addr)
                 if found is None:
                     return None
                 s, module = found
-                return Location(addr, s and s.name, s.addr if s else k.start, module, module)
+                m = k.module(addr) if s is None else None
+                base = s.addr if s else m[1][0][0] if m else k.start
+                return Location(addr, s and s.name, base, module, module)
             image = self.image(addr, cpu)
             if image is None:
                 return None
@@ -608,7 +629,8 @@ class Symbols:
         '''The Images of the current process: the program, its libraries, the vdso.'''
         with self._lock, self._on(cpu) as cpu:
             stop = self._dbg.stop_info
-            key = stop, cpu.cpu_index
+            # a snapshot can be loaded during a stop, which leaves stop_info: the registers tell
+            key = stop, cpu.cpu_index, self._dbg._panda.current_asid(cpu), self._dbg.pc(cpu), self._dbg.sp(cpu)
             if stop is not None and self._maps and self._maps[0][0] is stop and self._maps[0] == key:
                 return self._maps[1]
             out = []
@@ -643,7 +665,7 @@ class Symbols:
                 if not any(f & _X_OK for *_, f in mine):
                     continue
                 k = key, path, first[0]
-                if k not in self._images or self._images[k].maps != mine:
+                if k not in self._images or self._images[k].maps != mine or self._images[k].changed():
                     try:
                         self._images[k] = Image(self, path, first[0], mine, cpu)
                     except Bad:

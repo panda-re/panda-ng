@@ -234,6 +234,70 @@ class OnGuest(unittest.TestCase):
         self.assertEqual(guest.symbols.name(0x407000), "g")
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_file_replaced(self):
+        """Another build at the same path and addresses (dlclose, dlopen); headers that were not in memory."""
+        old = FILES["x86_64-lib"]
+        elf, new = dbgelf.Elf(data=old), bytearray(old)
+        new[old.index(b"GNU\0") + 4] ^= 1
+        new[old.index(b"frames_outer\0", elf.sections[".dynstr"].offset)] = ord("F")
+        where = 0x400000 + elf.symbols.named("frames_outer")[0].addr
+        guest, other = Guest.running(old), Guest.running(bytes(new))
+        self.assertEqual(guest.symbols.name(where), "frames_outer")
+        first = guest.symbols.images()[0]
+        guest.next_stop()
+        self.assertIs(guest.symbols.images()[0], first)         # not read again
+        guest.memory = other.memory
+        guest.next_stop()
+        self.assertEqual(guest.symbols.name(where), "Frames_outer")
+        head = guest.memory.pop(0x400000)
+        guest.symbols.forget()
+        self.assertTrue(guest.symbols.name(where).startswith("x+0x"))
+        guest.memory[0x400000] = head
+        guest.next_stop()
+        self.assertEqual(guest.symbols.name(where), "Frames_outer")
+
+    def test_state_loaded_at_a_stop(self):
+        guest = Guest.running(FILES["x86_64"])
+        where = guest.maps[0][0]
+        self.assertIsNotNone(guest.symbols.image(where))
+        guest.maps, guest.regs["pc"] = [], 0x1234               # loadvm: the same Stop, another process
+        self.assertIsNone(guest.symbols.image(where))
+
+    def test_module_replaced(self):
+        """rmmod a, insmod b: struct module and the code are where a's were. And one from the list's middle."""
+        def field(offset):
+            return {"offset": offset}
+        head, code = 1 << 63 | 0x1000, 1 << 63 | 0x100000
+        guest = Guest()
+        k = dbgsyms.Kernel.__new__(dbgsyms.Kernel)
+        k.__dict__.update(
+            _syms=guest.symbols, slide=0, start=0, end=0, text=[], debug=None, why=None, modules=[], _raw=b"",
+            _loaded=[], _seen=None, symbols=dbgelf.SymbolTable([], True), _addrs={"modules": head},
+            _types={"module": {"list": field(0), "name": field(16), "core_layout": field(96)},
+                    "module_layout": {"base": field(0), "size": field(8)}, "mod_kallsyms": None,
+                    "mod_arch_specific": None})
+        guest.symbols.kernel = lambda cpu=None: k
+
+        def load(*names):
+            at = [1 << 63 | 0x10000 * (i + 1) for i in range(len(names))]
+            ring = [head, *at, head]
+            guest.memory = {head: struct.pack("<QQ", ring[1], ring[-2])}
+            for i, (a, name) in enumerate(zip(at, names)):
+                guest.memory[a] = struct.pack("<QQ80sQII", ring[i + 2], ring[i], name.encode(),
+                                              code + 0x10000 * i, 4096, 0)
+            guest.next_stop()
+        load("a", "b", "c")
+        k._modules(guest.cpu)
+        self.assertEqual(guest.symbols.name(code + 8), "a+0x8")
+        load("d", "e", "c")
+        self.assertEqual(guest.symbols.name(code + 8), "d+0x8")
+        self.assertEqual(guest.symbols.name(code + 0x10008), "e+0x8")
+        load("d")
+        self.assertIsNone(guest.symbols.name(code + 0x10008))
+        guest.memory = {}                       # the kernel's memory is not mapped here
+        guest.next_stop()
+        self.assertEqual(guest.symbols.name(code + 8), "d+0x8")
+
     def test_return_address_register(self):
         """AArch64: x30 without a rule has the return address at the innermost frame only."""
         guest = Guest()
