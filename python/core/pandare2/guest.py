@@ -53,6 +53,15 @@ class Guest:
 
     def __init__(self, panda):
         self._panda = panda
+        self._members = {}      # struct or union ctype: {member: cffi field}
+
+    def _members_of(self, ctype):
+        # cffi builds a ctype's whole field list each time .fields is read, and CPUArchState has
+        # hundreds of fields: keep it by name
+        members = self._members.get(ctype)
+        if members is None:
+            members = self._members[ctype] = dict(ctype.fields)
+        return members
 
     def _check(self, result, what):
         result = int(result)
@@ -179,12 +188,12 @@ class _View:
     def _field(self, name):
         if self._ctype.kind not in ('struct', 'union'):
             raise AttributeError(f"{self._ctype.cname} has no fields")
-        for fname, field in self._ctype.fields:
-            if fname == name:
-                if field.bitsize != -1:
-                    raise GuestWriteInvalid(f"env .{name}", 2, "bitfields are not supported")
-                return field.type, self._offset + field.offset, getattr(self._live, name)
-        raise AttributeError(f"{self._ctype.cname} has no field {name!r}")
+        field = self._guest._members_of(self._ctype).get(name)
+        if field is None:
+            raise AttributeError(f"{self._ctype.cname} has no field {name!r}")
+        if field.bitsize != -1:
+            raise GuestWriteInvalid(f"env .{name}", 2, "bitfields are not supported")
+        return field.type, self._offset + field.offset, getattr(self._live, name)
 
     def _item(self, index):
         if self._ctype.kind == 'array':
