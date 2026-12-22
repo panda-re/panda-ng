@@ -6,7 +6,7 @@ hypercalls the host asks for and reports what each left in its registers). x86_6
 under KVM, where the KVM part is skipped without /dev/kvm; the other arches run under TCG. Each run is
 a child process:
 - calls: a handler gets the magic and the arguments, reads and writes guest memory, sets the return
-  register and another one, and the guest sees them; a magic nobody handles leaves the return register
+  register and another one, and the guest sees them (x86_64: a vector register too); a magic nobody handles leaves the return register
   as it was; observe_only sees the call and doesn't answer; after_guest_hypercall names the answerer
   and the answer; disable_hypercall, from another handler; an embedding-API consumer
   (panda_set_guest_hypercall_callback) goes first, and what it declines reaches the handler;
@@ -40,6 +40,7 @@ M_RW, M_REG, M_NONE, M_OBS, M_OFF, M_EMB, M_DECL, M_SMP, M_RAISE, M_LIST = MAGIC
 OP, A, B, C = 0x1234, 0x23456, 0x3456789, 0x456789a
 NSMP = 20000
 OTHER = {"x86_64": "RBX", "aarch64": "X3"}      # the "other register" of hcall.c's CALL
+XMM = bytes(range(0x30, 0x40))
 TIMEOUT = 240
 
 
@@ -127,6 +128,7 @@ def child_calls(g, out):
     panda = g.panda
     seen, before, after = out["seen"], out["before"], out["after"]
     other = OTHER.get(g.arch)
+    out["xmm"] = []
 
     @panda.hypercall(M_RW)
     def rw(cpu):
@@ -136,10 +138,15 @@ def child_calls(g, out):
         out["read"] = int.from_bytes(panda.virtual_memory_read(cpu, addr, size), order)
         panda.virtual_memory_write(cpu, addr, MEM_NEW.to_bytes(size, order))
         panda.arch.set_retval(cpu, 0x600D)
+        if g.arch == "x86_64":          # under KVM, state that KVM_SET_REGS doesn't have
+            panda.guest.set_reg(cpu, "xmm15", XMM)
 
     @panda.hypercall(M_REG)
     def reg(cpu):
         seen.append(["reg"] + g.args(cpu))
+        if g.arch == "x86_64":
+            xmm = panda.cpu_env(cpu).xmm_regs[15]
+            out["xmm"].append(bytes(panda.ffi.buffer(panda.ffi.addressof(xmm)))[:16].hex())
         panda.arch.set_retval(cpu, 0x7777)
         if other:
             panda.arch.set_reg(cpu, other, 0x8888)
@@ -323,6 +330,8 @@ def check_calls(ck, r, arch):
         ck("the guest sees another register", res["reg"][1] == 0x8888, res["reg"])
         same = 0 if arch == "x86_64" else B
         ck("the other register is left alone otherwise", res["none"][1] == same, res["none"])
+    if arch == "x86_64":        # M_RW wrote it; then 1001 calls whose handler wrote only general registers
+        ck("a vector register a handler wrote stays", r["xmm"] == [XMM.hex()] * 1001, (len(r["xmm"]), r["xmm"][-1:]))
     ck("a magic nobody handles leaves the return register", res["none"][0] == M_NONE, res["none"])
     ck("observe_only: called, and doesn't answer",
        ["obs", M_OBS, OP, A, B, C] in seen and res["obs"][0] == M_OBS, res["obs"])

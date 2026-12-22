@@ -583,7 +583,7 @@ hasn't touched.
 - `engine/tests/guest/kvm.sh`: by hand on x86_64
 - `tests/hypercall_accel.py`: by hand on x86_64, aarch64, arm, riscv64, mips, mipsel, mips64, mips64el, ppc, ppc64, ppc64le, loongarch64
 
-**Engine patches:** 0009, 0016, 0022, 0033, 0044 ([series](reference/patches.md))
+**Engine patches:** 0009, 0016, 0022, 0033, 0044, 0125-0126 ([series](reference/patches.md))
 
 <a id="kvm-tcg"></a>
 ## Moving a running guest between KVM and TCG
