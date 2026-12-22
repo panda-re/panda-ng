@@ -156,6 +156,7 @@ class Debugger:
         self.context_sections = ("regs", "code", "stack")   # what context() shows by default
         self.context_on_stop = True                         # repl() shows it at each stop
         self._flows = {}            # disassemblers, for next() and finish()
+        self._stack_word = None     # x86_64: (the system call entry, _find_stack_word() of it)
         self._skip = {}             # cpu_index -> vCPU stopped at a hook site (skipped once on resume)
         self._cb = self._ffi.callback("void(void *, bool, int)", self._on_state)
         self._lib.panda_debug_on_stop(self._cb, self._ffi.NULL)
@@ -444,12 +445,15 @@ class Debugger:
         called function, a system call, an exception's handler, the wait for an interrupt (hlt,
         wfi), every round of an x86 rep.
 
-        What it enters runs with every vCPU running, to a stop back at this level: the same vCPU at
-        the next instruction, with the stack pointer as it was and, in user mode, in the same
-        address space. So recursion, other threads, other processes and other vCPUs do not end it.
-        A call that does not come back here (longjmp, exit, a thread that the guest moves to another
-        vCPU) does not end it either: a breakpoint, stop(), interrupt() or the timeout does. Any
-        other instruction is a step().
+        What it enters runs with every vCPU running, to a stop back at this level: the same guest
+        thread at the next instruction, with the stack pointer as it was. Stop.cpu is the vCPU that
+        the thread is on by then, which can be another one. The stack pointer identifies the thread:
+        in the kernel by itself, as each thread and each vCPU's interrupt, exception and idle code
+        has a stack of its own; in user mode with the address space, and for Linux with the thread's
+        kernel stack, which a vfork's child does not share. So recursion, other threads and other
+        processes do not end it. A call that does not come back here (longjmp, exit) does not end it
+        either: a breakpoint, stop(), interrupt() or the timeout does. Any other instruction is a
+        step().
 
         Args:
             timeout (float): seconds; None for no limit
@@ -520,6 +524,7 @@ class Debugger:
                 s = self._over(cpu, flow, deadline, free=count % 256 == 0)
             if s.kind is not StopKind.STEP or flow.kind == "eret" and s.pc != after:
                 return s
+            cpu = s.cpu         # the thread may have moved
             if flow.kind == "return" and s.pc not in (pc, after):
                 came = (s.pc, self.sp(cpu))
                 if came in near:
@@ -531,7 +536,7 @@ class Debugger:
         '''next(): one instruction and what it enters. free: let every vCPU run meanwhile.'''
         sp, pc = self.sp(cpu), self.pc(cpu)
         after = pc + flow.size
-        space = None if self._panda.in_kernel(cpu) else self._panda.current_asid(cpu)
+        space = self._thread(cpu)[1]
         if flow.kind == "halt" or free and flow.kind == "other":
             return self._run_to(cpu, {after}, sp, space, deadline)
         while True:
@@ -548,18 +553,19 @@ class Debugger:
             s = self._run_to(cpu, back, sp, space, deadline)
             if s.kind is not StopKind.STEP or s.pc != pc:
                 return s
+            cpu = s.cpu
             flow = self._flow(cpu)                      # the page is there now
             after = pc + flow.size
 
     def _run_to(self, cpu, addrs, sp, space, deadline):
-        '''Run every vCPU until cpu is at one of addrs with this stack pointer and address space.'''
+        '''Run every vCPU until one is at one of addrs with this stack pointer and, in user mode,
+        _user_thread(): the thread that cpu runs now, wherever the guest's scheduler puts it.'''
         index = cpu.cpu_index
         # a 32-bit x86 function may take its arguments off the stack (ret N)
         above = 256 if self._x86_bits(cpu) in (16, 32) else 0
 
         def fire(c, tb, h):
-            if c.cpu_index == index and 0 <= self.sp(c) - sp <= above and \
-                    (space is None or self._panda.current_asid(c) == space):
+            if 0 <= self.sp(c) - sp <= above and (space is None or self._user_thread(c) == space):
                 self.stop(c, _ARRIVED)
         hooks = []
         try:
@@ -579,13 +585,61 @@ class Debugger:
             if s is None:
                 self.interrupt()
                 self.wait(10)
-                raise TimeoutError(f"vCPU {index} did not come back to "
+                raise TimeoutError(f"the thread that was on vCPU {index} did not come back to "
                                    f"{' or '.join(hex(a) for a in addrs)} in time; stopped again")
             return s
         finally:
             if not self.ended:
                 for h in hooks:
                     h.delete()
+
+    def _thread(self, cpu):
+        '''What identifies the thread that cpu runs, at this depth of its stack: (stack pointer, None in
+        the kernel or _user_thread()).'''
+        return self.sp(cpu), None if self._panda.in_kernel(cpu) else self._user_thread(cpu)
+
+    def _user_thread(self, cpu):
+        '''
+        What tells the thread that cpu runs in user mode from others with the same stack pointer:
+        (address space, Linux's kernel stack of the thread or None). A vfork's child has its parent's
+        address space and stack pointer, but not its kernel stack.
+        '''
+        asid = self._panda.current_asid(cpu)
+        if not (self._panda.os or "").lower().startswith("linux"):
+            return asid, None
+        name, env = self._panda.arch_name, self._panda.cpu_env(cpu)
+        if name == "aarch64":
+            return asid, env.sp_el[1]
+        if name == "arm":
+            return asid, env.banked_r13[1]          # supervisor mode's
+        # x86: the word that the kernel's entry code loads its stack pointer from
+        if name == "i386":
+            word = env.tr.base + 12                 # the TSS's sp1
+        else:
+            if self._stack_word is None or self._stack_word[0] != env.lstar:
+                self._stack_word = env.lstar, self._find_stack_word(cpu, env.lstar)
+            if self._stack_word[1] is None:
+                return asid, None
+            word = env.kernelgsbase + self._stack_word[1] & (1 << 64) - 1
+        size = self._panda.bits // 8
+        data = self.read_some(word, size, cpu)
+        if not data and name == "x86_64":           # KPTI: the kernel's page table is beside it
+            cr3 = env.cr[3]
+            env.cr[3] = cr3 & ~0x1000
+            try:
+                data = self.read_some(word, size, cpu)
+            finally:
+                env.cr[3] = cr3
+        return asid, int.from_bytes(data, "little") if len(data) == size else None
+
+    def _find_stack_word(self, cpu, entry):
+        '''x86_64 Linux: the per-CPU offset in `mov rsp, gs:[...]` of the system call entry, or None.'''
+        import re
+        code = self.read_some(entry, 160, cpu)
+        m = re.search(rb"\x65\x48\x8b(?:\x24\x25|(\x25))(....)", code, re.S)
+        if m is None:
+            return None
+        return int.from_bytes(m[2], "little", signed=True) + (entry + m.end() if m[1] else 0)
 
     def _flow(self, cpu):
         '''The Flow of the instruction at cpu's pc.'''
@@ -1031,11 +1085,12 @@ class Debugger:
         return self._describe(self.step(int(self.eval(arg, scope)) if arg else 1))
 
     def _cmd_nexti(self, arg, scope, timeout):
-        n = int(self.eval(arg, scope)) if arg else 1
+        n, cpu = int(self.eval(arg, scope)) if arg else 1, self.cpu
         for _ in range(n):
-            s = self.next()
+            s = self.next(cpu)
             if s.kind is not StopKind.STEP:
                 break
+            cpu = s.cpu
         return self._describe(s)
 
     def _cmd_finish(self, arg, scope, timeout):
