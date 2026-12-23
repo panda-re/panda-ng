@@ -471,6 +471,9 @@ typedef enum RRCTRL_ret {
     RRCTRL_OK = 0,
 } RRCTRL_ret;
 
+/* rr_get_guest_instr_count_external() (panda_api.h): the count can't be known here */
+#define RR_INSTR_COUNT_UNKNOWN UINT64_MAX
+
 /**
  * panda_record_begin() - Start recording.
  * @name: recording name: the log is <name>-rr-nondet.log, the start point the internal snapshot

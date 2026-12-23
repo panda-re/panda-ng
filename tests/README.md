@@ -31,7 +31,7 @@ export PANDA_PYTHON=$PWD/result-python/bin/python3
 | smoke | `smoke.py <arch>` | nothing: boots the firmware, loads C plugins (CI runs it on every PR) |
 | smoke | `vnc.py` | nothing: on x86_64's firmware, a run with no display option listens on no port (pandare2 passes `-display none`), and `-vnc` with `password-secret=` starts and asks for VNC authentication (CI runs it on every PR) |
 | fast restore after a cold boot | `fastrestore_cold.py <arch> [restores]` | nothing: the firmware, booted cold (no loadvm before), takes a fast snapshot and restores it several times; each restore loads, verifies and runs on (x86_64, aarch64, riscv64) |
-| guest suite | `guest api osi_isf blocks block_activation block_toggle callbacks calls mem mmio late reset teardown asidstory tbpc hookalias hooks_rr rr rrcb rrstop rrload rr_tsc fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors` | an image (below); `run.sh` runs them |
+| guest suite | `guest api osi_isf blocks block_activation block_toggle callbacks calls mem mmio late reset teardown asidstory tbpc hookalias hooks_rr rr rrcb rrstop rrload rr_tsc rr_icount go_live fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors` | an image (below); `run.sh` runs them |
 | every arch | `busybox.sh [arch...]` | nix and network: builds `mkbusybox.py` images (a linux_builder kernel, a busybox initramfs, an ext2 disk) for 12 arches and runs `taint taint_mmio taint_errors` on them through `run.sh`, about 3 minutes. CI runs it on PRs that touch taint or record/replay, and nightly |
 | more guest tests | `physmem rr_blocks fastrestore_guards fastrestore_hotplug fastrestore_vsock` | an image; not in `run.sh`'s default list (x86_64-only, or need extra host tools: see each docstring) |
 | test machines | `testmachine.py <busybox json> [--smp N] [--intel]` | a `mkbusybox.py` image (x86_64, aarch64, armel, riscv32, riscv64, mipsel, mipseb, mips64el, mips64eb, powerpc, powerpc64, powerpc64le, loongarch64, i386; `busybox.sh i386` fetches i386's Debian 12 kernel, modules, ISF and busybox): builds and checks its test machine (below) |
@@ -286,8 +286,7 @@ TESTS="rr rrcb" tests/run.sh ~/panda-images/debian-13-x86_64.json
 on its own copy of the image, so the shared images are never written. Results go to
 `$OUT/results`, one line per run, with each run's log in `$OUT/<image>/<test>.log`; a failing run
 keeps its image copy and work dir (`KEEP=1` keeps all of them). `TIMEOUT` (default 1800 s) bounds
-each test. On non-x86_64 images it sets `RRCB_NO_ICOUNT=1`: rrcb then checks the callbacks without
-comparing the guest's icount reads, which are not exact there yet.
+each test.
 
 The full default run (19 tests on 5 images, all at once) took 19 minutes on that server.
 

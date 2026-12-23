@@ -14,6 +14,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <unwind.h>
 #include "qemu/main-loop.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
@@ -26,6 +27,10 @@
 #include "panda/events-internal.h"
 #include "system/panda-embed.h"
 #include "system/replay-conflicts.h"
+#include "system/cpu-timers.h"
+#include "accel/tcg/cpu-loop.h"
+#include "exec/icount.h"
+#include "hw/core/cpu.h"
 
 enum { RR_REQ_RECORD, RR_REQ_RECORD_END, RR_REQ_REPLAY };
 
@@ -125,9 +130,58 @@ bool rr_on(void)
     return replay_mode != REPLAY_MODE_NONE;
 }
 
+typedef struct TBFrame {
+    bool found;
+    int adjust;
+} TBFrame;
+
+/* The unwinder knows nothing of generated code: it shows that frame, and stops. */
+static _Unwind_Reason_Code find_tb_frame(struct _Unwind_Context *ctx, void *opaque)
+{
+    TBFrame *f = opaque;
+    uintptr_t ra = _Unwind_GetIP(ctx);
+
+    f->found = ra && cpu_unwind_icount(ra, &f->adjust);
+    return f->found ? _URC_NORMAL_STOP : _URC_NO_REASON;
+}
+
 uint64_t rr_get_guest_instr_count_external(void)
 {
-    return rr_on() ? replay_get_current_icount() : 0;
+    CPUState *cpu = current_cpu;
+    TBFrame f = { };
+
+    if (!rr_on()) {
+        return 0;
+    }
+    /*
+     * Called from generated code (a block, instruction, memory or hypercall callback, an address
+     * hook, a helper): the count shows the whole block as executed. Which instruction called is
+     * known from the return address into the block, the last frame of this thread's stack that the
+     * unwinder can show. Nothing is changed: this must not settle the count in the middle of a
+     * block, as icount_get_raw() does where a block allows it.
+     */
+    if (cpu && cpu->running) {
+        _Unwind_Backtrace(find_tb_frame, &f);
+        if (f.found) {
+            return icount_peek_raw(cpu) + f.adjust;
+        }
+        if (!cpu->neg.can_do_io) {
+            return RR_INSTR_COUNT_UNKNOWN;
+        }
+    }
+    return replay_get_current_icount();
+}
+
+int64_t panda_loaded_tsc_khz_lost(int64_t *host_khz)
+{
+    int64_t lost = cpu_timers_vclock_tsc_dropped();
+
+    *host_khz = 0;
+    if (!lost) {
+        return 0;
+    }
+    *host_khz = cpu_timers_host_tsc_khz();
+    return ABS(lost - *host_khz) * 100 > *host_khz ? lost : 0;
 }
 
 int panda_record_begin(const char *name, const char *snapshot)

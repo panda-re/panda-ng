@@ -2,7 +2,7 @@
 
 # The engine patch series
 
-QEMU 11.1.2 plus 126 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
+QEMU 11.1.2 plus 132 patches (`engine/patches/11.1.2/`). `engine/README.md` explains how to change the series; `ORIGINS.md` there says where each patch comes from.
 
 | # | subject | feature | origin | license |
 |---|---|---|---|---|
@@ -132,3 +132,9 @@ QEMU 11.1.2 plus 126 patches (`engine/patches/11.1.2/`). `engine/README.md` expl
 | 0124 | target/riscv: debug accesses from S-mode read user pages | [python](../features.md#python) | new | GPL-2.0-or-later |
 | 0125 | target/i386/kvm: leave the vCPU's state in KVM for an unwanted hypercall | [kvm](../features.md#kvm) | new | GPL-2.0-or-later |
 | 0126 | target/i386/kvm: write back only what a hypercall's handler changed | [kvm](../features.md#kvm) | new | GPL-2.0-or-later |
+| 0127 | replay: a snapshot of a recording or replay loads in a live VM | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
+| 0128 | replay: save and load snapshots in the middle of a recording or replay | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
+| 0129 | accel/tcg: the instruction count at an instruction inside a block | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later AND LGPL-2.1-or-later |
+| 0130 | hw/net/virtio-net: do not announce after a load inside a replay | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
+| 0131 | replay: go back only to snapshots of the same recording | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |
+| 0132 | system/cpu-timers: measure the host's TSC rate on request | [record-replay](../features.md#record-replay) | new | GPL-2.0-or-later |

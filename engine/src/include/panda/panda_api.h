@@ -647,17 +647,27 @@ int panda_callback_status(void *plugin, panda_cb_type type, panda_cb *cb, PandaW
 
 
 /**
- * rr_get_guest_instr_count_external() - Get instruction count for replay.
- * 
- * This will only return the number of guest instruction emulated
- * since replay began.
+ * rr_get_guest_instr_count_external() - Instruction count of a recording or replay.
  *
- * Unclear what this returns if not in replay mode.
+ * The guest instructions completed so far, the replay's clock. From a callback that an
+ * instruction makes (block, instruction, memory, hypercall, address hook) that instruction does
+ * not count yet, wherever it is in its block, so a recording and its replay give the same value.
  *
- *
- * Return: a uint64_t, the instruction count.
+ * Return: the count; 0 outside record/replay; RR_INSTR_COUNT_UNKNOWN from code that a guest
+ * instruction called in a way that hides which one it was.
 */
 uint64_t rr_get_guest_instr_count_external(void);
+
+/**
+ * panda_loaded_tsc_khz_lost() - The TSC rate a loaded snapshot had and this machine doesn't.
+ * @host_khz: set to this host's rate, at which the guest's TSC runs instead
+ *
+ * A snapshot of a recordable machine names the rate of the host it was recorded on. A machine
+ * without the record capability can't keep that rate. Takes 20 ms when there is one.
+ *
+ * Return: the snapshot's rate in kHz if this host's differs from it by more than 1%, else 0.
+ */
+int64_t panda_loaded_tsc_khz_lost(int64_t *host_khz);
 
 
 /**

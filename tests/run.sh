@@ -8,7 +8,7 @@
 # Images are built by pandare2.mkimage (tests/README.md). Arguments are image jsons or directories
 # of them. Environment:
 #   PANDA_PYTHON  Python with pandare2 (default: panda-python from PATH)
-#   TESTS         space-separated test names (default: the 29 in DEFAULT_TESTS)
+#   TESTS         space-separated test names (default: the 31 in DEFAULT_TESTS)
 #   OUT           results and logs (default: $TMPDIR/panda-tests-<time>)
 #   TIMEOUT       seconds per test (default 1800)
 #   JOBS          images run at once (default: all)
@@ -22,7 +22,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DEFAULT_TESTS="guest api osi_isf blocks block_activation block_toggle callbacks calls mem mmio late reset teardown asidstory tbpc
-  hookalias hooks_rr rr rrcb rrstop rrload rr_tsc fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors"
+  hookalias hooks_rr rr rrcb rrstop rrload rr_tsc rr_icount go_live fuzz fastrestore fastcov syscalls taint taint_mmio taint_errors"
 TESTS=${TESTS:-$DEFAULT_TESTS}
 TIMEOUT=${TIMEOUT:-1800}
 OUT=${OUT:-${TMPDIR:-/tmp}/panda-tests-$(date +%Y%m%d-%H%M%S)}
@@ -81,7 +81,7 @@ echo "run.sh: ${#images[@]} image(s) x $(echo "$TESTS" | wc -w) test(s), $JOBS a
 # (<name>.isf.json.xz, <name>.kernelinfo.conf) linked, since the json names them relative to itself.
 run_one() {
   local json=$1 test=$2
-  local name dir work log rc start secs status arch tmp
+  local name dir work log rc start secs status tmp
   name=$(basename "$json" .json)
   dir=$(dirname "$json")
   work="$OUT/$name/$test"
@@ -96,15 +96,11 @@ run_one() {
       *) ln -s "$f" "$work/img/" ;;
     esac
   done
-  arch=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["arch"])' "$json")
 
   local args=("$work/img/$name.json")
   # The rr tests take a work dir for their recordings.
-  case $test in rr | rrcb | rrstop | rrload | rr_tsc | rr_blocks) mkdir -p "$work/rr" && args+=("$work/rr") ;; esac
-  # rrcb compares icounts across record/replay; on aarch64/riscv64 the guest's reads of it are
-  # not yet exact ("Bad icount read"), so those images check callbacks without it.
+  case $test in rr | rrcb | rrstop | rrload | rr_tsc | rr_blocks | rr_icount | go_live) mkdir -p "$work/rr" && args+=("$work/rr") ;; esac
   local env=(TMPDIR="$tmp")
-  [ "$arch" != x86_64 ] && env+=(RRCB_NO_ICOUNT=1)
 
   start=$(date +%s)
   set +e

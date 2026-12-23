@@ -124,3 +124,9 @@
 11.1.2/0124-target-riscv-debug-accesses-from-S-mode-read-user-pa.patch
 11.1.2/0125-target-i386-kvm-leave-the-vCPU-s-state-in-KVM-for-an.patch
 11.1.2/0126-target-i386-kvm-write-back-only-what-a-hypercall-s-h.patch
+11.1.2/0127-replay-a-snapshot-of-a-recording-or-replay-loads-in-.patch
+11.1.2/0128-replay-save-and-load-snapshots-in-the-middle-of-a-re.patch
+11.1.2/0129-accel-tcg-the-instruction-count-at-an-instruction-in.patch
+11.1.2/0130-hw-net-virtio-net-do-not-announce-after-a-load-insid.patch
+11.1.2/0131-replay-go-back-only-to-snapshots-of-the-same-recordi.patch
+11.1.2/0132-system-cpu-timers-measure-the-host-s-TSC-rate-on-req.patch

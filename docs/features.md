@@ -339,11 +339,12 @@ callbacks and plugins attached during recording and replay. A run that may recor
 `record` startup capability (`-capabilities record`; pandare2 `capabilities=["record"]`), which
 launches a recordable machine, so a recording can start at any point. A replay needs no
 capability; what replay allows is one table, consulted when replay starts and when a feature is
-requested.
+requested. A snapshot saved inside a replay (`save_point`) loads in an ordinary guest in another
+process (`go_live`), which goes on from that instruction.
 
-**Limits.** TCG, single-threaded. Recording without the record capability is refused, and so is the capability, at startup, for a command line that can't be recorded (not TCG, thread=multi, more than one vCPU, -snapshot, -rtc base=localtime, vhost backends). Callbacks require RR compatibility and observe-only access, except hypercall handlers, whose answers are recorded. Unlogged analysis mutations are refused during recording and replay; native raw pointers remain a trusted-code boundary. Snapshot loads are refused while recording.
+**Limits.** TCG, single-threaded. Recording without the record capability is refused, and so is the capability, at startup, for a command line that can't be recorded (not TCG, thread=multi, more than one vCPU, -snapshot, -rtc base=localtime, vhost backends). Callbacks require RR compatibility and observe-only access, except hypercall handlers, whose answers are recorded. Unlogged analysis mutations are refused during recording and replay; native raw pointers remain a trusted-code boundary. Snapshot loads are refused while recording, and saves while a disk request is in flight.
 
-**Use it:** `Panda.record`, `Panda.record_cmd`, `Panda.end_record`, `Panda.run_replay`, `-capabilities record`, `-accel tcg,rr-ready=on`
+**Use it:** `Panda.record`, `Panda.record_cmd`, `Panda.end_record`, `Panda.run_replay`, `Panda.save_point`, `Panda.go_live`, `Panda.rr_get_guest_instr_count`, `-capabilities record`, `-accel tcg,rr-ready=on`
 
 **Docs:** [docs/guides/record-replay.md](guides/record-replay.md)
 
@@ -354,6 +355,8 @@ requested.
 - `tests/rrstop.py`: CI (nightly) on x86_64, aarch64, riscv64
 - `tests/rrload.py`: CI (nightly) on x86_64, aarch64, riscv64
 - `tests/rr_tsc.py`: CI (nightly) on x86_64
+- `tests/rr_icount.py`: CI (nightly) on x86_64, aarch64, riscv64
+- `tests/go_live.py`: CI (nightly) on x86_64, aarch64, riscv64
 - `tests/rr_blocks.py`: by hand on x86_64, aarch64, riscv64
 - `tests/replay_guard.py`: by hand on x86_64, aarch64
 - `tests/replay_exception_missing.py`: by hand on x86_64
@@ -363,7 +366,7 @@ requested.
 - `tests/static/replay_bh.py`: CI (flake check)
 - `tests/static/replay_conflicts.py`: CI (flake check)
 
-**Engine patches:** 0024-0027, 0029, 0036-0039, 0049-0051, 0065-0067, 0071-0072, 0083-0084, 0087-0089, 0094-0096, 0098-0100, 0112, 0116-0117, 0120 ([series](reference/patches.md))
+**Engine patches:** 0024-0027, 0029, 0036-0039, 0049-0051, 0065-0067, 0071-0072, 0083-0084, 0087-0089, 0094-0096, 0098-0100, 0112, 0116-0117, 0120, 0127-0132 ([series](reference/patches.md))
 
 <a id="recorded-ram-effects"></a>
 ## Recorded analysis RAM and register effects

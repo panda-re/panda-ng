@@ -510,6 +510,17 @@ def _engine_check(arch, isolated):
                 f"of one engine would bind to the other's code. " + _ONE_PER_PROCESS)
 
 
+def _check_snapshot_name(name):
+    # QEMU's monitor splits its command line at white space; '/' starts a format, '"' a string
+    if not re.fullmatch(r"[\w.+:@-]+", name or "") or name[0] == "-":
+        raise ValueError(f"snapshot name {name!r}: use letters, digits and _ . + : @ -")
+    # QEMU looks up a disk's snapshot by its number first: "2" would load RAM from the snapshot of
+    # that name and the disk from the image's second one
+    if name.isdigit():
+        raise ValueError(f"snapshot name {name!r}: QEMU takes a number for the snapshot's place in the image; "
+                         "add a letter")
+
+
 def _run_claim(panda):
     '''Engines in one process share GLib's default main context: two main loops at once dispatch
     each other's sources and abort. One Panda runs at a time.'''
@@ -2897,12 +2908,21 @@ class Panda(TaintMixin):
 
     def rr_get_guest_instr_count(self):
         '''
-        Returns record/replay guest instruction count.
+        The number of guest instructions completed in this recording or replay. In a callback that
+        an instruction makes (block, instruction, memory, hypercall, address hook) that
+        instruction doesn't count yet, so a recording and its replay give the same value.
 
         Returns:
-            int: Current instruction count
+            int: Current instruction count; 0 outside record/replay
+
+        Raises:
+            RuntimeError: called from guest code in a way that hides which instruction it was
         '''
-        return self.libpanda.rr_get_guest_instr_count_external()
+        count = self.libpanda.rr_get_guest_instr_count_external()
+        if count == 0xffffffffffffffff:
+            raise RuntimeError("rr_get_guest_instr_count: the instruction count can't be known here; "
+                               "read it in a block callback or with the VM stopped")
+        return count
     
     @lru_cache(maxsize=32)
     def cpu_env(self, cpu):
@@ -3266,6 +3286,26 @@ class Panda(TaintMixin):
                 raise ConnectionError("the QMP monitor closed (QEMU has shut down)")
             self._qmp_buf += data
 
+    def _check_loadvm(self, snapshot_name, result):
+        '''Raise for the load errors that have a known cause.'''
+        # QEMU resizes a RAM block to the snapshot's, and can't for main RAM
+        # (system/physmem.c: "Size mismatch: <block>: 0x<snapshot's> != 0x<machine's>").
+        m = re.search(r"Size mismatch: (\S+): 0x([0-9a-f]+) != 0x([0-9a-f]+)", result)
+        if m:
+            raise RuntimeError(f"snapshot {snapshot_name!r} has {_size(int(m[2], 16))} of RAM ({m[1]}) and "
+                               f"this machine {_size(int(m[3], 16))} (mem={self.mem!r}): construct the "
+                               f"Panda with mem={_size(int(m[2], 16))!r} to load it")
+
+        if "does not exist in one or more devices" in result:
+            raise ValueError(f"Snapshot '{snapshot_name}' not present in {self.qcow}")
+
+    def _load_snapshot(self, name, timeout, who):
+        '''loadvm, or raise.'''
+        result = self.run_monitor_cmd(f"loadvm {name}", timeout=timeout).strip()
+        self._check_loadvm(name, result)
+        if result:
+            raise RuntimeError(f"{who}({name!r}): {result}")
+
     @blocking
     def revert_sync(self, snapshot_name):
         '''
@@ -3283,24 +3323,86 @@ class Panda(TaintMixin):
             RuntimeError: the snapshot's RAM size isn't this machine's (mem=); the message gives both
         '''
         result = self.run_monitor_cmd("loadvm {}".format(snapshot_name))
-        # On success we should get no result
-
-        # QEMU resizes a RAM block to the snapshot's, and can't for main RAM
-        # (system/physmem.c: "Size mismatch: <block>: 0x<snapshot's> != 0x<machine's>").
-        m = re.search(r"Size mismatch: (\S+): 0x([0-9a-f]+) != 0x([0-9a-f]+)", result)
-        if m:
-            raise RuntimeError(f"snapshot {snapshot_name!r} has {_size(int(m[2], 16))} of RAM ({m[1]}) and "
-                               f"this machine {_size(int(m[3], 16))} (mem={self.mem!r}): construct the "
-                               f"Panda with mem={_size(int(m[2], 16))!r} to load it")
-
-        if "does not exist in one or more devices" in result:
-            raise ValueError(f"Snapshot '{snapshot_name}' not present in {self.qcow}")
+        self._check_loadvm(snapshot_name, result)
 
         result = result.strip()
         if len(result):
             warn(f"snapshot load returned error {result}")
 
         return result
+
+    @blocking
+    def save_point(self, name, timeout=120):
+        '''
+        Save the guest as it is now as the snapshot @name in its disk image, for go_live() or
+        revert_sync(). A replay may be anywhere, running or stopped at a breakpoint, and goes on as
+        if nothing had been saved. During run(), from a blocking function.
+
+        Args:
+            name (str): the snapshot, not only digits. One that has this name is replaced.
+            timeout (float): seconds
+
+        Raises:
+            ValueError: a name that the monitor or QEMU would misread, "root" (the booted guest) or
+                "rr-..." (where a recording starts)
+            RuntimeError: not saved; the message has QEMU's reason. In a recording or a replay
+                "right now" means that a disk request is on its way: go on a little (another
+                breakpoint, a few steps) and save there.
+        '''
+        _check_snapshot_name(name)
+        if name == "root" or name.startswith("rr-"):
+            raise ValueError(f"save_point({name!r}): that name is for the image's booted guest or a recording's "
+                             "start, which saving would replace; choose another name")
+        result = self.run_monitor_cmd(f"savevm {name}", timeout=timeout).strip()
+        if result:
+            raise RuntimeError(f"save_point({name!r}): {result}")
+
+    @blocking
+    def go_live(self, name, cont=True, timeout=120):
+        '''
+        Go on from the snapshot @name as an ordinary live guest, one that save_point() took in a
+        replay for example: with timers, disk, network and consoles, and where the guest can be
+        changed. The replay that saved it runs in another process, which has ended or at least is
+        done with the image. Same Panda arguments as the recording's; capabilities=["record"] to
+        record from here. During run(), from a blocking function.
+
+        A connection that the guest had open to the outside has no other end any more.
+
+        Args:
+            name (str): the snapshot
+            cont (bool): run on. False: return with the VM stopped at the point; the monitor's
+                "cont" (run_monitor_cmd) runs it.
+            timeout (float): seconds for the load
+
+        Raises:
+            ValueError: the image has no such snapshot (the guest goes on as it was), or QEMU would
+                misread the name
+            RuntimeError: this process is recording or replaying, the snapshot doesn't load in this
+                machine, or on x86 it needs the TSC rate of another host (the message has the reason).
+                After a failed load the VM stays stopped.
+        '''
+        _check_snapshot_name(name)
+        if self.libpanda.rr_on():
+            what = "recording" if self.libpanda.rr_in_record() else "replaying"
+            raise RuntimeError(f"go_live({name!r}): this process is {what}. save_point() here, then "
+                               "go_live() in a new process")
+        running = "running" in self.run_monitor_cmd("info status")
+        self.run_monitor_cmd("stop")
+        try:
+            self._load_snapshot(name, timeout, "go_live")
+        except ValueError:      # no such snapshot: nothing was loaded
+            if running:
+                self.run_monitor_cmd("cont")
+            raise
+        if self.arch_name in ("i386", "x86_64"):
+            host = self.ffi.new("int64_t *")
+            lost = self.libpanda.panda_loaded_tsc_khz_lost(host)
+            if lost:
+                raise RuntimeError(f"go_live({name!r}): the recording's TSC ran at {lost} kHz and this host's runs at "
+                                   f"{host[0]} kHz, so the guest's clock would run at the wrong speed; use "
+                                   'Panda(..., capabilities=["record"]), which keeps the rate')
+        if cont:
+            self.run_monitor_cmd("cont")
 
     @blocking
     def delvm_sync(self, snapshot_name):

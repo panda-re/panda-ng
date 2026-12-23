@@ -17,6 +17,8 @@ host's rate. Each process here runs in its own child:
   root and records `cat /proc/uptime`, whose start snapshot carries the measured rate.
 - replay (Panda.run_replay, rr-ready): the rate after the load is the recorder's, not this
   process's own measurement, and the guest prints the recorded output again.
+- live, live-record: go_live() from a point that the record process saved at 1000000 kHz, as if it
+  came from another host: refused, or with capabilities=["record"] run at that rate.
 - replay without x-tsc-vclock (-accel tcg,thread=single, no rr-ready): x-rr-begin-replay must
   refuse the recording, naming rr-ready, instead of replaying its rdtsc at 1 tick/ns.
 
@@ -72,6 +74,7 @@ def child(mode, image, name, out):
             seen["root"] = khz(panda)
             seen["revert_icount"] = panda.revert_sync("tsc-icount")
             seen["icount"] = khz(panda)
+            panda.save_point("tsc-rate")        # a recordable machine's snapshot at 1000000 kHz
             seen["revert_root2"] = panda.revert_sync("root")
             seen["root2"] = khz(panda)
             panda.record(name)
@@ -79,6 +82,18 @@ def child(mode, image, name, out):
             seen["serial"] = panda.run_serial_cmd(CMD, timeout=120)
             panda.end_record()
             panda.wait_rr("off")
+            panda.end_analysis()
+        panda.run()
+    elif mode in ("live", "live-record"):       # from that snapshot, as if it came from another host
+        panda = Panda(generic=image, capabilities=["record"] if mode == "live-record" else None)
+
+        @panda.queue_blocking
+        def drive():
+            try:
+                panda.go_live("tsc-rate")
+                seen["khz"] = khz(panda)
+            except RuntimeError as e:
+                seen["exc"] = str(e)
             panda.end_analysis()
         panda.run()
     elif mode == "replay":
@@ -136,6 +151,8 @@ def main():
     sv, _ = run_child("save", image, name, work)
     rec, _ = run_child("record", image, name, work)
     rep, _ = run_child("replay", image, name, work)
+    lv, _ = run_child("live", image, name, work)
+    lvr, _ = run_child("live-record", image, name, work)
     bad, badlog = run_child("novclock", image, name, work)
     for ln in badlog.splitlines():
         if "PANDA record/replay" in ln:
@@ -155,6 +172,9 @@ def main():
         "the replay runs at the recorder's rate": rep.get("loaded") == m,
         "the replay prints the recorded output (the guest's uptime) again":
             uptime != "none" and uptime in rep.get("serial", "") and "rrtsc-42" in rep.get("serial", ""),
+        "go_live of a point with another host's rate is refused, with both rates and the way out":
+            "ran at 1000000 kHz" in lv.get("exc", "") and 'capabilities=["record"]' in lv["exc"],
+        "go_live with the record capability keeps the point's rate": lvr.get("khz") == 1000000,
         "a replay without x-tsc-vclock is refused, naming rr-ready":
             REFUSED in badlog and "rrtsc-42" not in bad.get("serial", ""),
     }

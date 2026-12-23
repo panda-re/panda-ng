@@ -2066,6 +2066,90 @@ required_action = "Follows 0009's port-0x88 exit: gone with it in explicit vanil
 vanilla_verified = false
 
 [[patch]]
+id = "0127"
+file = "engine/patches/11.1.2/0127-replay-a-snapshot-of-a-recording-or-replay-loads-in-.patch"
+sha256 = "3c8afef4a497d32095013ff086d25793820d7a0ab2b3a21419743e4a19cac596"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["include/system/replay.h", "migration/savevm.c", "replay/replay-internal.h", "replay/replay-snapshot.c", "replay/replay.c", "replay/stubs-system.c"]
+functions = ["replay_vmstate_register", "replay_section_needed", "replay_post_load", "replay_state_reset", "qemu_loadvm_state"]
+hunk_contexts = ["void replay_vmstate_init(void);", "int qemu_loadvm_state(QEMUFile *f, Error **errp)", "typedef struct ReplayState {", "G_NORETURN void replay_sync_error(const char *error);", "static int replay_pre_save(void *opaque)", "static int replay_post_load(void *opaque, int version_id)", "static const VMStateDescription vmstate_replay_begin = {", "static bool replay_loading;", "G_NORETURN void replay_sync_error(const char *error)", "static void replay_enable(const char *fname, int mode)", "void replay_start(void)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Every snapshot load registers the \"replay\" vmstate section; it is saved only while recording or replaying, and a load outside record/replay drops it. The state reset runs when a recording or replay starts."
+required_action = "Explicit vanilla must select upstream behavior: refuse a snapshot that has the section unless -icount rr= registered it."
+vanilla_verified = false
+
+[[patch]]
+id = "0128"
+file = "engine/patches/11.1.2/0128-replay-save-and-load-snapshots-in-the-middle-of-a-re.patch"
+sha256 = "62eb5dd4b440d83dc7f185b50c01cc8ef16e37da7d7c559e67cda7715983ca63"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["include/system/replay.h", "migration/savevm.c", "replay/replay-events.c", "replay/replay-internal.h", "replay/replay-snapshot.c", "replay/replay-time.c", "replay/stubs-system.c"]
+functions = ["save_snapshot", "replay_save_begin", "replay_save_end", "replay_block_in_flight", "replay_load_snapshot", "replay_save_clock", "replay_read_clock"]
+hunk_contexts = ["void replay_vmstate_init(void);", "void migration_snapshot_set_ignore_blockers(bool ignore)", "bool save_snapshot(const char *name, bool overwrite, const char *vmstate,", "void replay_enable_events(void)", "typedef struct ReplayState {", "static const VMStateDescription vmstate_replay = {", "void replay_vmstate_init(void)", "bool replay_can_snapshot(void)", "int64_t replay_save_clock(ReplayClockKind kind, int64_t clock,", "int64_t replay_read_clock(ReplayClockKind kind, int64_t raw_icount)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only a save while recording or replaying (replay_events_enabled()) stops the VM first, is refused with a block request in flight, and runs outside the log, as does a load while replaying (replay_seek, reverse debugging); every other save and load takes upstream's path."
+required_action = "Explicit vanilla must select upstream's save and load paths while recording or replaying too."
+vanilla_verified = false
+
+[[patch]]
+id = "0129"
+file = "engine/patches/11.1.2/0129-accel-tcg-the-instruction-count-at-an-instruction-in.patch"
+sha256 = "feb2584a3858ad74302d3755bb75f6d48dad9b09daa71978ece800c195075f9c"
+class = "runtime-gate"
+capability = "rr-log"
+paths = ["accel/tcg/icount-common.c", "accel/tcg/translate-all.c", "include/accel/tcg/cpu-loop.h", "include/exec/icount.h"]
+functions = ["cpu_unwind_icount", "icount_peek_raw"]
+hunk_contexts = ["int64_t icount_get_raw(void)", "bool cpu_unwind_state_data(CPUState *cpu, uintptr_t host_pc, uint64_t *data)", "void cpu_exec_step_atomic(CPUState *cpu);", "void icount_update(CPUState *cpu);"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Two read-only functions that only panda/src/rr_control.c calls, during record/replay."
+required_action = "None beyond refusing the caller in vanilla: nothing upstream calls them."
+vanilla_verified = false
+
+[[patch]]
+id = "0130"
+file = "engine/patches/11.1.2/0130-hw-net-virtio-net-do-not-announce-after-a-load-insid.patch"
+sha256 = "757b6f0d9d5a13234d960fa290f143a7ba92089c4a75edad82551c9ceb852d95"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["hw/net/virtio-net.c", "include/hw/virtio/virtio-net.h"]
+functions = ["virtio_net_post_load_device", "vmstate_virtio_net_announce"]
+hunk_contexts = ["static int virtio_net_post_load_device(void *opaque, int version_id)", "static const VMStateDescription vhost_user_net_backend_state = {", "static const VMStateDescription vmstate_virtio_net_device = {", "struct VirtIONet {"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "The subsection is saved only while recording or replaying and used only by a load while replaying; every other load announces as upstream does."
+required_action = "Explicit vanilla must select upstream's load, which announces in a replay too."
+vanilla_verified = false
+
+[[patch]]
+id = "0131"
+file = "engine/patches/11.1.2/0131-replay-go-back-only-to-snapshots-of-the-same-recordi.patch"
+sha256 = "c562153e0faf38b37569086e1bcc9693486b91039ffe2f67d09bda7713b9a1f0"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["block/qcow2-snapshot.c", "include/block/snapshot.h", "include/system/replay.h", "migration/savevm.c", "replay/replay-debugging.c", "replay/replay-snapshot.c", "replay/stubs-system.c"]
+functions = ["replay_recording_id", "replay_find_nearest_snapshot", "replay_seek", "set_rr_recording", "get_rr_recording"]
+hunk_contexts = ["static int find_snapshot_by_id_or_name(BlockDriverState *bs,", "int qcow2_snapshot_create(BlockDriverState *bs, QEMUSnapshotInfo *sn_info)", "int qcow2_snapshot_list(BlockDriverState *bs, QEMUSnapshotInfo **psn_tab)", "typedef struct QEMUSnapshotInfo {", "void replay_permit_load(bool permit);", "static bool do_save_snapshot(const char *name, bool overwrite,", "static char *replay_find_nearest_snapshot(int64_t icount,", "static void replay_seek(int64_t icount, QEMUTimerCB callback, Error **errp)", "bool replay_can_save_snapshot(const char *name, Error **errp)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "Only a snapshot saved while recording or replaying gets the extra data in the qcow2 snapshot table; it is used only by a seek in a replay (replay_seek, reverse debugging)."
+required_action = "Explicit vanilla must select upstream's choice, the nearest of all snapshots, and write no extra data."
+vanilla_verified = false
+
+[[patch]]
+id = "0132"
+file = "engine/patches/11.1.2/0132-system-cpu-timers-measure-the-host-s-TSC-rate-on-req.patch"
+sha256 = "d72f34595bc501e67067e7703ce28379c44592c5cc735157b447b5716879d606"
+class = "runtime-gate"
+capability = "rr-snapshot"
+paths = ["include/system/cpu-timers.h", "system/cpu-timers.c"]
+functions = ["cpu_timers_host_tsc_khz", "cpu_timers_vclock_tsc_init"]
+hunk_contexts = ["int64_t cpu_timers_vclock_tsc_khz(void);", "int64_t cpu_timers_vclock_tsc_dropped(void)", "void cpu_timers_vclock_tsc_init(void)"]
+gate_status = "explicit-vanilla-off-path-not-implemented"
+current_gate = "The measurement x-tsc-vclock makes at startup, in a function of its own; panda/src/rr_control.c also calls it, only after the load of a snapshot whose rate this machine dropped."
+required_action = "None beyond refusing the caller in vanilla: nothing upstream calls it."
+vanilla_verified = false
+
+[[patch]]
 id = "0116"
 file = "engine/patches/11.1.2/0116-replay-stop-when-a-refused-exception-can-never-be-re.patch"
 sha256 = "a247db646b59d0fcd660ce89f9ce79964b635ac5076945f8a0c1a25a6c794798"

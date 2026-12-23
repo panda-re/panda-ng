@@ -45974,6 +45974,9 @@ unsafe extern "C" {
     pub fn rr_get_guest_instr_count_external() -> u64;
 }
 unsafe extern "C" {
+    pub fn panda_loaded_tsc_khz_lost(host_khz: *mut i64) -> i64;
+}
+unsafe extern "C" {
     pub fn panda_virtual_memory_read_external(
         cpu: *mut CPUState,
         addr: target_ulong,
