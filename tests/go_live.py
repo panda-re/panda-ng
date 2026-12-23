@@ -191,6 +191,8 @@ def live(panda, seen, work):
         t = time.monotonic()
         seen["finished"] = panda.serial_console.expect(timeout=120)
         seen["finished_s"] = time.monotonic() - t
+        # the image's date is months old: a time sync would step it in the middle of the measurement
+        run("systemctl stop systemd-timesyncd")
         clock = "date +%s.%N; cut -d' ' -f1 /proc/uptime"
         t, a = time.monotonic(), run(clock)
         run("sleep 3", timeout=60)
