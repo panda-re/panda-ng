@@ -13,11 +13,13 @@
 # A <name>.c program is freestanding (no libc; tests/programs/sys.h is its system layer), built
 # with gcc -nostdlib for each arch in its list below; a <name>_<arch>.S is assembled for each arch
 # it exists for. i386 is a 32-bit task on the x86_64 guest.
+# frames.c is two programs for tests/pydbg_symbols.py, <arch> and <arch>-lib: a PIE and a shared library
+# that it maps itself, with symbols, debug information and build ids.
 # The ELFs are static, text at 0x400000 (the agent's at 0x10000000, hooks' and stepover's at 0x20000000), stripped. Arguments: the names to build (default: all).
 # BUILD_ARCHS="a b": build only those arches; the others keep their entries in the existing files.
 set -e
 cd "$(dirname "$0")"
-names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename embed hooks hookeng zeroing abigaps smc hcall stepover}
+names=${*:-api blocks mem calls procs adbits mmio fastcov syscalls answers flushsmp agent scpaths sctruth scwork scrace scstress osifacts rename embed hooks hookeng zeroing abigaps smc hcall stepover frames}
 # nix builds here are substitutions from the binary cache; never more than one job
 NIX="nix build --no-link --print-out-paths --max-jobs 1 --cores 8"
 for name in $names; do
@@ -38,6 +40,7 @@ for name in $names; do
     abigaps) archs="x86_64 thumb oabi micromips" src="${name}_<arch>.S" ;;
     embed) archs="x86_64 aarch64" src=${name}.c ;;
     hcall) archs="x86_64 aarch64 arm riscv64 mipsel mips mips64el mips64 ppc ppc64 ppc64le loongarch64" src=${name}.c ;;
+    frames) archs="x86_64 aarch64 x86_64-lib aarch64-lib" src=${name}.c ;;
     osifacts) archs="x86_64 aarch64 arm mips64" src=${name}.c ;;
     hookeng) archs="x86_64 i386 aarch64 arm riscv64 loongarch64 mipsel mips mips64el mips64 ppc ppc64" src=${name}.c ;;
     hooks | smc | stepover) archs="x86_64 aarch64" src="${name}_<arch>.S" ;;
@@ -55,7 +58,7 @@ for name in $names; do
     fi
     # kernels with 16 or 64 KiB pages load segments aligned for them
     asflags= ldflags= ccflags= big=-Wl,-z,max-page-size=65536
-    case $a in x86_64) cross=gnu64;; i386) cross=gnu64 asflags=--32 ldflags="-m elf_i386"
+    case ${a%-lib} in x86_64) cross=gnu64;; i386) cross=gnu64 asflags=--32 ldflags="-m elf_i386"
         [ -e ${name}.c ] && cross=gnu32 ldflags=;;
       aarch64) cross=aarch64-multiplatform ccflags=-mno-outline-atomics;;
       arm) cross=armv7l-hf-multiplatform ccflags=-marm;; riscv64) cross=riscv64 ldflags=-Wl,--no-relax;;
@@ -71,16 +74,27 @@ for name in $names; do
     tmp=$(mktemp -d)
     if [ -e ${name}.c ]; then
       # CC_<arch>: another cross gcc for the arch (any libc: the programs use none)
-      ccvar=CC_${a//-/_}
+      ccvar=${a%-lib}; ccvar=CC_${ccvar//-/_}
       if [ -n "${!ccvar:-}" ]; then
         gcc=${!ccvar}
       else
         cc=$($NIX "nixpkgs#pkgsCross.$cross.stdenv.cc^out")
         gcc=$cc/bin/$(ls $cc/bin | grep -m1 'gcc$')
       fi
+      if [ $name = frames ]; then
+        form="-static-pie -fPIE -Wl,-e,_start"
+        cf=; [ ${a%-lib} = x86_64 ] && cf=-fcf-protection=none
+        [ $a != ${a%-lib} ] && form="-shared -fPIC -DLIBRARY -Wl,-e,frames_outer -Wl,-soname,libframes.so"
+        # no hardening: the compiler wrapper's own flags would change the frames
+        NIX_HARDENING_ENABLE= $gcc -O2 -g -gdwarf-5 -nostdlib -ffreestanding -fno-builtin -fomit-frame-pointer \
+          -fno-stack-protector $cf -fasynchronous-unwind-tables $ccflags \
+          -ffile-prefix-map=$PWD=/src/frames -Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,noseparate-code \
+          -Wl,-z,max-page-size=4096 $form ${name}.c -o $tmp/p
+      else
       $gcc -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-pie -no-pie \
         -fcf-protection=none -fno-asynchronous-unwind-tables -fno-builtin -s $ccflags \
         -Wl,-z,noseparate-code -Wl,-Ttext-segment=$text -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-e,_start $ldflags ${name}.c -lgcc -o $tmp/p
+      fi
     else
       bin=$($NIX "nixpkgs#pkgsCross.$cross.buildPackages.binutils-unwrapped^out")
       # Unprefixed when the target is the build machine's own arch.
